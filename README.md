@@ -82,7 +82,7 @@ An enrolled entry's stamp additionally carries a `grade`:
 | `grade` | Meaning |
 |---|---|
 | `mmr-verified` | The submitter's commitment is our own CLL MMR peaks-and-root scheme, which this witness fully understands. |
-| `countersigned-observed` | The submitter's commitment is a FOREIGN accumulator this witness does not independently verify — it only observes, timestamps, and countersigns the submitted commitment bytes. **Never equivalent to `mmr-verified`** — this witness does not check a foreign log's own consistency proofs (out of scope for v1). |
+| `observed-only` | The submitter's commitment is a FOREIGN accumulator this witness does not independently verify — it checks the signature under the pinned key, then registers and timestamps the submitted commitment bytes. **Never equivalent to `mmr-verified`** — this witness does not check a foreign log's own consistency proofs (out of scope for v1). Receipts issued before this label replaced `countersigned-observed` keep that older label, which means the same thing; verifiers accept both. |
 
 Each enrolled entry also gets its own `rate_limit_per_min`, enforced in addition to (not instead
 of) the global 300/min budget above.
@@ -90,7 +90,7 @@ of) the global 300/min budget above.
 Currently enrolled (`packages/capsule_anchor/config/checkpoint_submitters.json`):
 
 - `trace-registry/v1`, the AgenTrust trace registry: a foreign accumulator
-  (`countersigned-observed`), submitted in the JSON wire form.
+  (`observed-only`), submitted in the JSON wire form.
 - `asg-selftest/v1`: a self-operated test log of this service's operator, a
   native CLL MMR (`mmr-verified`), submitted as COSE.
 
