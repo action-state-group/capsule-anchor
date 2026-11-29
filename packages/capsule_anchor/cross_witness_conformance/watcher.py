@@ -17,7 +17,7 @@ check against it. Exit code is 0 only if no check FAILed (an UNKNOWN -- e.g.
 "no previous checkpoint yet" -- does not fail the run, but is always printed
 so it stays visible rather than silently passing).
 
-KNOWN GAP (see NOTES.md): witness.agentactioncapsule.org has no public
+KNOWN GAP: witness.agentactioncapsule.org has no public
 endpoint that lets a third party DISCOVER a checkpoint's bytes by log_id --
 this command does not poll for or discover anything on its own. Something
 else out of band (AgenTrust/Imran handing us the checkpoint, or a companion
