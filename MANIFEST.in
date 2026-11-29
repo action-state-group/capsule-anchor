@@ -1,0 +1,6 @@
+# The sdist keeps the test suite so it can be run from the sdist; the wheel leaves it out
+# (pyproject.toml, tool.setuptools.packages.find). test_witness_monitor_probe.py loads
+# ci/witness-monitor/probe.py.
+graft packages/tests
+include ci/witness-monitor/probe.py
+global-exclude *.py[cod] __pycache__
