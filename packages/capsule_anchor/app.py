@@ -432,7 +432,7 @@ def create_app() -> FastAPI:
             "alg": "Ed25519",
             "key_id": svc.attestor.key_id,
             "key_id_derivation": "the first 16 hex characters of SHA-256 over the raw 32-byte public key",
-            "public_key": "GET /anchor/authority-pubkey (pubkey_hex: the raw 32-byte key, hex; key_id) or "
+            "public_key": "GET /anchor/log-pubkey (pubkey_hex: the raw 32-byte key, hex; key_id) or "
             "GET /.well-known/did.json (verificationMethod publicKeyJwk.x, base64url)",
             "receipt_issuer": svc.receipt_issuer,
             "selection": "select the key by the receipt's kid (or a signed tree head's signature.key_id); "

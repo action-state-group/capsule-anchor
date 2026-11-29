@@ -139,7 +139,8 @@ Additional routes available for monitors and legacy callers:
 | `GET`  | `/anchor/sth` | Current RFC 6962 Signed Tree Head |
 | `GET`  | `/anchor/inclusion-proof-ct` | RFC 6962 inclusion proof for a log entry |
 | `GET`  | `/anchor/consistency-proof` | RFC 6962 consistency proof between two tree sizes |
-| `GET`  | `/anchor/authority-pubkey` | Authority Ed25519 public key (`pubkey_hex` + `key_id`) |
+| `GET`  | `/anchor/log-pubkey` | The log's Ed25519 public key (`pubkey_hex` + `key_id`) |
+| `GET`  | `/anchor/authority-pubkey` | Permanent alias of `/anchor/log-pubkey`, same body, kept for existing callers |
 | `GET`  | `/.well-known/did.json` | Authority key as a DID document (JWK OKP, `did:web:<host>`) |
 | `GET`  | `/health` (or `/healthz`, `/livez`) | Health check — `ok`, `tree_size`, `storage`, `signing_key_source`, `key_id`, `entry_retention` |
 | `POST` | `/v1/digest` | Legacy alias of `/register`, kept for existing callers |
@@ -225,7 +226,7 @@ Store it in a secrets manager, not in the image, not in a config file committed 
 repo, and not in a shell history file.
 
 **Key identity.** `key_id` is the first 16 hex characters of `sha256(pubkey_bytes)`
-— derived the same way wherever it appears (`/health`, `/anchor/authority-pubkey`,
+— derived the same way wherever it appears (`/health`, `/anchor/log-pubkey`,
 `/.well-known/did.json`, every JSON `Signature` object, and, since
 capsule-anchor#104, the protected `kid` (4) of every COSE Receipt). Receipts issued
 before #104 carry no `kid`; a verifier resolves their key from one of those surfaces.
@@ -546,7 +547,7 @@ subject, else its `entry_hash`) and `iat`, as RFC 9943 Section 6 requires; plus,
 when present, the witness grade (-65537) and the continuity assertion (-65538).
 Receipts issued before capsule-anchor#104 carry only `iat` in their claims and no
 `kid`. A verifier resolves the witness key out of band (`GET /.well-known/did.json`
-or `GET /anchor/authority-pubkey`), selecting it by the receipt's `kid` or, for a
+or `GET /anchor/log-pubkey`), selecting it by the receipt's `kid` or, for a
 receipt without one, trying the published keys until one verifies. Receipts
 issued before a rotation stay verifiable only for as long as the retired public
 key remains published.
@@ -647,7 +648,7 @@ signed by the witness's authority key.
 1. Obtain the witness's authority public key out-of-band. Resolve
    `GET /.well-known/did.json` at setup time and extract the `x` field from the
    `verificationMethod` (base64url-encoded raw Ed25519 public key), OR fetch
-   `GET /anchor/authority-pubkey` for the raw hex and `key_id`. Pin this key
+   `GET /anchor/log-pubkey` for the raw hex and `key_id`. Pin this key
    — the point is to verify without trusting the same party again.
 
 2. Recompute the entry hash from the submission you made:

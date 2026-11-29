@@ -44,9 +44,9 @@ jobs:
           "$RUNNER_TEMP/smoke/bin/python" examples/cross-witness-checkpoint-smoke/submit_checkpoint.py --host "$URL" --log-id ci-local-witness/v1
           "$RUNNER_TEMP/smoke/bin/python" - <<'PY'
           import os, httpx
-          got = httpx.get(os.environ["URL"] + "/anchor/authority-pubkey").json()["pubkey_hex"]
+          got = httpx.get(os.environ["URL"] + "/anchor/log-pubkey").json()["pubkey_hex"]
           assert got == os.environ["KEY"], (got, os.environ["KEY"])
-          print("authority key matches the action's output:", got)
+          print("log key matches the action's output:", got)
           PY
       - if: always()
         uses: ./ci/local-witness/check

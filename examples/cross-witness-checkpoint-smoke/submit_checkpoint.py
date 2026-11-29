@@ -25,7 +25,8 @@ Five steps, each printed to stdout so a run's stdout IS a readable transcript:
   4. Independently FETCH BACK the same record via GET /v1/inclusion/{digest}
      -- a second, separate request, not just trusting the POST's own reply.
   5. Verify the returned COSE Receipt OFFLINE against the witness's published
-     authority public key (GET /anchor/authority-pubkey) using
+     public key (GET /anchor/log-pubkey, or /anchor/authority-pubkey on a
+     witness that predates it) using
      ``scitt_cose.verify_receipt`` -- no trust in the operator's own claims.
 
 Usage:
@@ -156,8 +157,11 @@ def entry_hash_hex(digest_hex: str) -> str:
     return hashlib.sha256(bytes.fromhex(digest_hex)).hexdigest()
 
 
-def authority_pubkey_pem(host: str, client: httpx.Client) -> tuple[bytes, str]:
-    resp = client.get(f"{host}/anchor/authority-pubkey")
+def log_pubkey_pem(host: str, client: httpx.Client) -> tuple[bytes, str]:
+    resp = client.get(f"{host}/anchor/log-pubkey")
+    if resp.status_code == 404:
+        # A witness deployed before /anchor/log-pubkey serves only the alias.
+        resp = client.get(f"{host}/anchor/authority-pubkey")
     resp.raise_for_status()
     body = resp.json()
     raw = bytes.fromhex(body["pubkey_hex"])
@@ -264,8 +268,8 @@ def main() -> int:
         log("")
 
         # --- 5. verify the receipt OFFLINE against the published authority key ---
-        log(f"[5] GET {args.host}/anchor/authority-pubkey, then verify the receipt OFFLINE")
-        pubkey_pem, key_id = authority_pubkey_pem(args.host, client)
+        log(f"[5] GET {args.host}/anchor/log-pubkey, then verify the receipt OFFLINE")
+        pubkey_pem, key_id = log_pubkey_pem(args.host, client)
         log(f"    authority key_id={key_id}")
         receipt_bytes = base64.b64decode(fetch_body["receipt_b64"])
         if args.out:
