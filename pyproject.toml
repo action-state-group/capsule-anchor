@@ -87,6 +87,9 @@ capsule-anchor = "capsule_anchor.app:main"
 
 [tool.setuptools.packages.find]
 where = ["packages"]
+# The test suite stays out of the wheel: a top-level `tests` package would land in
+# every installer's site-packages.
+include = ["capsule_anchor*"]
 
 [tool.setuptools.package-data]
 capsule_anchor = ["static/*.html", "config/*.json"]
