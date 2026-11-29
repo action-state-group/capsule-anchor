@@ -17,17 +17,17 @@ stranger an independent point to check: "did this witness's history ever rewrite
 itself?" is answerable by watching Rekor, not by trusting this service's own API.
 
 The entry is "some bytes, signed under some key": an STH is a tree size, a Merkle root
-and a timestamp, Ed25519-signed by the authority key, never an in-toto claim *about* an
+and a timestamp, Ed25519-signed by the log signing key, never an in-toto claim *about* an
 artifact. Rekor's `hashedrekord` type looks like the natural fit, but public Rekor
 **refuses it for an Ed25519 key**. It verifies an Ed25519 `hashedrekord` signature as
 Ed25519ph over a SHA-512 digest
 (`rekor/pkg/types/hashedrekord/v0.0.1/entry.go`: `WithED25519ph()`;
-`sigstore/pkg/signature/ed25519ph.go`: SHA-512 only), and the authority key signs plain
+`sigstore/pkg/signature/ed25519ph.go`: SHA-512 only), and the log signing key signs plain
 Ed25519.
 
 So the rail submits a **`dsse`** entry. The envelope's payload is the STH bytes
 (`sth_payload()`, `payloadType` `application/vnd.capsule-anchor.sth+json`). Its signature
-is the authority's plain Ed25519 signature over the DSSE pre-authentication encoding,
+is the log signing key's plain Ed25519 signature over the DSSE pre-authentication encoding,
 which Rekor verifies with the full envelope in hand. Rekor stores only the payload and
 envelope hashes. `DsseBundle.build()` assembles the entry, and `RekorPublicLog` uses it
 whenever it is given a `sign` callable (`app.py` passes the attestor's `attest`).
@@ -38,7 +38,7 @@ whenever it is given a `sign` callable (`app.py` passes the attestor's `attest`)
 decode `body`, and compare `spec.payloadHash.value` with the SHA-256 of
 `sth_payload(tree_size, root_hash, timestamp)` for the STH this witness served at that
 size. The verifier key in `spec.signatures[0].verifier` must be this witness's
-authority key.
+log signing key.
 
 ## 2. The no-plaintext invariant
 
@@ -176,4 +176,4 @@ rekor-cli get --uuid <uuid> --rekor_server https://rekor.sigstore.dev
 
 Confirm the entry's `data.hash` equals `SHA256(sth_payload(tree_size, root_hash,
 timestamp))` for the STH you expect, and `signature.publicKey` decodes to this
-witness's authority key (`GET /anchor/authority-pubkey`).
+witness's log signing key (`GET /anchor/authority-pubkey`).
