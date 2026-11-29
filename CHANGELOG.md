@@ -6,30 +6,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
-### Changed
-
-- **A NUL in an identifier is refused with a 400** (capsule-anchor#180): U+0000 in a COSE
-  checkpoint's CWT `iss` or `sub`, in an `mmr-checkpoint` statement's `log_id`, or in a
-  statement's CWT `sub` on `POST /transparency/register-statement` (`/register` and `/v1/digest`
-  answer the same for a digest that reads as such a statement). On Postgres these answered
-  500. (A checkpoint with a constant `sub` already refused it, as a control character.) A statement already registered on `/transparency/register-statement` still returns its
-  receipt.
-- **A NUL in the other stored or queried inputs is refused with a 400** (capsule-anchor#183):
-  `key_id` or `timestamp` in an `mmr-checkpoint` statement; the `issued_at` claim of a COSE
-  checkpoint; `log_id`, `key_id` or `timestamp` of a JSON checkpoint; `subject` on
-  `GET /transparency/statements`; and `log_id` or `?sub=` on `GET /checkpoints/{log_id}`. On
-  Postgres these answered 500. A statement already registered on
-  `/transparency/register-statement` still returns its receipt.
-- **A lone surrogate in a JSON checkpoint is refused with a 400** (capsule-anchor#183): in
-  `log_id`, `key_id` or `timestamp`. On Postgres it answered 500.
-- **Over-long identifiers are refused with a 400** (capsule-anchor#176, #179). A checkpoint
-  `log_id` over 1024 bytes of UTF-8, on `POST /checkpoints` in any `sub` form or in an
-  `mmr-checkpoint` statement, and a statement's CWT `sub` over 1024 bytes on
-  `POST /transparency/register-statement`. On Postgres a key too long to index used to answer 429
-  "the log is busy". A statement registered before the limits still returns its receipt; a log
-  held under a longer `log_id` takes no new checkpoint. The limits are in
-  `GET /transparency/registration-policy` (`acceptance_limits`). An `mmr-checkpoint` payload with
-  a lone surrogate in `log_id`, `key_id` or `timestamp` is a 400 as well.
+## [0.1.8] — 2026-12-10
 
 ### Added
 
@@ -46,7 +23,6 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   log_id LIKE '%' || chr(31) || '%'`; SQLite: `char(31)`). A row there was written under a literal
   issuer by an earlier version and would be read as part of an `(iss, sub)` log: if the query
   finds any, hold the upgrade and keep the data until you have decided how to move it.
-
 - **`POST /checkpoints` accepts the CLL -04 checkpoint wire form** (capsule-anchor#170). The
   protected `content_type` may be absent; the CWT `sub` may be `iss/logs/<N>`, which names a log of
   its own (state, deduplication and `GET /checkpoints/{log_id}` are per `(iss, sub)`; enrollment and
@@ -89,6 +65,33 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Changed
 
+- **The package says its own version.** `pyproject.toml` said `0.1.0` at every tag from
+  v0.1.0 to v0.1.7, and so did `/openapi.json`. It now says `0.1.8`, and `/openapi.json`
+  reports the installed package's version instead of a second copy of the number. This file
+  gains the 0.1.2 to 0.1.7 sections, split from what had collected under Unreleased by the tag
+  each entry shipped in, each dated by its tag (UTC).
+- **A NUL in an identifier is refused with a 400** (capsule-anchor#180): U+0000 in a COSE
+  checkpoint's CWT `iss` or `sub`, in an `mmr-checkpoint` statement's `log_id`, or in a
+  statement's CWT `sub` on `POST /transparency/register-statement` (`/register` and `/v1/digest`
+  answer the same for a digest that reads as such a statement). On Postgres these answered
+  500. (A checkpoint with a constant `sub` already refused it, as a control character.) A statement already registered on `/transparency/register-statement` still returns its
+  receipt.
+- **A NUL in the other stored or queried inputs is refused with a 400** (capsule-anchor#183):
+  `key_id` or `timestamp` in an `mmr-checkpoint` statement; the `issued_at` claim of a COSE
+  checkpoint; `log_id`, `key_id` or `timestamp` of a JSON checkpoint; `subject` on
+  `GET /transparency/statements`; and `log_id` or `?sub=` on `GET /checkpoints/{log_id}`. On
+  Postgres these answered 500. A statement already registered on
+  `/transparency/register-statement` still returns its receipt.
+- **A lone surrogate in a JSON checkpoint is refused with a 400** (capsule-anchor#183): in
+  `log_id`, `key_id` or `timestamp`. On Postgres it answered 500.
+- **Over-long identifiers are refused with a 400** (capsule-anchor#176, #179). A checkpoint
+  `log_id` over 1024 bytes of UTF-8, on `POST /checkpoints` in any `sub` form or in an
+  `mmr-checkpoint` statement, and a statement's CWT `sub` over 1024 bytes on
+  `POST /transparency/register-statement`. On Postgres a key too long to index used to answer 429
+  "the log is busy". A statement registered before the limits still returns its receipt; a log
+  held under a longer `log_id` takes no new checkpoint. The limits are in
+  `GET /transparency/registration-policy` (`acceptance_limits`). An `mmr-checkpoint` payload with
+  a lone surrogate in `log_id`, `key_id` or `timestamp` is a 400 as well.
 - **A native checkpoint's `commitment` and `prev_commitment` must have the peak count of their size**
   (capsule-anchor#171; CLL -04 checks 3 and 4). A checkpoint whose log did not grow was already
   held to it. A size that is not a complete MMR size, a commitment with another number of peaks
@@ -147,6 +150,20 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   as a new checkpoint. If it does not extend the tip it is refused with 409, where it used to
   get its stored receipt back. A client retries or re-anchors it to the witness's tip like any
   continuity 409 (#120).
+- **The foreign-accumulator grade is now `observed-only` (was `countersigned-observed`).**
+  A witness registers and timestamps a checkpoint; it does not countersign it, so the old
+  name described the wrong act. The meaning is unchanged: the signature was checked under
+  the pinned key and the commitment registered, and the foreign accumulator was not.
+  New receipts sign `observed-only` under protected label -65537. Receipts already issued
+  keep their signed `countersigned-observed` bytes and still verify; resubmitting such a
+  checkpoint returns that receipt with the grade it carries, and `GET /checkpoints/{log_id}`
+  reports the grade that receipt signs. The witness reads both labels as one meaning
+  (`submitters.normalize_grade`). The cross-witness conformance checker accepts the old
+  label as an expected value; its grade check, now named `witness_grade`, compares the
+  configured grade, not the label a receipt signs.
+- **Root page wording.** "Never quietly dropped or rewritten" and "append-only guarantees"
+  now say what a verifier can actually establish: a rewrite or removal would be detectable
+  from the proofs. "Operational guarantees" is now "Operational".
 
 ### Removed
 
@@ -162,7 +179,6 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   was refused with HTTP 422. It is now accepted when it discloses nothing: no
   `disclosures` (not even an empty one), no `disclosure_record`, no member outside the v2
   core and no extension other than an exact `producer-key/v1`. Every other mode stays refused (#121).
-
 - **Concurrent appends no longer answer 500.** Instances took the next log index from
   `COUNT(*)` under a per-process lock, so two instances could take the same index and the
   second request failed on `log_entries_pkey`. A registration now runs under a Postgres
@@ -212,38 +228,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   logs you depend on are bound to the key that signs them now (OPERATOR_GUIDE, "Before
   deploying the log-to-key binding").
 
-### Added
-
-- **Countersign accepts an opt-in disclosure of configured record kinds.** A countersign
-  request's bundle may carry a `disclosures` overlay holding only the `agent_input` of records
-  whose `action_type` is listed in the new `CAPSULE_ANCHOR_COUNTERSIGN_DISCLOSABLE_KINDS`
-  (empty by default, so nothing is disclosable until the deployer sets it), each matching the
-  digest its record sealed (capsule-engine#160, ruling (b)). Any other disclosure, or a mismatching one, is refused (422), as is a disclosure a policy
-  module refuses (`DisclosureRefused`). Bundles without the overlay behave as before. Closes #95.
-
-### Changed
-
-- **A countersign disclosure is accepted only for kinds the named profile's module reads.** A
-  `disclosures` overlay on a request naming no profile, or on a record kind the profile's
-  policy module does not list in its new optional `reads_disclosed_kinds`, is refused (422).
-  `capsule_anchor.countersign.policy.DisclosureRefused` is now the base of a module's refusal
-  and the router catches it, instead of matching a class by name; a module package's own
-  refusal must subclass it. A module that declares nothing reads no disclosure. Closes #97.
-- **The checkpoint witness accepts the CLL -02 constant `sub`.** `POST /checkpoints` now accepts a CWT
-  `sub` equal to the log id (`iss`), as checkpointed-local-log -02 requires, and still accepts the
-  pre-02 `<iss>#<log_size>`; any other `sub` is refused as before. Closes #93.
-- **The countersign/v1 golden vector now carries a v2 Evidence Bundle.** Its bundle was a shape
-  `parse_bundle` refuses; it is regenerated from a real v2 bundle, so the entry, statement,
-  digests and the pinned SHA-256 changed. The entry and statement formats did not change.
-  Copies in other repositories are refreshed in their own PRs.
-- **A Signed Statement's embedded payload is stored detached by default.** On
-  `/transparency/register-statement`, a statement naming a CWT `sub` used to keep its embedded
-  payload as submitted in the subject index. Now the service keeps the payload only when the
-  statement was made over a hash (the RFC 9943 §6.2 hash envelope, or a 32-byte `capsule_id`
-  under the AAC capsule-id content type); for any other payload it keeps only the SHA-256.
-  `GET /transparency/statements` returns a new `payload_form` (`digest`, `sha256` or
-  `embedded`; `null` for rows stored before). Receipts are unchanged. Existing rows are not
-  rewritten: new registrations only.
+## [0.1.7] — 2026-11-25
 
 ### Fixed
 
@@ -254,33 +239,67 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   `checks.profile_conformance` called without precomputed results now validates the same way:
   a mapping result counts as coverage, and a word outside the five raises `ModuleResultInvalid`.
   Closes #106.
+
+## [0.1.6] — 2026-11-25
+
+### Fixed
+
 - **A policy module may return its results as mappings again.** `PolicyModule.check` returns
   `[{name, result, detail}]`; since #101 the router accepted only this package's `CheckResult`
   model and answered a module's `dict` results with a 502, which broke capsule-engine's countersign
   module (its results are a `dict` subclass). A mapping is now validated the same way as a
   `CheckResult`: a result word outside the five, a missing or non-string name, or any other type
   is still a 502 naming the check.
+
+## [0.1.5] — 2026-11-25
+
+### Fixed
+
 - **Every COSE Receipt now carries `iss`, `sub` and `kid` (RFC 9943 Section 6).** The protected
   CWT claims gain `iss` (`did:web:<CAPSULE_ANCHOR_PUBLIC_HOST>`, the DID the instance publishes) and
   `sub` (the registered statement's own CWT subject, else its `entry_hash`) beside `iat`, and the
   protected header gains `kid` (4), the authority key's `key_id`. Receipts already issued are
   unchanged, and a re-submitted statement still gets its first receipt. Found by an outside
   interop (case 06). Closes #103.
-
 - **A policy-module result outside the five-word vocabulary now answers 502, not 500.** A module
   result that is not a valid `CheckResult` (a word such as `match`, a foreign type, or a non-iterable return) is refused
   with HTTP 502 naming the profile, the check and the offending word. The vocabulary and the
   Statement model are unchanged. Closes #99.
 
+## [0.1.4] — 2026-11-19
+
+### Changed
+
+- **A countersign disclosure is accepted only for kinds the named profile's module reads.** A
+  `disclosures` overlay on a request naming no profile, or on a record kind the profile's
+  policy module does not list in its new optional `reads_disclosed_kinds`, is refused (422).
+  `capsule_anchor.countersign.policy.DisclosureRefused` is now the base of a module's refusal
+  and the router catches it, instead of matching a class by name; a module package's own
+  refusal must subclass it. A module that declares nothing reads no disclosure. Closes #97.
+
+## [0.1.3] — 2026-11-17
+
+### Changed
+
+- **Deployment docs only.** `deploy/DEPLOY.md` documents
+  `CAPSULE_ANCHOR_COUNTERSIGN_DISCLOSABLE_KINDS` (#98). No code change from 0.1.2.
+
+## [0.1.2] — 2026-11-17
+
 ### Added
 
+- **Countersign accepts an opt-in disclosure of configured record kinds.** A countersign
+  request's bundle may carry a `disclosures` overlay holding only the `agent_input` of records
+  whose `action_type` is listed in the new `CAPSULE_ANCHOR_COUNTERSIGN_DISCLOSABLE_KINDS`
+  (empty by default, so nothing is disclosable until the deployer sets it), each matching the
+  digest its record sealed (capsule-engine#160, ruling (b)). Any other disclosure, or a mismatching one, is refused (422), as is a disclosure a policy
+  module refuses (`DisclosureRefused`). Bundles without the overlay behave as before. Closes #95.
 - **`CAPSULE_ANCHOR_STORE_EMBEDDED_PAYLOADS` (`off` | `on`) and
   `CAPSULE_ANCHOR_EMBEDDED_PAYLOAD_MAX_BYTES` (default 1024).** The operator's registration policy
   for embedded payloads; malformed values fail startup.
 - **`GET /transparency/registration-policy`.** Publishes the registration policy and the service's
   privacy posture (what it stores, what leaves it, for this instance's configuration); `/health`
   carries `embedded_payloads`.
-
 - **`CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF` = `off` | `warn` | `enforce` (default `warn`).**
   After a native CLL log's first accepted checkpoint, a later checkpoint for that `log_id`
   with no `consistency_proof` is registered (`off`), registered with a
@@ -292,49 +311,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   only a log's first checkpoint registers there under `enforce`, with the same 409 code
   and a message pointing to `POST /checkpoints`. Foreign accumulators
   (enrolled `accumulator: foreign`, COSE or JSON wire) are exempt: they stay
-  `observed-only`. An unknown value fails startup.
-
-### Changed
-
-- **The foreign-accumulator grade is now `observed-only` (was `countersigned-observed`).**
-  A witness registers and timestamps a checkpoint; it does not countersign it, so the old
-  name described the wrong act. The meaning is unchanged: the signature was checked under
-  the pinned key and the commitment registered, and the foreign accumulator was not.
-  New receipts sign `observed-only` under protected label -65537. Receipts already issued
-  keep their signed `countersigned-observed` bytes and still verify; resubmitting such a
-  checkpoint returns that receipt with the grade it carries, and `GET /checkpoints/{log_id}`
-  reports the grade that receipt signs. The witness reads both labels as one meaning
-  (`submitters.normalize_grade`). The cross-witness conformance checker accepts the old
-  label as an expected value; its grade check, now named `witness_grade`, compares the
-  configured grade, not the label a receipt signs.
-- **Root page wording.** "Never quietly dropped or rewritten" and "append-only guarantees"
-  now say what a verifier can actually establish: a rewrite or removal would be detectable
-  from the proofs. "Operational guarantees" is now "Operational".
-
-### Fixed
-
-- **Public-log rail: submit a Rekor `dsse` entry, not `hashedrekord`.** Public Rekor
-  verifies an Ed25519 `hashedrekord` signature as Ed25519ph over a SHA-512 digest, so the
-  rail's plain-Ed25519 `hashedrekord` would be refused on every tick and `/health` would
-  sit at `"public_log": "degraded"` with no receipt. The rail now sends a `dsse` envelope
-  whose payload is the STH bytes, signed over the DSSE pre-authentication encoding by the
-  same authority key. Rekor stores only hashes. Still only `tree_size`/`root_hash`/`timestamp`
-  leave. `RekorPublicLog(sign=...)` selects `dsse`; without `sign` it still builds
-  `hashedrekord`.
-
-### Security
-
-- **`countersign/v1` signatures now cover the signer and the statement.** The
-  signing input is
-  `UTF8(JCS({"over": over, "signer": signer, "statement": statement, "type": type}))`;
-  previously it was the bundle digest alone, which left every check result in
-  `statement`, and the signer's `id`, unauthenticated. The receipt's log entry is now `SHA-256(JCS(statement))` (was
-  sorted-key compact JSON). Entries signed before this change do not verify under
-  the new signing input. Golden vector:
-  `packages/tests/countersign/vectors/countersign-v1.json`.
-
-### Added
-
+  `countersigned-observed`. An unknown value fails startup.
 - **Public-log rail: publish this witness's own STHs to Sigstore Rekor
   (`public_log/`, off by default via `CAPSULE_ANCHOR_PUBLIC_LOG=rekor|none`)**: a
   scheduled background publisher (default every 300s, never inline on
@@ -384,16 +361,23 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   unknown `log_id`, and a `409` (never co-signed) on rollback/fork. Response gains a
   `checkpoint_witness` field (`null` for non-checkpoint statements).
 
-### Removed
-
-- **`WITNESS_ONLY` deployment mode**, added in `witness-checkpoint-only-stage1` for a
-  separate checkpoint-only `capsule-witness` Cloud Run deployment — that plan is
-  superseded by the single-host, two-route model above (one deployment answers both
-  `/checkpoints` and `/register`, differentiated by route rather than a host-level env
-  gate). The env var is now a no-op; no separate deployment is planned.
-
 ### Changed
 
+- **The checkpoint witness accepts the CLL -02 constant `sub`.** `POST /checkpoints` now accepts a CWT
+  `sub` equal to the log id (`iss`), as checkpointed-local-log -02 requires, and still accepts the
+  pre-02 `<iss>#<log_size>`; any other `sub` is refused as before. Closes #93.
+- **The countersign/v1 golden vector now carries a v2 Evidence Bundle.** Its bundle was a shape
+  `parse_bundle` refuses; it is regenerated from a real v2 bundle, so the entry, statement,
+  digests and the pinned SHA-256 changed. The entry and statement formats did not change.
+  Copies in other repositories are refreshed in their own PRs.
+- **A Signed Statement's embedded payload is stored detached by default.** On
+  `/transparency/register-statement`, a statement naming a CWT `sub` used to keep its embedded
+  payload as submitted in the subject index. Now the service keeps the payload only when the
+  statement was made over a hash (the RFC 9943 §6.2 hash envelope, or a 32-byte `capsule_id`
+  under the AAC capsule-id content type); for any other payload it keeps only the SHA-256.
+  `GET /transparency/statements` returns a new `payload_form` (`digest`, `sha256` or
+  `embedded`; `null` for rows stored before). Receipts are unchanged. Existing rows are not
+  rewritten: new registrations only.
 - **`entry_hash` derivation (entry-identity-second-rule-sweep, Option 1)**: now
   `SHA256(Sig_structure)` — malleability-immune — for any submitted statement that decodes
   as a COSE_Sign1 with an embedded payload; unchanged (`SHA256` of the raw bytes) for
@@ -402,6 +386,36 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   dual-lookup window keeps statements registered before this change resolving as the same
   entry. `RegisterStatementResponse` gains an `entry_hash_scheme` field
   (`"sig_structure"` | `"legacy"`) signaling which derivation produced `entry_hash`.
+
+### Removed
+
+- **`WITNESS_ONLY` deployment mode**, added in `witness-checkpoint-only-stage1` for a
+  separate checkpoint-only `capsule-witness` Cloud Run deployment — that plan is
+  superseded by the single-host, two-route model above (one deployment answers both
+  `/checkpoints` and `/register`, differentiated by route rather than a host-level env
+  gate). The env var is now a no-op; no separate deployment is planned.
+
+### Fixed
+
+- **Public-log rail: submit a Rekor `dsse` entry, not `hashedrekord`.** Public Rekor
+  verifies an Ed25519 `hashedrekord` signature as Ed25519ph over a SHA-512 digest, so the
+  rail's plain-Ed25519 `hashedrekord` would be refused on every tick and `/health` would
+  sit at `"public_log": "degraded"` with no receipt. The rail now sends a `dsse` envelope
+  whose payload is the STH bytes, signed over the DSSE pre-authentication encoding by the
+  same authority key. Rekor stores only hashes. Still only `tree_size`/`root_hash`/`timestamp`
+  leave. `RekorPublicLog(sign=...)` selects `dsse`; without `sign` it still builds
+  `hashedrekord`.
+
+### Security
+
+- **`countersign/v1` signatures now cover the signer and the statement.** The
+  signing input is
+  `UTF8(JCS({"over": over, "signer": signer, "statement": statement, "type": type}))`;
+  previously it was the bundle digest alone, which left every check result in
+  `statement`, and the signer's `id`, unauthenticated. The receipt's log entry is now `SHA-256(JCS(statement))` (was
+  sorted-key compact JSON). Entries signed before this change do not verify under
+  the new signing input. Golden vector:
+  `packages/tests/countersign/vectors/countersign-v1.json`.
 
 ## [0.1.1] — production hardening
 
