@@ -8,6 +8,13 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Added
 
+- **`GET /anchor/log-pubkey` serves the log's public key.** It returns the same body as
+  `GET /anchor/authority-pubkey` (`pubkey_hex`, `key_id`), and the docs, the registration
+  policy's `receipts.key.public_key` and the `local-witness` workflow now name it.
+  `/anchor/authority-pubkey` stays served as a permanent alias with the same body, so existing
+  callers keep working; both routes share one handler body and a test checks they answer
+  byte-for-byte the same. The cross-witness smoke example asks for `/anchor/log-pubkey` and
+  falls back to the alias on a 404 from a witness deployed before it.
 - **The registration policy says how to check a receipt.** `GET /transparency/registration-policy`
   gains `receipts` (the entry rule for each `entry_hash_scheme`, the RFC 9162 leaf, the receipt's
   protected header, where the unsigned inclusion proof sits, what the signature covers, and the

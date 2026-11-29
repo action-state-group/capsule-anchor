@@ -176,4 +176,4 @@ rekor-cli get --uuid <uuid> --rekor_server https://rekor.sigstore.dev
 
 Confirm the entry's `data.hash` equals `SHA256(sth_payload(tree_size, root_hash,
 timestamp))` for the STH you expect, and `signature.publicKey` decodes to this
-witness's authority key (`GET /anchor/authority-pubkey`).
+witness's authority key (`GET /anchor/log-pubkey`).

@@ -419,7 +419,8 @@ From `packages/capsule_anchor/app.py` and `anchoring/router.py` (and
 | `GET`  | `/anchor/consistency-proof` | RFC 6962 consistency proof |
 | `POST` | `/anchor/inclusion-proof` | A Merkle proof over leaf hashes the caller supplies |
 | `POST` | `/anchor/verify-inclusion` | Check a Merkle proof; returns `{valid}` |
-| `GET`  | `/anchor/authority-pubkey` | Authority Ed25519 public key |
+| `GET`  | `/anchor/log-pubkey` | The log's Ed25519 public key (`pubkey_hex` + `key_id`) |
+| `GET`  | `/anchor/authority-pubkey` | Permanent alias of `/anchor/log-pubkey`, same body, for existing callers |
 | `GET`  | `/anchor/public-log/latest` | The latest external public-log receipt (404 when that rail is off or nothing is published yet) |
 | `GET`  | `/anchor/public-log/entries?since=` | External public-log receipts after a tree size (`[]` when the rail is off) |
 | `POST` | `/countersign/register` | Countersign an Evidence Bundle (only when countersign is on; see below) |
@@ -474,7 +475,7 @@ service: `receipts` gives the entry rule for each
 `Sig_structure`; `legacy`: SHA-256 of the registered bytes), the RFC 9162 leaf
 `SHA-256(0x00 || entry)`, where the inclusion proof sits (unprotected label 396,
 not signed), that the signature covers the Merkle root alone, and the receipt key
-(`key_id`, `/anchor/authority-pubkey`, `/.well-known/did.json`, key selection and
+(`key_id`, `/anchor/log-pubkey`, `/.well-known/did.json`, key selection and
 rotation). `signed_tree_heads` gives the tree-head signing input, which writes the
 timestamp ending in `+00:00` where `GET /anchor/sth` shows `Z` (#144 tracks the fix), and how to bind a
 receipt's root at its `tree_size` to a verified tree head with
