@@ -6,7 +6,7 @@ over a *withheld* evidence bundle and returns a signed statement. Anyone can run
 — the module ships no product-specific policy, no branding, and no vocabulary beyond
 what is defined here.
 
-**The bundle this module ingests is the donated spec's own shape**
+**The bundle this module ingests is the Evidence Bundle draft's own shape**
 (`draft-mih-zhang-agent-action-capsule-evidence-bundle-00`, wire `bundle_version: "2"`
 / `bundle_kind: "evidence-bundle/v2"`) — the exact bytes `capsulectl bundle` produces,
 carrying `completeness.payloads_mode: "none"` and, at most, the holder's opt-in disclosure of
@@ -107,7 +107,7 @@ the full `CheckResult.detail` on every check.
 **Scope, stated plainly ([countersign-whole-bundle-shape]):** three of the five
 generic checks were originally designed around fields an ad-hoc, pre-reconciliation
 bundle model invented (a `checkpoints[]` history, a declared `period`, a per-record
-`signer_key_id`) that the donated wire shape simply does not carry. Each reads
+`signer_key_id`) that the draft's wire shape simply does not carry. Each reads
 `not present` for a v2 bundle, honestly, rather than inventing meaning the wire does
 not have. Range membership gained real teeth in exchange: it used to be a
 *structural* recompute only (position/count against the tip) because this codebase

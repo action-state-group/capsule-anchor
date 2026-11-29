@@ -22,7 +22,7 @@
 
 **Fail-closed defaults:** the service refuses to start without both `CAPSULE_ANCHOR_SIGNING_KEY` and
 `CAPSULE_ANCHOR_DATABASE_URL`. Silent in-memory storage would lose the CT log on restart (prior receipts
-become unverifiable); an ephemeral signing key would change the authority identity on every restart.
+become unverifiable); an ephemeral signing key would change the log's signing identity on every restart.
 
 ### Public-log rail (optional, off by default)
 
