@@ -4,8 +4,8 @@
 Built AHEAD of the trigger event (AgenTrust's trace-registry publishing its
 first real CLL checkpoint to witness.agentactioncapsule.org) so the checks
 are ready to run the moment a checkpoint is obtained, rather than written
-from scratch under deadline pressure. See ``NOTES.md`` for the read-back gap
-this tooling works around: the witness has no discovery/read-by-log_id
+from scratch under deadline pressure. The read-back gap this tooling works
+around: the witness has no discovery/read-by-log_id
 surface, so a checkpoint's bytes must be supplied out of band (this module
 never guesses at how).
 
@@ -275,7 +275,7 @@ def check_witness_tie_back(claims: dict, *, get: Callable[[str], Any]) -> Confor
     ourselves (`check_checkpoint_wire`), not to reading it back here.
 
     The witness's `POST /checkpoints` response also carries no claim fields
-    at all (see NOTES.md) and there is no query-by-log_id surface, so this
+    at all and there is no query-by-log_id surface, so this
     function does NOT discover the checkpoint -- it recomputes the
     checkpoint's `capsule_id` exactly as the witness does
     (`_checkpoint_digest`) from claims already obtained out of band, then
