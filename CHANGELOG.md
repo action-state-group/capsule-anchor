@@ -32,10 +32,10 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 ### Changed
 
 - **The package says its own version.** `pyproject.toml` said `0.1.0` at every tag from
-  v0.1.0 to v0.1.7, and so did `/openapi.json`. It now says `0.1.8`, and the API reads its
-  version from the installed package, so the two cannot differ. This file gains the 0.1.2 to
-  0.1.7 sections, split from what had collected under Unreleased by the tag each entry
-  shipped in.
+  v0.1.0 to v0.1.7, and so did `/openapi.json`. It now says `0.1.8`, and `/openapi.json`
+  reports the installed package's version instead of a second copy of the number. This file
+  gains the 0.1.2 to 0.1.7 sections, split from what had collected under Unreleased by the tag
+  each entry shipped in, each dated by its tag (UTC).
 - **The witness no longer reads its whole log into memory at startup.** A new instance read
   every log entry as a model in one query before keeping 32 bytes a leaf: 234 MiB at 54,000
   entries and 1,691 MiB at 540,000 in a local profile, so a 512 Mi instance would be killed at
@@ -169,7 +169,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   with HTTP 502 naming the profile, the check and the offending word. The vocabulary and the
   Statement model are unchanged. Closes #99.
 
-## [0.1.4] — 2026-11-16
+## [0.1.4] — 2026-11-19
 
 ### Changed
 
@@ -180,14 +180,14 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   and the router catches it, instead of matching a class by name; a module package's own
   refusal must subclass it. A module that declares nothing reads no disclosure. Closes #97.
 
-## [0.1.3] — 2026-11-16
+## [0.1.3] — 2026-11-17
 
 ### Changed
 
 - **Deployment docs only.** `deploy/DEPLOY.md` documents
   `CAPSULE_ANCHOR_COUNTERSIGN_DISCLOSABLE_KINDS` (#98). No code change from 0.1.2.
 
-## [0.1.2] — 2026-11-16
+## [0.1.2] — 2026-11-17
 
 ### Added
 
@@ -361,8 +361,6 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 - README `key_id` was hardcoded to a stale ephemeral value; now points to
   `/.well-known/did.json` for the live value.
 
-[0.1.1]: https://github.com/action-state-group/capsule-anchor/compare/v0.1.0...v0.1.1
-
 ## [0.1.0] — alpha
 
 Initial public release: the neutral SCITT Transparency Service layer for the
@@ -394,5 +392,13 @@ Agent Action Capsule ecosystem.
 - Optional RFC 3161 TSA timestamps (`CAPSULE_ANCHOR_TSA_ENABLED=1`).
 - Apache-2.0 license; neutrality CI gate; product-free substrate.
 
-[Unreleased]: https://github.com/action-state-group/capsule-anchor/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/action-state-group/capsule-anchor/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/action-state-group/capsule-anchor/compare/v0.1.7...v0.1.8
+[0.1.7]: https://github.com/action-state-group/capsule-anchor/compare/v0.1.6...v0.1.7
+[0.1.6]: https://github.com/action-state-group/capsule-anchor/compare/v0.1.5...v0.1.6
+[0.1.5]: https://github.com/action-state-group/capsule-anchor/compare/v0.1.4...v0.1.5
+[0.1.4]: https://github.com/action-state-group/capsule-anchor/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/action-state-group/capsule-anchor/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/action-state-group/capsule-anchor/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/action-state-group/capsule-anchor/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/action-state-group/capsule-anchor/releases/tag/v0.1.0
