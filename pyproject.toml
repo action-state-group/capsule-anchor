@@ -21,6 +21,14 @@ classifiers = [
 ]
 dependencies = [
     "fastapi>=0.110",
+    # Not imported here; bounds fastapi's own dependency (action-state-group/capsule-anchor#151).
+    # opentelemetry-api 1.46.0 moved ProxyLoggerProvider out of opentelemetry._logs._internal,
+    # so fastapi 0.165.1's telemetry no longer recognises the default (no SDK) provider as
+    # unconfigured, and calls _logs.get_logger with three positional arguments, which 1.46.0
+    # made keyword-only (open-telemetry/opentelemetry-python#5934): every request returns 500.
+    # Lift it only together with raising the fastapi minimum to a release that works with
+    # 1.46, after a fresh install with both changes serves /health 200 (scripts/check.sh).
+    "opentelemetry-api<1.46",
     "uvicorn[standard]>=0.29",
     "pydantic>=2.6",
     "cryptography>=42.0",
