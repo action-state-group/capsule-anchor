@@ -103,9 +103,13 @@ def test_the_golden_signing_input_is_the_documented_bytes():
         separators=(",", ":"),
     )
     assert rebuilt == _GOLDEN["signing_input"]
-    # The doc's worked example is the golden's, byte for byte.
-    assert _GOLDEN["signing_input"] in _DOC
-    assert sth["signature"]["signature"] in _DOC
+    # The doc's worked example is the golden's: the response a reader copies, and the signed bytes.
+    blocks = [b.split("\n", 1) for b in _DOC.split("```")[1::2]]
+    (response,) = [body for lang, body in blocks if lang == "json"]
+    assert json.loads(response) == sth
+    assert [body for lang, body in blocks if lang == "" and body.startswith('{"root_hash":"2')] == [
+        _GOLDEN["signing_input"] + "\n"
+    ]
 
 
 def test_the_doc_example_verifies_the_golden_and_rejects_a_changed_head():

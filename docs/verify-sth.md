@@ -80,7 +80,7 @@ between heads you have seen (below).
 ## Example in Python
 
 `verify_sth` checks one `/anchor/sth` response against a DID document, using only the rule on
-this page:
+this page. It needs the `cryptography` package (`pip install cryptography`).
 
 ```python
 import base64, hashlib, json
@@ -109,8 +109,14 @@ def verify_sth(sth: dict, did: dict) -> bytes:
 ```
 
 `verify` raises `InvalidSignature` if the bytes or the key are wrong; the checks before it raise
-`ValueError`. To check the hosted
-witness now:
+`ValueError`. To check the golden offline:
+
+```python
+golden = json.load(open("testdata/sth-golden.json"))
+verify_sth(golden["sth"], {"verificationMethod": [golden["public_key"]["verification_method"]]})
+```
+
+To check the hosted witness now:
 
 ```python
 import json, urllib.request
