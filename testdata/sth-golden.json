@@ -1,0 +1,34 @@
+{
+  "description": "A signed tree head from the hosted witness, with the public key that signed it. See docs/verify-sth.md.",
+  "fetched": {
+    "url": "https://witness.agentactioncapsule.org/anchor/sth",
+    "date": "2026-12-05"
+  },
+  "sth": {
+    "tree_size": 65610,
+    "root_hash": "2874c896f9d956426315319589bd460e67fff09cfe99bed81cfb2fa7d6e3dd52",
+    "timestamp": "2026-12-05T05:41:13.669654Z",
+    "signature": {
+      "signature": "d691870cacceb1ec79802bbb944c16e4f5a1fbf3fee557d42e277936d8e659c77ed5282a82e867e47c6f9be97bc8a755029c4d2a7219bbc9a38012c1c6657606",
+      "key_id": "19a9ab3e02fad55c",
+      "alg": "ed25519",
+      "created_at": "2026-12-05T05:41:13.669943Z"
+    }
+  },
+  "public_key": {
+    "did_document": "https://witness.agentactioncapsule.org/.well-known/did.json",
+    "verification_method": {
+      "id": "did:web:witness.agentactioncapsule.org#19a9ab3e02fad55c",
+      "type": "JsonWebKey2020",
+      "controller": "did:web:witness.agentactioncapsule.org",
+      "publicKeyJwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "ObtlTJ3Ar-HA7e8N7_qmkJm4UYg2ybom4EkVNYQPlrU"
+      }
+    },
+    "raw_hex": "39bb654c9dc0afe1c0edef0deffaa69099b8518836c9ba26e0491535840f96b5",
+    "key_id": "19a9ab3e02fad55c"
+  },
+  "signing_input": "{\"root_hash\":\"2874c896f9d956426315319589bd460e67fff09cfe99bed81cfb2fa7d6e3dd52\",\"timestamp\":\"2026-12-05T05:41:13.669654+00:00\",\"tree_size\":65610}"
+}
