@@ -107,9 +107,8 @@ def test_the_golden_signing_input_is_the_documented_bytes():
     blocks = [b.split("\n", 1) for b in _DOC.split("```")[1::2]]
     (response,) = [body for lang, body in blocks if lang == "json"]
     assert json.loads(response) == sth
-    assert [body for lang, body in blocks if lang == "" and body.startswith('{"root_hash":"2')] == [
-        _GOLDEN["signing_input"] + "\n"
-    ]
+    worked = _DOC.split("the signed bytes are exactly:\n\n```\n", 1)[1].split("\n```", 1)[0]
+    assert worked == _GOLDEN["signing_input"]
 
 
 def test_the_doc_example_verifies_the_golden_and_rejects_a_changed_head():
