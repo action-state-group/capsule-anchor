@@ -70,8 +70,8 @@ key once and reusing it is better still.
 `GET /anchor/authority-pubkey` gives the same key as `pubkey_hex`, with its `key_id`.
 
 After a key rotation the DID document may list only the new key. A head signed before the
-rotation then names a `key_id` the document no longer has; get that retired key from a source you
-trust, such as the operator's published key history, or a pin you kept.
+rotation then names a `key_id` the document no longer has; use a key you pinned before the
+rotation. The witness does not yet publish a separate history of retired keys.
 
 A valid signature shows that the key signed these three values. It does not show that the head
 is the latest one: compare `timestamp` with the time you fetched it, and check consistency
@@ -139,7 +139,9 @@ returns the policy without it; the signed bytes are the same.
 
 [`testdata/sth-golden.json`](../testdata/sth-golden.json) holds the response above, the
 verification method that signed it, the raw key in hex, and the signed bytes as a string. It
-verifies with `verify_sth` above even after a key rotation, since it carries its own key. The
+shows the rule and verifies with `verify_sth` above even after a key rotation, since it carries
+its own key. To trust that key, match its `key_id` against the witness's DID document or a key you
+pinned, as above. The
 test `packages/tests/test_sth_golden.py` runs `verify_sth` from this page on it, and checks it
 and a fresh head from a test instance of the service with an independent reconstruction that
 reads only the published rule.
