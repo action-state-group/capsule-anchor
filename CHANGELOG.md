@@ -29,6 +29,10 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Changed
 
+- **The `opentelemetry-api<1.46` bound is now `!=1.46.0`, and the fastapi floor is 0.165.2.**
+  opentelemetry-api 1.46.1 restored the positional `get_logger` call that 1.46.0 broke, and
+  fastapi 0.165.2 fixed its OpenTelemetry 1.46 compatibility, so only 1.46.0 stays excluded
+  (#151, #158).
 - **The witness no longer reads its whole log into memory at startup.** A new instance read
   every log entry as a model in one query before keeping 32 bytes a leaf: 234 MiB at 54,000
   entries and 1,691 MiB at 540,000 in a local profile, so a 512 Mi instance would be killed at
