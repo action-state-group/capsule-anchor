@@ -41,7 +41,7 @@ Rotation does **not** invalidate historical receipts. Each COSE Receipt carries 
 `key_id` (the first 16 hex characters of `sha256(public_key)`, NOT the raw public
 key bytes -- see `StaticKeyProvider.active_key_id()`) in the `Signature` structure.
 Verifiers use the `key_id` to look up the correct public key for verification. Every
-surface that publishes a `key_id` (`/health`, `/anchor/authority-pubkey`,
+surface that publishes a `key_id` (`/health`, `/anchor/log-pubkey`,
 `/.well-known/did.json`) MUST derive it the same way, or a verifier looking up a key
 by `key_id` will fail to find it even though the underlying key is correct
 (regression: `[anchor-sth-key-mismatch]`).

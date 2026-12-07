@@ -287,7 +287,7 @@ def test_the_policy_states_the_rules_issue_124_asks_for(client):
     assert "the signature binds the root alone" in receipts["unsigned"]
     assert "[\"Signature1\", protected, h'', root]" in receipts["signature"]
     assert receipts["key"]["key_id"] == client.get("/anchor/authority-pubkey").json()["key_id"]
-    assert "/anchor/authority-pubkey" in receipts["key"]["public_key"]
+    assert "/anchor/log-pubkey" in receipts["key"]["public_key"]
     assert "no kid" in receipts["protected_header"]["receipts_without_kid"]
     assert "exactly as received" in receipts["protected_header"]["as_received"]
     assert "kid" in receipts["key"]["selection"]

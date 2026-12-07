@@ -114,7 +114,7 @@ SSL_CERT_FILE="$(out ca-bundle)" "$tmp/py3.12/bin/python" examples/cross-witness
   --host "$(out url)" --log-id ci-local-witness/v1 > /dev/null
 SSL_CERT_FILE="$(out ca-bundle)" URL="$(out url)" KEY="$(out public-key)" "$tmp/py3.12/bin/python" -c '
 import os, httpx
-got = httpx.get(os.environ["URL"] + "/anchor/authority-pubkey").json()["pubkey_hex"]
+got = httpx.get(os.environ["URL"] + "/anchor/log-pubkey").json()["pubkey_hex"]
 assert got == os.environ["KEY"], (got, os.environ["KEY"])'
 grep -qE '"POST /checkpoints HTTP/[0-9.]+" 2[0-9][0-9]' "$(out log)"
 echo "local witness: ok"
