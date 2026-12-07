@@ -396,7 +396,38 @@ def test_registration_policy_publishes_this_instances_setting(monkeypatch, polic
     assert published == {
         "policy": policy or "warn",
         "applies_to": ["cll_checkpoint_cose"],
-        "after": "first_accepted_checkpoint_per_log_id",
+        "after": "first_post_checkpoints_acceptance_per_log_id",
+        "resubmission_of_accepted_checkpoint": "original_receipt",
         "exempt": ["foreign_accumulator", "json_wire"],
         "refusal": {"when_policy": "enforce", "status": 409, "code": "consistency_proof_required"},
     }
+
+
+def test_published_resubmission_rule_holds_after_switching_to_enforce(monkeypatch, key):
+    client = _client(monkeypatch, "warn")
+    log = _Log("policy-log-resubmit")
+    size1 = log.grow_leaves(2)
+    first = log.checkpoint_cose(key, size=size1, prev_size=0, issued_at="2026-09-30T00:00:00Z")
+    assert _post_checkpoint(client, first)[0] == 200
+    size2 = log.grow_leaves(2)
+    proofless = log.checkpoint_cose(key, size=size2, prev_size=size1, issued_at="2026-09-30T00:01:00Z")
+    status, accepted = _post_checkpoint(client, proofless)
+    assert status == 200, accepted
+
+    get_service().consistency_proof_policy = "enforce"
+    status, again = _post_checkpoint(client, proofless)
+    assert status == 200, again
+    assert again["receipt_b64"] == accepted["receipt_b64"]
+
+
+def test_an_mmr_checkpoint_statement_is_not_a_post_checkpoints_acceptance(monkeypatch, key):
+    client = _client(monkeypatch, "enforce")
+    log = _Log("policy-log-legacy-first")
+    size1 = log.grow_leaves(2)
+    _legacy_register(client, _build_statement(_legacy_checkpoint(log.log_id, mmr_size=size1, prev_size=0), key))
+    size2 = log.grow_leaves(2)
+    status, body = _post_checkpoint(
+        client, log.checkpoint_cose(key, size=size2, prev_size=size1, issued_at="2026-09-30T00:01:00Z")
+    )
+    assert status == 200, body
+    assert body["continuity_grade"] == CONTINUITY_GRADE_FIRST_SEEN

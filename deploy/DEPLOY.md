@@ -84,7 +84,7 @@ gcloud run deploy capsule-witness \
   --port=8000 \
   --allow-unauthenticated \
   --add-cloudsql-instances=PROJECT_ID:us-central1:capsule-anchor-pg \
-  --set-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=witness.agentactioncapsule.org \
+  --set-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=witness.agentactioncapsule.org,CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce,CAPSULE_ANCHOR_PUBLIC_LOG=rekor \
   --set-secrets=\
 CAPSULE_ANCHOR_SIGNING_KEY=capsule-anchor-signing-key:latest,\
 CAPSULE_ANCHOR_DATABASE_URL=capsule-anchor-database-url:latest
@@ -126,7 +126,7 @@ are codebase/infra identifiers, not the service name. Only the Cloud Run **servi
 gcloud run deploy capsule-witness \
   --source . --project=PROJECT_ID --region=us-central1 --port=8000 --allow-unauthenticated \
   --add-cloudsql-instances=PROJECT_ID:us-central1:capsule-anchor-pg \
-  --set-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=witness.agentactioncapsule.org \
+  --set-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=witness.agentactioncapsule.org,CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce,CAPSULE_ANCHOR_PUBLIC_LOG=rekor \
   --set-secrets=CAPSULE_ANCHOR_SIGNING_KEY=capsule-anchor-signing-key:latest,CAPSULE_ANCHOR_DATABASE_URL=capsule-anchor-database-url:latest
 
 # Map BOTH hostnames onto the one capsule-witness service:

@@ -853,11 +853,14 @@ def consistency_proof_rules(policy: str) -> dict:
     """This instance's consistency-proof policy on ``POST /checkpoints``, as
     published by ``GET /transparency/registration-policy`` (capsule-anchor#85).
     Mirrors ``AnchorerService._consistency_proof_policy_applies``; the shape is
-    the same under every policy value."""
+    the same under every policy value. A log's first checkpoint is the first one
+    ``POST /checkpoints`` accepted for its ``log_id`` (an ``mmr-checkpoint``
+    statement registered on another route does not count)."""
     return {
         "policy": policy,
         "applies_to": ["cll_checkpoint_cose"],
-        "after": "first_accepted_checkpoint_per_log_id",
+        "after": "first_post_checkpoints_acceptance_per_log_id",
+        "resubmission_of_accepted_checkpoint": "original_receipt",
         "exempt": ["foreign_accumulator", "json_wire"],
         "refusal": {
             "when_policy": CONSISTENCY_PROOF_POLICY_ENFORCE,
