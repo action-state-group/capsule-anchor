@@ -1077,7 +1077,8 @@ def get_router() -> APIRouter:
         **Enrolled submitters** (``submitters.py``, config-driven, NOT open
         enrollment): when the envelope's CWT ``iss`` names an enrolled
         ``log_id``, verification instead uses that submitter's PINNED key --
-        the self-asserted ``kid`` is ignored entirely for that ``iss`` -- so
+        under ``-8`` the self-asserted ``kid`` is ignored for that ``iss`` (under
+        ``-19``, ``-49`` and ``-50`` it must name the pinned key) -- so
         a stranger cannot mint a stamp claiming an enrolled identity by
         self-signing with their own key. Every other ``log_id`` keeps the
         open self-asserted-``kid`` behavior above, unchanged. An enrolled

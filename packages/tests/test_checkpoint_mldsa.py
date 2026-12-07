@@ -13,13 +13,14 @@ from pathlib import Path
 
 import cbor2
 import pytest
-from capsule_anchor.anchoring import router
+from capsule_anchor.anchoring import checkpoint_cose, router
 from capsule_anchor.anchoring.checkpoint_keys import KEY_HEADER, ml_dsa_thumbprint
 from capsule_anchor.anchoring.checkpoint_read import CODE_KEY_MISMATCH
 from capsule_anchor.anchoring.router import configure_submitters
 from capsule_anchor.anchoring.service import AnchorerService
 from capsule_anchor.anchoring.submitters import SubmitterAllowlist, SubmitterConfigError
 from capsule_anchor.app import create_app
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import mldsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import (
@@ -231,6 +232,7 @@ def test_enrolled_pin_of_another_key_or_algorithm_refuses(client, vector):
         {"alg": "ML-DSA-44", "pubkey_hex": "00" * 1312},
         {"alg": "ML-DSA-65", "pubkey_hex": "00" * 32},
         {"pubkey_hex": "00" * 1952},
+        {"alg": [], "pubkey_hex": "00" * 32},
         {"alg": "ML-DSA-65", "pubkey_hex": "00" * 1952, "wire_form": "json-ed25519"},
     ],
 )
@@ -289,3 +291,26 @@ def test_a_cnsa2_checkpoint_is_refused_by_name(client):
     )
     status, body = _post(client, statement, _key_header(key.public_key().public_bytes_raw().hex()))
     assert (status, body["detail"]) == (400, "CNSA 2.0 profile not supported by this witness yet")
+
+
+def test_a_48_byte_kid_under_ml_dsa_65_is_not_called_cnsa2(client):
+    key = mldsa.MLDSA65PrivateKey.generate()
+    statement = build_signed_statement(
+        b"",
+        alg="ML-DSA-65",
+        private_key_pem=key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()),
+        issuer="k48",
+        subject="k48",
+        content_type="application/cll-checkpoint+cbor",
+        kid=bytes(48),
+    )
+    status, body = _post(client, statement, _key_header(key.public_key().public_bytes_raw().hex()))
+    assert status == 400 and "CNSA" not in body["detail"], body
+
+
+def test_a_build_without_ml_dsa_answers_503(client, monkeypatch):
+    def unsupported(alg, public_key):
+        raise UnsupportedAlgorithm("ML-DSA")
+
+    monkeypatch.setattr(checkpoint_cose, "ml_dsa_public_key", unsupported)
+    assert _send(client, VECTORS[0])[0] == 503

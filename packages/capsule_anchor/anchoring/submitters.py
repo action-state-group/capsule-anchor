@@ -222,7 +222,7 @@ class SubmitterAllowlist:
                     f"submitters config entry {i} ({log_id!r}): pubkey_hex is not valid hex: {exc}"
                 ) from exc
             alg_name = item.get("alg", "Ed25519")
-            if alg_name not in _CONFIG_ALGS:
+            if not isinstance(alg_name, str) or alg_name not in _CONFIG_ALGS:
                 raise SubmitterConfigError(
                     f"submitters config entry {i} ({log_id!r}): alg must be one of "
                     f"{tuple(_CONFIG_ALGS)}, got {alg_name!r}"

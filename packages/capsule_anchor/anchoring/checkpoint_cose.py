@@ -30,6 +30,7 @@ from cll.checkpoint.core import ConsistencyProof
 
 from .checkpoint_keys import (
     ALG_ED25519,
+    ALG_ML_DSA_87,
     KEY_HEADER,
     ML_DSA_SIZES,
     ml_dsa_public_key,
@@ -242,7 +243,7 @@ def _resolve_verify_key(alg, kid: bytes, entry, submitted_key: bytes | None):
             raise NotACheckpointError(f"kid is not a valid Ed25519 public key: {exc}") from exc
 
     # A CNSA 2.0 kid is the SHA-384 thumbprint: say it is unsupported, not wrong.
-    if len(kid) == 48:
+    if alg == ALG_ML_DSA_87 and len(kid) == 48:
         raise NotACheckpointError("CNSA 2.0 profile not supported by this witness yet")
     if entry is not None:
         if entry.alg != alg:
@@ -302,8 +303,8 @@ def parse_and_verify_checkpoint_cose(
        ``capsule_emit.checkpoint.cose_wire.verify_checkpoint_cose_offline``)
        -- EXCEPT when the envelope's (unauthenticated, merely peeked) CWT
        ``iss`` matches an ENROLLED entry in ``allowlist``: then the
-       submitter's PINNED key is used instead, and ``kid`` is ignored
-       entirely. This is what makes an enrolled ``log_id`` a protected
+       submitter's PINNED key is used instead, and under ``-8`` ``kid`` is
+       ignored. This is what makes an enrolled ``log_id`` a protected
        identity -- a stranger cannot mint a valid stamp for it just by
        self-signing with an arbitrary key and claiming that ``iss``; only a
        signature made by the pinned key verifies.
@@ -338,7 +339,7 @@ def parse_and_verify_checkpoint_cose(
             f"content_type is {content_type!r}, expected {CLL_CHECKPOINT_CONTENT_TYPE!r} "
             "-- not a CLL checkpoint statement"
         )
-    if kid is None or (len(kid) != _DIGEST_LEN and not (alg in ML_DSA_SIZES and len(kid) == 48)):
+    if kid is None or (len(kid) != _DIGEST_LEN and not (alg == ALG_ML_DSA_87 and len(kid) == 48)):
         raise NotACheckpointError(
             "COSE checkpoint statement carries no 32-byte kid (label 4) -- cannot verify"
         )

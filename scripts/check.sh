@@ -45,15 +45,14 @@ if [ -n "$missing" ]; then
 fi
 echo "dco: ok"
 
-# python.yml, on Python 3.11 and 3.12.
+# python.yml, on Python 3.11 and 3.12. Like it, scitt-cose from main until a
+# release verifies ML-DSA (capsule-anchor#163).
+scitt_sha="$(git ls-remote https://github.com/action-state-group/scitt-cose refs/heads/main | cut -f1)"
+test -n "$scitt_sha"
+echo "scitt-cose main: $scitt_sha"
 for py in 3.11 3.12; do
   uv venv -q -p "$py" "$tmp/py$py"
-  VIRTUAL_ENV="$tmp/py$py" uv pip install -q -e ".[dev]"
-  # Until a scitt-cose release verifies ML-DSA, as python.yml does.
-  [ -n "${scitt_sha:-}" ] || scitt_sha="$(git ls-remote https://github.com/action-state-group/scitt-cose refs/heads/main | cut -f1)"
-  test -n "$scitt_sha"
-  echo "scitt-cose main: $scitt_sha"
-  VIRTUAL_ENV="$tmp/py$py" uv pip install -q --reinstall-package scitt-cose --no-deps \
+  VIRTUAL_ENV="$tmp/py$py" uv pip install -q -e ".[dev]" \
     "scitt-cose @ git+https://github.com/action-state-group/scitt-cose@$scitt_sha"
   "$tmp/py$py/bin/python" -m ruff check .
   "$tmp/py$py/bin/python" -m pytest -q
