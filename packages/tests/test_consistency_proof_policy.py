@@ -396,38 +396,43 @@ def test_registration_policy_publishes_this_instances_setting(monkeypatch, polic
     assert published == {
         "policy": policy or "warn",
         "applies_to": ["cll_checkpoint_cose"],
-        "after": "first_post_checkpoints_acceptance_per_log_id",
-        "resubmission_of_accepted_checkpoint": "original_receipt",
+        "after": "witness_holds_continuity_tip_for_log_id",
         "exempt": ["foreign_accumulator", "json_wire"],
         "refusal": {"when_policy": "enforce", "status": 409, "code": "consistency_proof_required"},
     }
 
 
-def test_published_resubmission_rule_holds_after_switching_to_enforce(monkeypatch, key):
-    client = _client(monkeypatch, "warn")
-    log = _Log("policy-log-resubmit")
-    size1 = log.grow_leaves(2)
-    first = log.checkpoint_cose(key, size=size1, prev_size=0, issued_at="2026-09-30T00:00:00Z")
-    assert _post_checkpoint(client, first)[0] == 200
-    size2 = log.grow_leaves(2)
-    proofless = log.checkpoint_cose(key, size=size2, prev_size=size1, issued_at="2026-09-30T00:01:00Z")
-    status, accepted = _post_checkpoint(client, proofless)
-    assert status == 200, accepted
-
-    get_service().consistency_proof_policy = "enforce"
-    status, again = _post_checkpoint(client, proofless)
-    assert status == 200, again
-    assert again["receipt_b64"] == accepted["receipt_b64"]
-
-
-def test_an_mmr_checkpoint_statement_is_not_a_post_checkpoints_acceptance(monkeypatch, key):
+@pytest.mark.parametrize("enrolled", [False, True])
+def test_published_trigger_is_the_continuity_tip_not_the_route(monkeypatch, key, enrolled):
+    """An ``mmr-checkpoint`` statement gives an enrolled log a tip the witness
+    holds, so the next proof-less checkpoint is refused; an unenrolled log's
+    statement binds no tip, so its first POST /checkpoints is first-seen."""
     client = _client(monkeypatch, "enforce")
-    log = _Log("policy-log-legacy-first")
+    log = _Log(f"policy-log-legacy-first-{enrolled}")
+    if enrolled:
+        configure_submitters(
+            SubmitterAllowlist.from_list(
+                [
+                    {
+                        "log_id": log.log_id,
+                        "pubkey_hex": key.public_key().public_bytes_raw().hex(),
+                        "accumulator": ACCUMULATOR_NATIVE_MMR,
+                        "wire_form": WIRE_FORM_COSE_SIGN1,
+                    }
+                ]
+            )
+        )
     size1 = log.grow_leaves(2)
-    _legacy_register(client, _build_statement(_legacy_checkpoint(log.log_id, mmr_size=size1, prev_size=0), key))
+    legacy = _legacy_checkpoint(log.log_id, mmr_size=size1, prev_size=0, mmr_root=log.root_at(size1).hex())
+    status, body = _legacy_register(client, _build_statement(legacy, key))
+    assert status == 200, body
     size2 = log.grow_leaves(2)
     status, body = _post_checkpoint(
         client, log.checkpoint_cose(key, size=size2, prev_size=size1, issued_at="2026-09-30T00:01:00Z")
     )
-    assert status == 200, body
-    assert body["continuity_grade"] == CONTINUITY_GRADE_FIRST_SEEN
+    if enrolled:
+        assert status == 409, body
+        assert body["detail"]["code"] == "consistency_proof_required"
+    else:
+        assert status == 200, body
+        assert body["continuity_grade"] == CONTINUITY_GRADE_FIRST_SEEN
