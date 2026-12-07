@@ -240,8 +240,8 @@ checkpoint it accepted, and returns exactly one of three continuity grades — n
 | `continuity-witnessed` | A known `log_id`, a `consistency_proof` was submitted, and this witness independently verified BOTH that the submitted `prev_size`/`prev_root` equal its own last-accepted checkpoint for `log_id` (fork detection) AND that the proof itself (checked with the neutral CLL core's `verify_consistency` — this witness never builds trees) bridges its last-accepted state to the new one. Only this grade signs a continuity assertion into the receipt's protected header. |
 
 The default is `warn`. The hosted witness, `witness.agentactioncapsule.org`, is configured
-with `enforce`. Any instance reports the setting it is running as `consistency_proof.policy`
-in `GET /transparency/registration-policy`, with what it applies to and what it exempts: a
+with `enforce`. For any instance, `consistency_proof.policy` in
+`GET /transparency/registration-policy` is the authoritative setting it is running, with what it applies to and what it exempts: a
 foreign accumulator (graded `observed-only`) and the JSON wire form are never refused for
 the proof's absence.
 
