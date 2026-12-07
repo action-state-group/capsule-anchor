@@ -12,6 +12,7 @@
 | `CAPSULE_ANCHOR_HOST` / `CAPSULE_ANCHOR_PORT` | env | Bind address (default `0.0.0.0:8000`). |
 | `CAPSULE_ANCHOR_TSA_ENABLED` | env | Set to `1` to enable RFC 3161 TSA timestamps (opt-in). |
 | `CAPSULE_ANCHOR_TSA_URL` | env | Override TSA endpoint (default: FreeTSA). |
+| `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF` | env | `off`, `warn` (default) or `enforce`: what `POST /checkpoints` does with a native CLL checkpoint that carries no `consistency_proof` after its log's first. The hosted witness is set to `enforce`. `gcloud run deploy --source .` keeps it; a deploy that passes `--set-env-vars` replaces every variable and must name it again. To return to `warn` without changing the code: `gcloud run services update capsule-witness --update-env-vars CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=warn`. |
 | `CAPSULE_ANCHOR_PUBLIC_LOG` | env | `rekor` or `none` (default `none`). Publishes this instance's own STHs to Sigstore Rekor on a schedule — see `docs/architecture/18-public-log-anchor.md`. Refuses to start with `rekor` if the signing key is ephemeral. |
 | `CAPSULE_ANCHOR_REKOR_URL` | env | Rekor instance base URL (default `https://rekor.sigstore.dev`). |
 | `CAPSULE_ANCHOR_PUBLIC_LOG_INTERVAL` | env | Seconds between scheduled publish attempts (default `300`). |

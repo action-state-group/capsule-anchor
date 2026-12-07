@@ -387,3 +387,16 @@ def test_enforce_closes_the_bypass_through_the_legacy_path(monkeypatch, key):
     assert status == 409, body
     assert "only a log's first checkpoint" in body["detail"]
     assert str(size1) not in body["detail"]
+
+
+@pytest.mark.parametrize("policy", [None, "off", "warn", "enforce"])
+def test_registration_policy_publishes_this_instances_setting(monkeypatch, policy):
+    client = _client(monkeypatch, policy)
+    published = client.get("/transparency/registration-policy").json()["consistency_proof"]
+    assert published == {
+        "policy": policy or "warn",
+        "applies_to": ["cll_checkpoint_cose"],
+        "after": "first_accepted_checkpoint_per_log_id",
+        "exempt": ["foreign_accumulator", "json_wire"],
+        "refusal": {"when_policy": "enforce", "status": 409, "code": "consistency_proof_required"},
+    }

@@ -59,7 +59,9 @@ that publication for the checkpoint paths.
    log state cannot prove it extends what this witness accepted, so it must start a new
    `log_id`; the refusal says so. The setting is `warn` by default: the checkpoint is
    registered, graded `registered`, and the witness logs that `enforce` would have refused
-   it. `off` registers it without the warning.
+   it. `off` registers it without the warning. The hosted witness,
+   `witness.agentactioncapsule.org`, is configured with `enforce`; the setting an instance is
+   running is `consistency_proof.policy` in `GET /transparency/registration-policy`.
 
 A `log_id` this witness has never seen registers without the consistency check
 (`first-seen`: there is nothing yet to be consistent with). A proof-less checkpoint that
