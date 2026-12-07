@@ -29,7 +29,7 @@ from __future__ import annotations
 import base64
 import re
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .checkpoint_keys import ML_DSA_SIZES, ml_dsa_public_key
@@ -111,7 +111,9 @@ def verify_read(
             else ml_dsa_public_key(key_alg, key)
         )
         public_key.verify(signature, read_message(log_id, time_value))
-    except (InvalidSignature, ValueError):
+    # A build without ML-DSA refuses like any unprovable read: an answer of
+    # its own would tell a stranger which key this log has.
+    except (InvalidSignature, UnsupportedAlgorithm, ValueError):
         raise ReadRefused(
             CODE_KEY_MISMATCH, "the read is not signed by this log's checkpoint key"
         ) from None

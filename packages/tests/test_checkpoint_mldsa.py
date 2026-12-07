@@ -13,7 +13,7 @@ from pathlib import Path
 
 import cbor2
 import pytest
-from capsule_anchor.anchoring import checkpoint_cose, router
+from capsule_anchor.anchoring import checkpoint_cose, checkpoint_read, router
 from capsule_anchor.anchoring.checkpoint_keys import KEY_HEADER, ml_dsa_thumbprint
 from capsule_anchor.anchoring.checkpoint_read import CODE_KEY_MISMATCH
 from capsule_anchor.anchoring.router import configure_submitters
@@ -314,3 +314,23 @@ def test_a_build_without_ml_dsa_answers_503(client, monkeypatch):
 
     monkeypatch.setattr(checkpoint_cose, "ml_dsa_public_key", unsupported)
     assert _send(client, VECTORS[0])[0] == 503
+
+
+def test_a_build_without_ml_dsa_refuses_a_read_like_any_other(client, monkeypatch):
+    vector = VECTORS[0]
+    assert _send(client, vector)[0] == 200
+
+    def unsupported(alg, public_key):
+        raise UnsupportedAlgorithm("ML-DSA")
+
+    monkeypatch.setattr(checkpoint_read, "ml_dsa_public_key", unsupported)
+    refused = client.get(
+        f"/checkpoints/{vector['log_id']}",
+        headers={
+            **signed_read_headers(_signer(vector), vector["log_id"]),
+            **_key_header(vector["public_key_hex"]),
+        },
+    )
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == CODE_KEY_MISMATCH
+    assert refused.headers["cache-control"] == "no-store"
