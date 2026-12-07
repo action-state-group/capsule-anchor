@@ -235,7 +235,7 @@ r = verify_receipt(receipt, leaf_entry_hex=leaf,
       <div class="tcol trust-req">
         <h4><span class="b">THE LOG COMMITS TO</span> Operational commitments</h4>
         <ul>
-          <li>Uptime and durable storage (the log only grows; a rewrite would be detectable from a consistency proof)</li>
+          <li>Uptime and durable storage (the log only grows; anyone holding an earlier signed tree head can detect a rewrite with a consistency proof)</li>
           <li>Single-operator non-equivocation — we commit not to show different views to different verifiers; an independent witness is what removes the need to trust that commitment</li>
           <li>A stable signing key, published at /.well-known/did.json</li>
           <li>This service runs the open-source capsule-anchor — auditable in full</li>

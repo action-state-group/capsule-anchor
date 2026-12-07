@@ -54,18 +54,13 @@ this module checks. It is:
 - **Never a score.** Every check returns one of exactly five words (§2) — never
   pass/fail, never rolled into one aggregate number or grade.
 
-**A pre-existing, unrelated use of the same word.** The witness's own checkpoint
-path (`POST /checkpoints`, see `README.md`'s "Witness host" section and
-`OPERATOR_GUIDE.md` §"What witnesses check") uses "counter-signed"/"countersigns"
-as plain English for the ordinary act of signing and receipting whatever checkpoint
-it accepts — including the `observed-only` grade (formerly `countersigned-observed`) a foreign-accumulator
-checkpoint earns when this witness observes and timestamps it without independently
-verifying its accumulator math. That is witness behavior, under the witness's own
-published Registration Policy (`OPERATOR_GUIDE.md` §1): open as to who may submit (no
-issuer allowlist outside the enrolled submitters, no distinct signer identity from
-the submitter), with a consistency check on what is submitted. It predates this
-module and is not this module — this document is the only place in this codebase
-where **Countersign** (capitalized) names a service.
+**An older, unrelated use of the same word.** Receipts issued before the grade was
+renamed call a foreign-accumulator checkpoint `countersigned-observed` (now
+`observed-only`). That was the witness's ordinary signing and receipting of a
+checkpoint on `POST /checkpoints`, under its own published Registration Policy
+(`OPERATOR_GUIDE.md` §1), without verifying the submitter's accumulator. It is not
+this module: this document is the only place in this codebase where **Countersign**
+(capitalized) names a service.
 
 ## 2. The five results
 
