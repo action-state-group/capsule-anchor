@@ -301,6 +301,19 @@ def _receipt_asserts_continuity(receipt: bytes, cp: dict) -> bool:
     )
 
 
+def _receipt_grade(receipt: bytes) -> str | None:
+    """The grade signed into ``receipt`` (this witness's own COSE Receipt,
+    protected label -65537), or ``None`` when it carries none."""
+    decoded = _decode_cose_sign1(receipt)
+    if decoded is None:
+        return None
+    try:
+        protected = cbor2.loads(decoded[0]) if decoded[0] else {}
+    except Exception:  # noqa: BLE001 - our own bytes, but never raise on a decode
+        return None
+    return protected.get(_COSE_GRADE_LABEL) if isinstance(protected, collections.abc.Mapping) else None
+
+
 def _peek_unauthenticated_subject(protected: dict) -> str | None:
     """Structurally read the CWT ``sub`` claim (RFC 9597 label 15, CWT claim
     2) out of an ALREADY-DECODED protected header, without any signature
@@ -1581,7 +1594,6 @@ class AnchorerService:
                 # would make a fresh check(a) fail for a perfectly legitimate
                 # resubmission of an OLDER, already-accepted checkpoint.
                 cached_continuity_grade: str | None = None
-                cached_receipt_grade: str | None = grade
                 if checkpoint_continuity is not None:
                     stored = self._store.get_checkpoint_record(
                         checkpoint_continuity["log_id"], checkpoint_continuity["mmr_size"]
@@ -1620,8 +1632,6 @@ class AnchorerService:
                                     cached_continuity_grade = checked
                             else:
                                 cached_continuity_grade = checked
-                    if stored is not None and stored.get("entry_hash") == returned_hash:
-                        cached_receipt_grade = stored.get("grade")
                 return StatementRegistration(
                     receipt=receipt_bytes,
                     entry_hash=returned_hash,
@@ -1631,7 +1641,7 @@ class AnchorerService:
                     checkpoint_witness=witness_info,
                     subject=subject,
                     continuity_grade=cached_continuity_grade,
-                    receipt_grade=cached_receipt_grade,
+                    receipt_grade=_receipt_grade(receipt_bytes),
                 )
 
             # Not cached: a genuinely new signing act. If it's a checkpoint,

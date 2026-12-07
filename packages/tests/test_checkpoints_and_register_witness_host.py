@@ -61,6 +61,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from fastapi.testclient import TestClient
 from scitt_cose.statement import HDR_CWT_CLAIMS, build_signed_statement
 
+from capsule_anchor.anchoring.service import _checkpoint_digest
+
 from .signed_read import signed_read_headers
 
 #: Must match capsule_anchor.anchoring.checkpoint_cose.CLL_CHECKPOINT_CONTENT_TYPE
@@ -1217,9 +1219,29 @@ def test_receipt_issued_under_the_legacy_label_still_verifies_and_reads_back(cli
     assert _verified_receipt_grade(client, body["receipt_b64"], body["entry_hash"]) == body["grade"]
     assert normalize_grade(body["grade"]) == "observed-only"
 
-    readback = client.get(f"/checkpoints/{_TRACE_REGISTRY_LOG_ID}").json()
+    readback = client.get(
+        f"/checkpoints/{_TRACE_REGISTRY_LOG_ID}",
+        headers=signed_read_headers(agentrust_key, _TRACE_REGISTRY_LOG_ID),
+    ).json()
     assert readback["grade"] == "countersigned-observed"
     assert is_observed_only(readback["grade"])
+
+
+def test_cached_receipt_without_a_grade_is_not_reported_with_one(client, agentrust_key):
+    """The checkpoint's digest already has a receipt from ``/register``, which
+    signs no grade: the checkpoint answer returns it and claims no grade."""
+    _enroll(client, log_id=_TRACE_REGISTRY_LOG_ID, pubkey=agentrust_key.public_key().public_bytes_raw())
+    cose = _checkpoint_cose(
+        agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=5, new_peaks=_peaks_for("rename-reg-5"),
+    )
+    cp = parse_and_verify_checkpoint_cose(cose, allowlist=get_submitters())
+    first = client.post("/register", json={"capsule_id": _checkpoint_digest(cp)})
+    assert first.status_code == 200, first.text
+
+    status, body = _post_checkpoint(client, cose)
+    assert status == 200, body
+    assert body["receipt_b64"] == first.json()["receipt_b64"]
+    assert body["grade"] is None
 
 
 def test_normalize_grade_maps_only_the_legacy_label():
