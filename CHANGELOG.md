@@ -225,7 +225,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   configured grade, not the label a receipt signs.
 - **Root page wording.** "Never quietly dropped or rewritten" and "append-only guarantees"
   now say what a verifier can actually establish: a rewrite or removal would be detectable
-  from the proofs. "Operational guarantees" is now "Operational commitments".
+  from the proofs. "Operational guarantees" is now "Operational".
 
 ### Fixed
 
