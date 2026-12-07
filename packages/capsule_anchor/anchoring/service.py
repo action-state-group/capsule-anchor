@@ -849,6 +849,25 @@ def receipt_rules() -> dict:
     }
 
 
+def consistency_proof_rules(policy: str) -> dict:
+    """This instance's consistency-proof policy on ``POST /checkpoints``, as
+    published by ``GET /transparency/registration-policy`` (capsule-anchor#85).
+    Mirrors ``AnchorerService._consistency_proof_policy_applies``; the shape is
+    the same under every policy value. The trigger is the continuity tip this
+    witness holds for the ``log_id`` (``_bound_tip``), however it got there."""
+    return {
+        "policy": policy,
+        "applies_to": ["cll_checkpoint_cose"],
+        "after": "witness_holds_continuity_tip_for_log_id",
+        "exempt": ["foreign_accumulator", "json_wire"],
+        "refusal": {
+            "when_policy": CONSISTENCY_PROOF_POLICY_ENFORCE,
+            "status": 409,
+            "code": ConsistencyProofRequiredError.code,
+        },
+    }
+
+
 def sth_rules() -> dict:
     """How a verifier checks this service's signed tree heads, as published by
     ``GET /transparency/registration-policy`` (capsule-anchor#124). Mirrors

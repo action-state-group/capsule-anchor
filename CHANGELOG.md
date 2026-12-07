@@ -8,6 +8,11 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Added
 
+- **The registration policy says whether a consistency proof is required.**
+  `GET /transparency/registration-policy` gains `consistency_proof`: this instance's
+  `policy` (`off`, `warn` or `enforce`), what it applies to, what it exempts and the
+  refusal `enforce` answers with. The hosted witness is configured with `enforce`; the
+  default stays `warn` (capsule-anchor#85).
 - **The registration policy says how to check a receipt.** `GET /transparency/registration-policy`
   gains `receipts` (the entry rule for each `entry_hash_scheme`, the RFC 9162 leaf, the receipt's
   protected header, where the unsigned inclusion proof sits, what the signature covers, and the

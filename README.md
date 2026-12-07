@@ -239,6 +239,12 @@ checkpoint it accepted, and returns exactly one of three continuity grades — n
 | `registered` | A known `log_id`, but the checkpoint carried no `consistency_proof`. Registration only. For a native CLL log this happens only under the `warn` (default) or `off` setting of `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF`; under `enforce` it is refused (409, `code: consistency_proof_required`). A foreign accumulator, or any JSON-wire submitter, is never refused for the proof's absence. |
 | `continuity-witnessed` | A known `log_id`, a `consistency_proof` was submitted, and this witness independently verified BOTH that the submitted `prev_size`/`prev_root` equal its own last-accepted checkpoint for `log_id` (fork detection) AND that the proof itself (checked with the neutral CLL core's `verify_consistency` — this witness never builds trees) bridges its last-accepted state to the new one. Only this grade signs a continuity assertion into the receipt's protected header. |
 
+The default is `warn`. The hosted witness, `witness.agentactioncapsule.org`, is configured
+with `enforce`. For any instance, `consistency_proof.policy` in
+`GET /transparency/registration-policy` is the authoritative setting it is running, with what it applies to and what it exempts: a
+foreign accumulator (graded `observed-only`) and the JSON wire form are never refused for
+the proof's absence.
+
 A checkpoint carrying a `consistency_proof` that fails either check is refused with
 **409** — never signed, no log append, treated as evidence of log mutation, never
 retried. The response body carries this witness's own last-accepted `(mmr_size, root)` so

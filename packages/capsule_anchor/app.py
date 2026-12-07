@@ -423,7 +423,12 @@ def create_app() -> FastAPI:
         (capsule-anchor#124). RFC 9943 Section 5.1.1 leaves the encoding of a
         registration policy to the operator; the vocabulary is RFC 9942's."""
         from capsule_anchor.anchoring.router import get_service
-        from capsule_anchor.anchoring.service import MAX_STATEMENT_BYTES, receipt_rules, sth_rules
+        from capsule_anchor.anchoring.service import (
+            MAX_STATEMENT_BYTES,
+            consistency_proof_rules,
+            receipt_rules,
+            sth_rules,
+        )
         from capsule_anchor.countersign.config import strict_countersign_active
 
         svc = get_service()
@@ -458,6 +463,7 @@ def create_app() -> FastAPI:
             },
             "recommended_submission": "a statement made over a hash (RFC 9943 6.2 hash envelope: "
             "payload = the digest, protected header 258 payload_hash_alg); keep the preimage yourself",
+            "consistency_proof": consistency_proof_rules(svc.consistency_proof_policy),
             "receipts": receipts,
             "signed_tree_heads": sth_rules(),
             "privacy": {
