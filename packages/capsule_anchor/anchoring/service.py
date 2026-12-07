@@ -2068,7 +2068,7 @@ class AnchorerService:
                     "prev_root": cp["prev_root"],
                     "key_id": cp["key_id"],
                     "timestamp": cp["timestamp"],
-                    "grade": cp.get("grade"),
+                    "grade": result.receipt_grade,
                     "entry_hash": result.entry_hash,
                     "entry_hash_scheme": result.entry_hash_scheme,
                     "leaf_index": result.leaf_index,
@@ -2090,7 +2090,10 @@ class AnchorerService:
         last = self._store.get_last_checkpoint_record(log_id)
         if last is None:
             return None
-        return {**last, "equivocations": self._store.get_checkpoint_equivocations(log_id)}
+        # The grade the receipt signs; a receipt from before grades were
+        # signed carries none, and the stored grade stands.
+        grade = _receipt_grade(last["receipt"]) or last["grade"]
+        return {**last, "grade": grade, "equivocations": self._store.get_checkpoint_equivocations(log_id)}
 
     def checkpoint_owner_key(self, log_id: str) -> str | None:
         """The hex key an UNENROLLED ``log_id`` is bound to: the key of the

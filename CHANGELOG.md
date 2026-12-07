@@ -219,9 +219,10 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   New receipts sign `observed-only` under protected label -65537. Receipts already issued
   keep their signed `countersigned-observed` bytes and still verify; resubmitting such a
   checkpoint returns that receipt with the grade it carries, and `GET /checkpoints/{log_id}`
-  reports the stored grade as it was signed. Readers accept both labels as one meaning
-  (`submitters.normalize_grade`), including the cross-witness conformance checker, whose
-  grade check is now named `witness_grade`.
+  reports the grade that receipt signs. The witness reads both labels as one meaning
+  (`submitters.normalize_grade`). The cross-witness conformance checker accepts the old
+  label as an expected value; its grade check, now named `witness_grade`, compares the
+  configured grade, not the label a receipt signs.
 - **Root page wording.** "Never quietly dropped or rewritten" and "append-only guarantees"
   now say what a verifier can actually establish: a rewrite or removal would be detectable
   from the proofs. "Operational guarantees" is now "Operational commitments".

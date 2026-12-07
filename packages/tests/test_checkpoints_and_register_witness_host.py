@@ -1242,6 +1242,11 @@ def test_cached_receipt_without_a_grade_is_not_reported_with_one(client, agentru
     assert status == 200, body
     assert body["receipt_b64"] == first.json()["receipt_b64"]
     assert body["grade"] is None
+    readback = client.get(
+        f"/checkpoints/{_TRACE_REGISTRY_LOG_ID}",
+        headers=signed_read_headers(agentrust_key, _TRACE_REGISTRY_LOG_ID),
+    ).json()
+    assert readback["grade"] is None
 
 
 def test_normalize_grade_maps_only_the_legacy_label():
