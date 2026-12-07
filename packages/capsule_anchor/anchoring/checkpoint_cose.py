@@ -28,6 +28,13 @@ import hashlib
 import cbor2
 from cll.checkpoint.core import ConsistencyProof
 
+from .checkpoint_keys import (
+    ALG_ED25519,
+    KEY_HEADER,
+    ML_DSA_SIZES,
+    ml_dsa_public_key,
+    ml_dsa_thumbprint,
+)
 from .service import CheckpointSignatureError, NotACheckpointError
 from .submitters import SubmitterAllowlist
 
@@ -39,6 +46,8 @@ CLL_CHECKPOINT_CONTENT_TYPE = "application/cll-checkpoint+cbor"
 #: Must match capsule_emit.checkpoint.cose_wire.WIRE_KIND.
 WIRE_KIND = "cll-checkpoint"
 
+#: COSE protected-header label for `alg` (RFC 9052 §3.1).
+_HDR_ALG = 1
 #: COSE protected-header label for `kid` (RFC 9052 §3.1).
 _HDR_KID = 4
 #: COSE protected-header label for `content_type` (RFC 9052 §3.1).
@@ -159,8 +168,10 @@ def _decode_consistency_proof(raw: object) -> ConsistencyProof:
     )
 
 
-def _extract_protected_fields(cose_bytes: bytes) -> tuple[bytes | None, str | None, str | None]:
-    """Structurally read ``kid``, ``content_type``, and the (unauthenticated)
+def _extract_protected_fields(
+    cose_bytes: bytes,
+) -> tuple[int | None, bytes | None, str | None, str | None]:
+    """Structurally read ``alg``, ``kid``, ``content_type``, and the (unauthenticated)
     CWT ``iss`` claim out of the protected header WITHOUT verifying the
     signature -- needed before verification can even be attempted: the kid
     names a candidate public key, and the peeked ``iss`` decides whether an
@@ -196,7 +207,10 @@ def _extract_protected_fields(cose_bytes: bytes) -> tuple[bytes | None, str | No
     if isinstance(content_type, (bytes, bytearray)):
         content_type = bytes(content_type).decode("utf-8", errors="replace")
     unauth_iss = _peek_unauthenticated_issuer(protected)
-    return kid, content_type, unauth_iss
+    alg = protected.get(_HDR_ALG)
+    if not isinstance(alg, int):
+        alg = None
+    return alg, kid, content_type, unauth_iss
 
 
 def _ed25519_pubkey_pem(raw: bytes) -> bytes:
@@ -207,8 +221,53 @@ def _ed25519_pubkey_pem(raw: bytes) -> bytes:
     return key.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
 
 
+def _resolve_verify_key(alg, kid: bytes, entry, submitted_key: bytes | None):
+    """Pick the key this statement is checked under, in the order CLL -03
+    gives (algorithm, key fits it, ``kid`` identifies it). Returns
+    ``(public key PEM, stored key_id, key_alg)``; ``key_alg`` is the ML-DSA
+    code point, or ``None`` for an Ed25519 key."""
+    if alg not in ML_DSA_SIZES:
+        if submitted_key is not None:
+            raise NotACheckpointError(f"{KEY_HEADER} is only for an ML-DSA statement")
+        if entry is not None and entry.alg is not None:
+            raise CheckpointSignatureError("this log's pinned key is an ML-DSA key")
+        raw = entry.pubkey if entry is not None else kid
+        # -19 is new here, so it carries -03's kid rule even for an enrolled
+        # log; -8 keeps ignoring an enrolled log's kid.
+        if alg == ALG_ED25519 and kid != raw:
+            raise CheckpointSignatureError("kid is not the key that verifies this checkpoint")
+        try:
+            return _ed25519_pubkey_pem(raw), raw.hex(), None
+        except Exception as exc:  # noqa: BLE001 -- 32 arbitrary bytes always parse as SOME Ed25519 key, but stay defensive
+            raise NotACheckpointError(f"kid is not a valid Ed25519 public key: {exc}") from exc
+
+    if entry is not None:
+        if entry.alg != alg:
+            raise CheckpointSignatureError("this log's pinned key does not fit the statement's alg")
+        if submitted_key is not None and submitted_key != entry.pubkey:
+            raise CheckpointSignatureError(f"{KEY_HEADER} differs from this log's pinned key")
+        raw = entry.pubkey
+    elif submitted_key is None:
+        raise NotACheckpointError(f"an ML-DSA checkpoint needs its public key in {KEY_HEADER}")
+    else:
+        raw = submitted_key
+    try:
+        key = ml_dsa_public_key(alg, raw)
+    except ValueError as exc:
+        raise CheckpointSignatureError(f"the key does not fit the statement's alg: {exc}") from exc
+    if kid != ml_dsa_thumbprint(alg, raw):
+        raise CheckpointSignatureError("kid is not the thumbprint of the key")
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    pem = key.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    return pem, kid.hex(), alg
+
+
 def parse_and_verify_checkpoint_cose(
-    cose_bytes: bytes, *, allowlist: SubmitterAllowlist | None = None
+    cose_bytes: bytes,
+    *,
+    allowlist: SubmitterAllowlist | None = None,
+    submitted_key: bytes | None = None,
 ) -> dict:
     """Decode + independently verify a COSE-wire CLL checkpoint statement.
 
@@ -232,7 +291,9 @@ def parse_and_verify_checkpoint_cose(
        so a well-formed-but-differently-purposed COSE statement is named
        "not a checkpoint", not misreported as a bad signature.
     2. Signature verification, via ``scitt_cose.statement.parse_signed_statement``.
-       The verification key is normally the Ed25519 public key reconstructed
+       An ML-DSA statement (-49/-50) is checked under ``submitted_key``, whose
+       thumbprint must equal ``kid`` (``checkpoint_keys.py``), or the pinned
+       key. An Ed25519 verification key is normally the public key reconstructed
        from the envelope's own self-asserted ``kid`` (self-contained offline
        verify -- same trust model as
        ``capsule_emit.checkpoint.cose_wire.verify_checkpoint_cose_offline``)
@@ -268,7 +329,7 @@ def parse_and_verify_checkpoint_cose(
     registers and timestamps the commitment it observed; it does not
     understand or verify a foreign log's own accumulator math.
     """
-    kid, content_type, unauth_iss = _extract_protected_fields(cose_bytes)
+    alg, kid, content_type, unauth_iss = _extract_protected_fields(cose_bytes)
     if content_type != CLL_CHECKPOINT_CONTENT_TYPE:
         raise NotACheckpointError(
             f"content_type is {content_type!r}, expected {CLL_CHECKPOINT_CONTENT_TYPE!r} "
@@ -280,12 +341,7 @@ def parse_and_verify_checkpoint_cose(
         )
 
     entry = allowlist.get(unauth_iss) if allowlist is not None and unauth_iss else None
-    verify_key_raw = entry.pubkey if entry is not None else kid
-
-    try:
-        pubkey_pem = _ed25519_pubkey_pem(verify_key_raw)
-    except Exception as exc:  # noqa: BLE001 -- 32 arbitrary bytes always parse as SOME Ed25519 key, but stay defensive
-        raise NotACheckpointError(f"kid is not a valid Ed25519 public key: {exc}") from exc
+    pubkey_pem, key_id, key_alg = _resolve_verify_key(alg, kid, entry, submitted_key)
 
     from scitt_cose.statement import parse_signed_statement
 
@@ -302,7 +358,7 @@ def parse_and_verify_checkpoint_cose(
     if not issuer:
         raise NotACheckpointError("statement carries no CWT issuer (log identity)")
     if entry is not None and issuer != entry.log_id:
-        # Defensive only: verify_key_raw was chosen from `entry` based on the
+        # Defensive only: the key was chosen from `entry` based on the
         # UNAUTHENTICATED peek, and the AUTHENTICATED issuer (from the SAME
         # protected header the peek read) must match it exactly, since a
         # single protected header cannot decode to two different `iss`
@@ -379,10 +435,11 @@ def parse_and_verify_checkpoint_cose(
         "root": root,
         "prev_size": prev_size,
         "prev_root": prev_root,
-        # The key that was ACTUALLY checked: the pinned key for an enrolled
-        # submitter (never the self-asserted `kid`, which is ignored once an
-        # entry is resolved), else `kid` as before.
-        "key_id": entry.pubkey.hex() if entry is not None else kid.hex(),
+        # The key that was ACTUALLY checked: an Ed25519 key in hex (the pinned
+        # one for an enrolled submitter), or an ML-DSA key's thumbprint kid.
+        "key_id": key_id,
+        # Not part of the signing body; binds the log to the key's algorithm.
+        "key_alg": key_alg,
         "timestamp": issued_at,
         # Not part of _CHECKPOINT_RECORD_FIELDS / the signing body -- purely
         # informational, served on the stamp for an enrolled submitter only.

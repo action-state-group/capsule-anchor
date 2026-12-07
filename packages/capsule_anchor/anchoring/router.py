@@ -119,6 +119,7 @@ from capsule_anchor.public_log import augment_receipt_with_public_log
 from .checkpoint_cose import parse_and_verify_checkpoint_cose
 from .checkpoint_read import READ_SIGNATURE_HEADER, READ_TIME_HEADER, ReadRefused, verify_read
 from .checkpoint_json import CLL_CHECKPOINT_JSON_CONTENT_TYPE, parse_and_verify_checkpoint_json
+from .checkpoint_keys import KEY_HEADER, decode_key_header, ml_dsa_thumbprint
 from .service import (
     MAX_STATEMENT_BYTES,
     AnchorerService,
@@ -229,6 +230,29 @@ def configure_public_log_publisher(publisher) -> None:
     """Install the active public-log publisher (called by the app factory)."""
     global _PUBLIC_LOG_PUBLISHER
     _PUBLIC_LOG_PUBLISHER = publisher
+
+
+def _read_key(entry, owner, key_headers: list[str]) -> tuple[bytes | None, int | None]:
+    """The ``(public key, ML-DSA alg)`` a signed read is checked under: the
+    pinned key of an enrolled log, else the key the log is bound to. A bound
+    ML-DSA log stores only a thumbprint, so the reader sends the key and it
+    must match. ``(None, None)`` when nothing usable is held."""
+    try:
+        sent = decode_key_header(key_headers)
+    except ValueError:
+        return None, None
+    if entry is not None:
+        if sent is not None and sent != entry.pubkey:
+            return None, None
+        return entry.pubkey, entry.alg
+    if owner is None:
+        return None, None
+    key_id, alg = owner
+    if alg is None:
+        return (bytes.fromhex(key_id), None) if sent is None else (None, None)
+    if sent is None or ml_dsa_thumbprint(alg, sent).hex() != key_id:
+        return None, None
+    return sent, alg
 
 
 def get_submitters() -> SubmitterAllowlist:
@@ -923,11 +947,19 @@ def get_router() -> APIRouter:
     # opt-in, plain-SCITT-interop case. See the module docstring.
     canonical = APIRouter(tags=["witness-host"])
 
-    def _witness_checkpoint_cose(cose_bytes: bytes) -> CheckpointStampResponse:
+    def _witness_checkpoint_cose(
+        cose_bytes: bytes, key_headers: list[str]
+    ) -> CheckpointStampResponse:
         if not _POST_LIMITER.is_allowed():
             raise HTTPException(status_code=429, detail="rate limit exceeded — try again later")
         try:
-            cp = parse_and_verify_checkpoint_cose(cose_bytes, allowlist=get_submitters())
+            try:
+                submitted_key = decode_key_header(key_headers)
+            except ValueError as exc:
+                raise NotACheckpointError(str(exc)) from exc
+            cp = parse_and_verify_checkpoint_cose(
+                cose_bytes, allowlist=get_submitters(), submitted_key=submitted_key
+            )
         except NotACheckpointError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except CheckpointSignatureError as exc:
@@ -1035,10 +1067,12 @@ def get_router() -> APIRouter:
         caller intended to.
 
         The COSE_Sign1 signature is independently verified server-side
-        (``scitt_cose``, against the Ed25519 public key reconstructed from
-        the envelope's own ``kid`` -- capsule-anchor never imports
-        capsule-emit for this); a checkpoint whose signature doesn't verify
-        is refused with **401** and is never counter-signed.
+        (``scitt_cose``; capsule-anchor never imports capsule-emit for this):
+        Ed25519 (-8, -19) against the public key the envelope's own ``kid``
+        is, ML-DSA-65/-87 (-49, -50) against the key in the
+        ``Checkpoint-Key`` request header (unpadded base64url), whose
+        thumbprint must equal ``kid``. A checkpoint whose key or signature
+        doesn't verify is refused with **401** and is never counter-signed.
 
         **Enrolled submitters** (``submitters.py``, config-driven, NOT open
         enrollment): when the envelope's CWT ``iss`` names an enrolled
@@ -1140,8 +1174,14 @@ def get_router() -> APIRouter:
         # Postgres): in the thread pool, so the event loop keeps answering
         # other requests meanwhile (capsule-anchor#132).
         if content_type == CLL_CHECKPOINT_JSON_CONTENT_TYPE:
+            if KEY_HEADER in request.headers:
+                raise HTTPException(
+                    status_code=400, detail=f"{KEY_HEADER} is only for an ML-DSA statement"
+                )
             return await run_in_threadpool(_witness_checkpoint_json, body)
-        return await run_in_threadpool(_witness_checkpoint_cose, body)
+        return await run_in_threadpool(
+            _witness_checkpoint_cose, body, request.headers.getlist(KEY_HEADER)
+        )
 
     @canonical.get(
         "/checkpoints/{log_id:path}",
@@ -1185,8 +1225,8 @@ def get_router() -> APIRouter:
                 headers={"Cache-Control": "no-store"},
             )
         entry = get_submitters().get(log_id)
-        owner = svc.checkpoint_owner_key(log_id)
-        key = entry.pubkey if entry is not None else (bytes.fromhex(owner) if owner else None)
+        key_headers = request.headers.getlist(KEY_HEADER)
+        key, key_alg = _read_key(entry, svc.checkpoint_owner_key(log_id), key_headers)
         try:
             signed = verify_read(
                 log_id,
@@ -1194,6 +1234,7 @@ def get_router() -> APIRouter:
                 request.headers.getlist(READ_SIGNATURE_HEADER),
                 key,
                 time.time(),
+                key_alg,
             )
         except ReadRefused as exc:
             raise HTTPException(

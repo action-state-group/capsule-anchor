@@ -23,6 +23,15 @@ jobs:
       - name: install capsule-anchor
         run: pip install -e ".[dev]"
 
+      # Until a scitt-cose release verifies ML-DSA (capsule-anchor#163): take main
+      # and record the commit. Remove with the pyproject floor bump.
+      - name: scitt-cose from main
+        run: |
+          sha=$(git ls-remote https://github.com/action-state-group/scitt-cose refs/heads/main | cut -f1)
+          test -n "$sha"
+          echo "scitt-cose main: $sha"
+          pip install --force-reinstall --no-deps "scitt-cose @ git+https://github.com/action-state-group/scitt-cose@$sha"
+
       - name: ruff
         run: python -m ruff check .
 
@@ -58,6 +67,15 @@ jobs:
 
       - name: install capsule-anchor with Postgres support
         run: pip install -e ".[dev,postgres]"
+
+      # Until a scitt-cose release verifies ML-DSA (capsule-anchor#163): take main
+      # and record the commit. Remove with the pyproject floor bump.
+      - name: scitt-cose from main
+        run: |
+          sha=$(git ls-remote https://github.com/action-state-group/scitt-cose refs/heads/main | cut -f1)
+          test -n "$sha"
+          echo "scitt-cose main: $sha"
+          pip install --force-reinstall --no-deps "scitt-cose @ git+https://github.com/action-state-group/scitt-cose@$sha"
 
       - name: pytest against Postgres
         run: python -m pytest -q -rs

@@ -49,6 +49,12 @@ echo "dco: ok"
 for py in 3.11 3.12; do
   uv venv -q -p "$py" "$tmp/py$py"
   VIRTUAL_ENV="$tmp/py$py" uv pip install -q -e ".[dev]"
+  # Until a scitt-cose release verifies ML-DSA, as python.yml does.
+  [ -n "${scitt_sha:-}" ] || scitt_sha="$(git ls-remote https://github.com/action-state-group/scitt-cose refs/heads/main | cut -f1)"
+  test -n "$scitt_sha"
+  echo "scitt-cose main: $scitt_sha"
+  VIRTUAL_ENV="$tmp/py$py" uv pip install -q --reinstall-package scitt-cose --no-deps \
+    "scitt-cose @ git+https://github.com/action-state-group/scitt-cose@$scitt_sha"
   "$tmp/py$py/bin/python" -m ruff check .
   "$tmp/py$py/bin/python" -m pytest -q
 done

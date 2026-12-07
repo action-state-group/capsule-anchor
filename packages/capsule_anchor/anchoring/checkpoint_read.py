@@ -5,9 +5,11 @@ with that log's own checkpoint key; ``equivocations`` stays public. A reader
 proves it holds the key by sending two headers:
 
     Checkpoint-Read-Time: <unix seconds, unsigned decimal, no leading zeros>
-    Checkpoint-Read-Signature: <base64url, no padding, Ed25519 signature>
+    Checkpoint-Read-Signature: <base64url, no padding, the signature>
 
-over the UTF-8 bytes of::
+A log whose checkpoint key is ML-DSA signs the same bytes with that key and
+also sends it in ``Checkpoint-Key`` (``checkpoint_keys.py``) unless it is
+enrolled. The signature is over the UTF-8 bytes of::
 
     capsule-anchor/checkpoint-read/v1 LF <log_id> LF <time>
 
@@ -30,6 +32,8 @@ import re
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from .checkpoint_keys import ML_DSA_SIZES, ml_dsa_public_key
+
 READ_TIME_HEADER = "Checkpoint-Read-Time"
 READ_SIGNATURE_HEADER = "Checkpoint-Read-Signature"
 READ_DOMAIN = b"capsule-anchor/checkpoint-read/v1"
@@ -42,6 +46,9 @@ CODE_KEY_MISMATCH = "read_key_mismatch"
 
 _DECIMAL = re.compile(r"(0|[1-9][0-9]{0,18})")
 _B64URL = re.compile(r"[A-Za-z0-9_-]+")
+# Unpadded base64url length of an Ed25519 and of each ML-DSA signature. Any of
+# them is well formed for any log, so a refusal never says which key it has.
+_SIGNATURE_LENGTHS = {(n * 4 + 2) // 3 for n in (64, *(s for _, s in ML_DSA_SIZES.values()))}
 
 
 class ReadRefused(Exception):
@@ -63,13 +70,15 @@ def verify_read(
     signature_values: list[str],
     key: bytes | None,
     now: float,
+    key_alg: int | None = None,
 ) -> bool:
     """Return False for an unsigned read (neither header), True for a valid
     read by ``key``; raise ``ReadRefused`` for anything else.
 
-    ``key`` is the raw 32-byte Ed25519 key the log's checkpoints are verified
-    under, or ``None`` when the witness holds none usable for this log, in
-    which case no signature can pass.
+    ``key`` is the raw public key the log's checkpoints are verified under
+    (``key_alg`` its ML-DSA code point, ``None`` for Ed25519), or ``None``
+    when the witness holds none usable for this log, in which case no
+    signature can pass.
     """
     if not time_values and not signature_values:
         return False
@@ -81,14 +90,13 @@ def verify_read(
     time_value, signature_value = time_values[0].strip(), signature_values[0].strip()
     if not _DECIMAL.fullmatch(time_value):
         raise ReadRefused(CODE_MALFORMED, f"{READ_TIME_HEADER} must be unix seconds in decimal")
-    # 64 bytes encode to exactly 86 unpadded base64url characters; checking
-    # the length first means the decode below cannot fail on padding.
-    if len(signature_value) != 86 or not _B64URL.fullmatch(signature_value):
+    # Checking the length first means the decode below cannot fail on padding.
+    if len(signature_value) not in _SIGNATURE_LENGTHS or not _B64URL.fullmatch(signature_value):
         raise ReadRefused(
             CODE_MALFORMED,
-            f"{READ_SIGNATURE_HEADER} must be a 64-byte Ed25519 signature in unpadded base64url",
+            f"{READ_SIGNATURE_HEADER} must be an Ed25519 or ML-DSA signature in unpadded base64url",
         )
-    signature = base64.urlsafe_b64decode(signature_value + "==")
+    signature = base64.urlsafe_b64decode(signature_value + "=" * (-len(signature_value) % 4))
     if abs(now - int(time_value)) > READ_WINDOW_SECONDS:
         raise ReadRefused(
             CODE_TIME_SKEW,
@@ -97,7 +105,12 @@ def verify_read(
     try:
         if key is None:
             raise InvalidSignature
-        Ed25519PublicKey.from_public_bytes(key).verify(signature, read_message(log_id, time_value))
+        public_key = (
+            Ed25519PublicKey.from_public_bytes(key)
+            if key_alg is None
+            else ml_dsa_public_key(key_alg, key)
+        )
+        public_key.verify(signature, read_message(log_id, time_value))
     except (InvalidSignature, ValueError):
         raise ReadRefused(
             CODE_KEY_MISMATCH, "the read is not signed by this log's checkpoint key"
