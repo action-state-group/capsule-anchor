@@ -1258,3 +1258,25 @@ def test_normalize_grade_maps_only_the_legacy_label():
     assert is_observed_only("observed-only")
     assert not is_observed_only("mmr-verified")
     assert not is_observed_only(None)
+
+
+@pytest.mark.parametrize(
+    ("signed", "stored", "reported"),
+    [
+        # The signed label wins over what a record stored.
+        (GRADE_COUNTERSIGNED_OBSERVED_LEGACY, "observed-only", "countersigned-observed"),
+        # A receipt that signs no grade leaves the stored one standing.
+        (None, "countersigned-observed", "countersigned-observed"),
+    ],
+)
+def test_readback_of_a_historical_record(client, agentrust_key, monkeypatch, signed, stored, reported):
+    _enroll(client, log_id=_TRACE_REGISTRY_LOG_ID, pubkey=agentrust_key.public_key().public_bytes_raw())
+    cose = _checkpoint_cose(
+        agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=3, new_peaks=_peaks_for("rename-hist-3"),
+    )
+    cp = parse_and_verify_checkpoint_cose(cose, allowlist=get_submitters())
+    svc = get_service()
+    svc.witness_checkpoint({**cp, "grade": signed})
+    record = svc._store.get_last_checkpoint_record(_TRACE_REGISTRY_LOG_ID)
+    monkeypatch.setattr(svc._store, "get_last_checkpoint_record", lambda _log_id: {**record, "grade": stored})
+    assert svc.get_checkpoint_readback(_TRACE_REGISTRY_LOG_ID)["grade"] == reported
