@@ -241,6 +241,9 @@ def _resolve_verify_key(alg, kid: bytes, entry, submitted_key: bytes | None):
         except Exception as exc:  # noqa: BLE001 -- 32 arbitrary bytes always parse as SOME Ed25519 key, but stay defensive
             raise NotACheckpointError(f"kid is not a valid Ed25519 public key: {exc}") from exc
 
+    # A CNSA 2.0 kid is the SHA-384 thumbprint: say it is unsupported, not wrong.
+    if len(kid) == 48:
+        raise NotACheckpointError("CNSA 2.0 profile not supported by this witness yet")
     if entry is not None:
         if entry.alg != alg:
             raise CheckpointSignatureError("this log's pinned key does not fit the statement's alg")
@@ -335,7 +338,7 @@ def parse_and_verify_checkpoint_cose(
             f"content_type is {content_type!r}, expected {CLL_CHECKPOINT_CONTENT_TYPE!r} "
             "-- not a CLL checkpoint statement"
         )
-    if kid is None or len(kid) != _DIGEST_LEN:
+    if kid is None or (len(kid) != _DIGEST_LEN and not (alg in ML_DSA_SIZES and len(kid) == 48)):
         raise NotACheckpointError(
             "COSE checkpoint statement carries no 32-byte kid (label 4) -- cannot verify"
         )

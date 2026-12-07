@@ -22,15 +22,23 @@ from capsule_anchor.anchoring.submitters import SubmitterAllowlist, SubmitterCon
 from capsule_anchor.app import create_app
 from cryptography.hazmat.primitives.asymmetric import mldsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
 from fastapi.testclient import TestClient
 from scitt_cose.receipt import verify_receipt
+from scitt_cose.statement import build_signed_statement
 
 from .signed_read import signed_read_headers
 from .test_checkpoints_and_register_witness_host import (
+    _checkpoint_claims,
     _checkpoint_cose,
     _entry_hash,
     _expected_record,
+    _peaks_for,
     _pem,
 )
 
@@ -173,10 +181,6 @@ def test_ed25519_statement_takes_no_key_header(client):
 
 @pytest.mark.parametrize("kid_is_own", [True, False])
 def test_alg_minus_19(client, kid_is_own):
-    from scitt_cose.statement import build_signed_statement
-
-    from .test_checkpoints_and_register_witness_host import _checkpoint_claims, _peaks_for
-
     key = Ed25519PrivateKey.generate()
     raw = key.public_key().public_bytes_raw()
     statement = build_signed_statement(
@@ -270,3 +274,18 @@ def test_the_binding_survives_a_reopened_store(tmp_path, vector):
     AnchorerService(db_path=path).witness_checkpoint(cp)
     reopened = AnchorerService(db_path=path)
     assert reopened.checkpoint_owner_key(vector["log_id"]) == (vector["kid_hex"], vector["alg"])
+
+
+def test_a_cnsa2_checkpoint_is_refused_by_name(client):
+    key = mldsa.MLDSA87PrivateKey.generate()
+    statement = build_signed_statement(
+        b"",
+        alg="ML-DSA-87",
+        private_key_pem=key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()),
+        issuer="cnsa",
+        subject="cnsa",
+        content_type="application/cll-checkpoint+cbor",
+        kid=bytes(48),
+    )
+    status, body = _post(client, statement, _key_header(key.public_key().public_bytes_raw().hex()))
+    assert (status, body["detail"]) == (400, "CNSA 2.0 profile not supported by this witness yet")
