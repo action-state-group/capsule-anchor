@@ -18,6 +18,9 @@ base="${PYTHON:-python3}"
 "$base" -m venv "$dir/venv"
 "$dir/venv/bin/pip" install --quiet --disable-pip-version-check "$SRC"
 py="$dir/venv/bin/python"
+# The versions the witness actually runs on: a PIP_CONSTRAINT file in the caller's environment
+# pins a combination, and scripts/check.sh records what resolved.
+"$py" -c 'import importlib.metadata as m; print("local witness packages: " + " ".join(f"{n}=={m.version(n)}" for n in ("fastapi", "opentelemetry-api")))'
 
 # Go ignores a certificate's common name, so the name the URL uses is in the SAN.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \

@@ -98,6 +98,9 @@ fi
 CAPSULE_ANCHOR_TEST_DATABASE_URL="$db_url" PGCONNECT_TIMEOUT=10 PGOPTIONS="-c statement_timeout=120s" \
   "$tmp/py3.12/bin/python" -m pytest -q -rs
 
+# A PIP_CONSTRAINT file (absolute path) in the environment pins the packages of
+# the witness's own venv below and no other phase (uv reads UV_CONSTRAINT); the
+# witness prints the fastapi and opentelemetry-api versions it runs on.
 # local-witness.yml: start ci/local-witness, register a checkpoint over TLS,
 # check the authority key and the log. The two CAPSULE_ANCHOR_* settings are
 # the ones local-witness.yml sets for the witness to ignore. Its production
