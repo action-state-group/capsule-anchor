@@ -46,7 +46,7 @@ network dependency. There is nothing to deploy.
 ## Rung 2 — Self-hosted anchor (production self-attested)
 
 Deploy your own `capsule-anchor` instance inside your infrastructure — see
-[Self-host](README.md#self-host) for the pip / Docker / Cloud Run paths, all
+[Run your own](README.md#run-your-own) for the pip / Docker / Cloud Run paths, all
 already documented in the README and unchanged by this ladder.
 
 **What this rung actually buys you.** A self-hosted anchor is still

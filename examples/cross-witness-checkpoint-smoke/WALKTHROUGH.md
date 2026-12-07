@@ -1,7 +1,7 @@
 # Cross-witness checkpoint smoke test — walkthrough
 
-This is the hand-off for a foreign log operator (e.g. AgenTrust's trace
-registry) integrating with `witness.agentactioncapsule.org` — the
+This is the hand-off for a foreign log operator (for example, the operator of
+an enrolled external log) integrating with `witness.agentactioncapsule.org` — the
 [cll-checkpoint-cose-wire] wire form that `POST /checkpoints` accepts (single-host
 witness ruling, 2026-08-27). Two scripts, both runnable with only this public
 repo installed (`pip install -e .` from the repo root; needs `httpx`,
@@ -20,7 +20,7 @@ so a run's stdout is a readable transcript:
 3. `POST` the raw COSE bytes to `/checkpoints`.
 4. A **separate** `GET /v1/inclusion/{digest}` call — not just trusting the
    POST response — to confirm the record is actually stored.
-5. `GET /anchor/authority-pubkey` and verify the returned COSE Receipt
+5. `GET /anchor/authority-pubkey` (the log's public key) and verify the returned COSE Receipt
    offline with `scitt_cose.verify_receipt` — no trust in the operator's own
    claims about what it did.
 
@@ -71,10 +71,8 @@ external party's state. See `leg1-transcript.txt` for the captured run and
 
 **Leg 2** — re-running the fetch-back + offline-verify steps against a real
 trace-registry checkpoint once one is actually published — is intentionally
-**not run yet**. As of 2026-09-01, AgenTrust's checkpoint pipeline was a
-no-op (their fix PR was still in review, staging empty, zero checkpoints
-published anywhere). Leg 2 is gated on that landing; running it early would
-just produce a 404.
+**not run yet**. It waits until that external log publishes a checkpoint;
+running it before then just produces a 404.
 
 ## Watching for leg 2's trigger: `watch_witness.py`
 
@@ -89,11 +87,11 @@ checkpoint as a bare SHA-256 digest and does not retain your `log_id`,
 `GET /anchor/transparency-log` feed has no `kind` value for "checkpoint" and
 no field tying an entry back to a submitter. There is no GET-by-log_id
 endpoint. **This means nothing on the public read surface can currently
-distinguish "AgenTrust's first checkpoint landed" from "anyone registered
+distinguish "the external log's first checkpoint landed" from "anyone registered
 anything."** `watch_witness.py` polls `GET /anchor/sth` for `tree_size`
 growth as the cheapest available signal and alerts on any growth — a
-necessary-but-not-sufficient trigger to go check (with Imran, or by
-re-running leg 2 against a known digest), not proof by itself.
+necessary-but-not-sufficient trigger to go check (with the external log's
+operator, or by re-running leg 2 against a known digest), not proof by itself.
 
 A precise, log_id-scoped watcher needs a stored/queryable record keyed by
 submitter identity — which is exactly what

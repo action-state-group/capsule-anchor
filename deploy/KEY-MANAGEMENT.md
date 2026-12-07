@@ -1,8 +1,8 @@
 # Key Management and Rotation
 
-## The authority key
+## The log signing key
 
-capsule-anchor's Ed25519 authority key is the existential asset of the transparency
+capsule-anchor's Ed25519 log signing key is the existential asset of the transparency
 log. Every COSE Receipt, Signed Tree Head (STH), and countersigned root is signed with
 it. The key must be:
 

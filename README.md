@@ -1,11 +1,162 @@
 # capsule-anchor
 
-**A neutral SCITT Transparency Service** — submit a digest, get an
-[RFC 9162](https://www.rfc-editor.org/rfc/rfc9162) Certificate-Transparency
-COSE Receipt back.
+A small open-source server that records the fingerprint (SHA-256 digest) of
+your data in an append-only log and hands back a signed receipt. Anyone with
+the receipt and the log's public key can check offline that the fingerprint
+is in the log.
+
+It is a SCITT Transparency Service
+([RFC 9943](https://www.rfc-editor.org/rfc/rfc9943)) that issues COSE Receipts
+([RFC 9942](https://www.rfc-editor.org/rfc/rfc9942)) over an
+[RFC 9162](https://www.rfc-editor.org/rfc/rfc9162) Merkle tree.
+
+**Status: alpha, not released.** There is no package on PyPI and no GitHub
+release yet, so `pip install capsule-anchor` finds nothing. Install from a git
+tag (latest: `v0.1.7`) or build the Docker image from a clone, as below. The
+package metadata still reports version `0.1.0` at every tag.
 
 [![CI](https://github.com/action-state-group/capsule-anchor/actions/workflows/python.yml/badge.svg)](https://github.com/action-state-group/capsule-anchor/actions/workflows/python.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+
+Related: [agentactioncapsule.org](https://agentactioncapsule.org) ·
+the [Agent Action Capsule](https://github.com/action-state-group/agent-action-capsule)
+specification (Internet-Draft
+[draft-mih-scitt-agent-action-capsule](https://datatracker.ietf.org/doc/draft-mih-scitt-agent-action-capsule/)) ·
+[scitt-cose](https://github.com/action-state-group/scitt-cose) (a receipt verifier) ·
+[checkpointed-local-log](https://github.com/action-state-group/checkpointed-local-log).
+
+---
+
+## Who this is for
+
+- **You want receipts and do not want to run a server:** register against a
+  public instance ([below](#public-instance)).
+- **You need your own log:** run your own ([below](#run-your-own)).
+- **You are testing a SCITT client** against a Transparency Service: run one
+  locally with the block below.
+
+## Try it locally (about 15 seconds)
+
+Needs Python 3.11+, `git` and `curl`. It installs from the `v0.1.7` tag,
+starts a throwaway server on `localhost:8000`, registers one digest and checks
+the receipt with the released [`scitt-cose`](https://pypi.org/project/scitt-cose/)
+verifier. Nothing is sent anywhere else.
+
+```bash
+pip install "capsule-anchor @ git+https://github.com/action-state-group/capsule-anchor@v0.1.7" scitt-cose
+
+# Dev only: in-memory log and a throwaway key, both gone when the process stops.
+CAPSULE_ANCHOR_INSECURE_IN_MEMORY=1 CAPSULE_ANCHOR_INSECURE_EPHEMERAL_KEY=1 \
+  CAPSULE_ANCHOR_PUBLIC_HOST=localhost capsule-anchor &
+until curl -fs http://localhost:8000/health >/dev/null; do sleep 1; done
+
+python3 - <<'EOF'
+import base64, hashlib, httpx
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from scitt_cose.receipt import verify_receipt
+
+base = "http://localhost:8000"
+digest = hashlib.sha256(b"hello").hexdigest()          # the fingerprint you register
+reply = httpx.post(f"{base}/register", json={"capsule_id": digest}).json()
+
+key = httpx.get(f"{base}/anchor/authority-pubkey").json()  # pin this out of band in real use
+pem = Ed25519PublicKey.from_public_bytes(bytes.fromhex(key["pubkey_hex"])).public_bytes(
+    Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+entry = hashlib.sha256(bytes.fromhex(digest)).hexdigest()  # the log entry, rebuilt from the digest
+result = verify_receipt(base64.b64decode(reply["receipt_b64"]),
+                        leaf_entry_hex=entry, log_public_key_pem=pem)
+print("receipt ok:", result.ok, "| leaf", reply["leaf_index"], "of tree size", reply["tree_size"])
+EOF
+```
+
+It prints `receipt ok: True | leaf 0 of tree size 1`. Stop the server with
+`kill %1`. Measured at 13 s and 15 s, install included, in two runs in a fresh
+`python:3.12` container (2026-11-29).
+
+The script fetches the log's public key from the server it is checking, which
+is fine for a local try. A real verifier gets that key out of band and pins it
+([OPERATOR_GUIDE.md](OPERATOR_GUIDE.md)).
+
+## Run your own
+
+The service is fail-closed: it refuses to start without a signing key and a
+Postgres database, unless you set the dev-only `INSECURE_*` switches. The DID it
+publishes at `/.well-known/did.json` is derived from `CAPSULE_ANCHOR_PUBLIC_HOST`,
+so set that to the hostname you serve from. When you host it, the DID is yours.
+
+### Docker, from a clone
+
+```bash
+git clone --branch v0.1.7 https://github.com/action-state-group/capsule-anchor
+cd capsule-anchor
+docker build -t capsule-anchor .
+```
+
+For development, with an in-memory log and a throwaway key (both lost when the
+container stops):
+
+```bash
+docker run --rm -p 8000:8000 \
+  -e CAPSULE_ANCHOR_INSECURE_IN_MEMORY=1 \
+  -e CAPSULE_ANCHOR_INSECURE_EPHEMERAL_KEY=1 \
+  -e CAPSULE_ANCHOR_PUBLIC_HOST=localhost \
+  capsule-anchor
+# in another shell:
+curl -s http://localhost:8000/health
+```
+
+With Postgres and a stable key. The key is the log's identity: keep the env
+file, and keep it private.
+
+```bash
+docker network create capsule-anchor-net
+docker run -d --name capsule-anchor-db --network capsule-anchor-net \
+  -e POSTGRES_PASSWORD=change-me -e POSTGRES_DB=capsule_anchor postgres:17
+
+cat > capsule-anchor.env <<EOF
+CAPSULE_ANCHOR_SIGNING_KEY=$(python3 -c "import os; print(os.urandom(32).hex())")
+CAPSULE_ANCHOR_PUBLIC_HOST=your-domain.example.com
+CAPSULE_ANCHOR_DATABASE_URL=postgresql://postgres:change-me@capsule-anchor-db:5432/capsule_anchor
+EOF
+chmod 600 capsule-anchor.env
+
+docker run -d --name capsule-anchor --network capsule-anchor-net -p 8000:8000 \
+  --env-file capsule-anchor.env capsule-anchor
+until curl -fs http://localhost:8000/health; do sleep 1; done   # "storage":"postgres"
+```
+
+### pip, from a git tag
+
+```bash
+pip install "capsule-anchor[postgres] @ git+https://github.com/action-state-group/capsule-anchor@v0.1.7"
+
+export CAPSULE_ANCHOR_SIGNING_KEY_FILE=/path/to/signing-key   # a hex seed or PEM file
+export CAPSULE_ANCHOR_PUBLIC_HOST=your-domain.example.com
+export CAPSULE_ANCHOR_DATABASE_URL=postgresql://USER:PASS@HOST:5432/capsule_anchor
+capsule-anchor
+# Service listening on http://0.0.0.0:8000
+```
+
+### Cloud Run
+
+```bash
+gcloud run deploy capsule-anchor \
+  --source . \
+  --project=YOUR_PROJECT \
+  --region=us-central1 \
+  --port=8000 \
+  --max-instances=1 \
+  --allow-unauthenticated \
+  --add-cloudsql-instances=YOUR_PROJECT:us-central1:YOUR_INSTANCE \
+  --set-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=your-domain.example.com \
+  --set-secrets=CAPSULE_ANCHOR_SIGNING_KEY=your-signing-key-secret:latest,CAPSULE_ANCHOR_DATABASE_URL=your-database-url-secret:latest
+```
+
+The public instance at `witness.agentactioncapsule.org` is deployed this way on
+GCP. [`deploy/DEPLOY.md`](deploy/DEPLOY.md) walks through the database, the
+secrets and the domain mapping; [Configuration](#configuration) lists every
+setting.
 
 ---
 
@@ -19,7 +170,7 @@ Merkle tree:
 1. **Register** a SHA-256 digest (or a full COSE_Sign1 Signed Statement) into
    the append-only CT log.
 2. **Receive** a COSE Receipt — a COSE_Sign1 (CBOR tag 18) carrying an RFC 9162
-   inclusion proof, signed by a stable Ed25519 authority key.
+   inclusion proof, signed by the log's stable Ed25519 signing key.
 3. **Verify offline** with
    [`agent-action-capsule`](https://github.com/action-state-group/agent-action-capsule)
    or any SCITT-compatible verifier — the receipt proves the digest was in the
@@ -58,7 +209,7 @@ below for the full picture, and `deploy/DEPLOY.md` for the DNS mapping.
 
 - Public, unauthenticated — for every `log_id` NOT in the enrolled-submitter allowlist
   below, which is every `log_id` today except two.
-- Stable Ed25519 authority key; resolve the current `key_id` at [`/.well-known/did.json`](https://witness.agentactioncapsule.org/.well-known/did.json)
+- Stable Ed25519 log signing key; resolve the current `key_id` at [`/.well-known/did.json`](https://witness.agentactioncapsule.org/.well-known/did.json)
 - Interactive API docs: [`/docs`](https://witness.agentactioncapsule.org/docs)
 - Health: [`/health`](https://witness.agentactioncapsule.org/health)
 - **Rate limit**: 300 POST registrations/minute globally — abuse control, not a metering
@@ -89,7 +240,7 @@ of) the global 300/min budget above.
 
 Currently enrolled (`packages/capsule_anchor/config/checkpoint_submitters.json`):
 
-- `trace-registry/v1`, the AgenTrust trace registry: a foreign accumulator
+- `trace-registry/v1`: an external log that is a foreign accumulator
   (`countersigned-observed`), submitted in the JSON wire form.
 - `asg-selftest/v1`: a self-operated test log of this service's operator, a
   native CLL MMR (`mmr-verified`), submitted as COSE.
@@ -117,18 +268,19 @@ documentation.
 
 ---
 
-## Quick start with capsule-emit
+## Using it from capsule-emit
 
 [`capsule-emit`](https://github.com/action-state-group/capsule-emit) contacts no
 witness until you name one: there is no default. Name this service (the public
-instance, or your own) for its checkpoint witnessing:
+instance, or your own) for its checkpoint witnessing by setting, in the
+environment of the process that calls capsule-emit:
 
 ```bash
 export CAPSULE_WITNESS_URL=https://witness.agentactioncapsule.org   # or your own host
-python your_script.py
 ```
 
-or pass `witness_url=` to `seal()`. The per-record `/register` route is the
+or pass `witness_url=` to `seal()`. capsule-emit's README has the runnable
+producer side. The per-record `/register` route is the
 legacy opt-in: `AAC_ANCHOR_URL=https://your-host/v1/digest`, or
 `seal(payload, anchor_url=...)`. See capsule-emit's README for both.
 
@@ -269,7 +421,7 @@ anti-equivocation lever a single witness's own claim cannot provide.
 ```bash
 curl -s -X POST https://witness.agentactioncapsule.org/register \
   -H 'Content-Type: application/json' \
-  -d '{"capsule_id": "'"$(echo -n hello | sha256sum | awk '{print $1}')"'"}' \
+  -d '{"capsule_id": "'"$(python3 -c 'import hashlib; print(hashlib.sha256(b"hello").hexdigest())')"'"}' \
   | python3 -m json.tool
 ```
 
@@ -402,7 +554,7 @@ From `packages/capsule_anchor/app.py` and `anchoring/router.py` (and
 |--------|------|-------------|
 | `GET`  | `/` | Static landing page |
 | `GET`  | `/health`, `/healthz`, `/livez` | Health: signing-key source, `key_id`, tree size, storage, entry retention, latest tree head, and the public-log state when that is on |
-| `GET`  | `/.well-known/did.json` | Authority key as a DID document (JWK OKP), from `CAPSULE_ANCHOR_PUBLIC_HOST` |
+| `GET`  | `/.well-known/did.json` | The log signing key as a DID document (JWK OKP), from `CAPSULE_ANCHOR_PUBLIC_HOST` |
 | `POST` | `/checkpoints` | Register a CLL checkpoint (above) |
 | `GET`  | `/checkpoints/{log_id}` | Any equivocations recorded for `log_id`, to anyone; the last checkpoint witnessed for it only to a read signed with the log's own key (see [Reading a log's checkpoint back](#reading-a-logs-checkpoint-back)). 404 if never seen, to any reader, so whether a log id was ever witnessed is public |
 | `POST` | `/register` | Register a 64-hex digest (above) |
@@ -419,7 +571,7 @@ From `packages/capsule_anchor/app.py` and `anchoring/router.py` (and
 | `GET`  | `/anchor/consistency-proof` | RFC 6962 consistency proof |
 | `POST` | `/anchor/inclusion-proof` | A Merkle proof over leaf hashes the caller supplies |
 | `POST` | `/anchor/verify-inclusion` | Check a Merkle proof; returns `{valid}` |
-| `GET`  | `/anchor/authority-pubkey` | Authority Ed25519 public key |
+| `GET`  | `/anchor/authority-pubkey` | The log's Ed25519 public key (`pubkey_hex`, `key_id`) |
 | `GET`  | `/anchor/public-log/latest` | The latest external public-log receipt (404 when that rail is off or nothing is published yet) |
 | `GET`  | `/anchor/public-log/entries?since=` | External public-log receipts after a tree size (`[]` when the rail is off) |
 | `POST` | `/countersign/register` | Countersign an Evidence Bundle (only when countersign is on; see below) |
@@ -510,7 +662,7 @@ it on an ephemeral signing key is refused.
 
 - **What is published:** only the current tree head, as canonical JSON of
   `{tree_size, root_hash, timestamp}`, in a DSSE envelope signed by the
-  service's authority key, to `CAPSULE_ANCHOR_REKOR_URL` (default
+  service's log signing key, to `CAPSULE_ANCHOR_REKOR_URL` (default
   `https://rekor.sigstore.dev`). No record, digest or checkpoint is published.
 - **When:** a background thread wakes every `CAPSULE_ANCHOR_PUBLIC_LOG_INTERVAL`
   seconds (default 300) and calls `publish_if_new`: nothing when the log is
@@ -526,6 +678,10 @@ it on an ephemeral signing key is refused.
   receipt and its signature are unchanged.
 
 ## Countersign (optional, off by default)
+
+Countersign is an optional tier on top of the log. The service's job is
+registration and receipts; nothing above depends on countersign, and a
+deployment that never turns it on loses nothing else.
 
 `POST /countersign/register` is mounted only when both
 `CAPSULE_ANCHOR_COUNTERSIGN=1` and `CAPSULE_ANCHOR_REGISTRATION_POLICY=strict`
@@ -548,7 +704,7 @@ Evidence Bundle v2 for a requester this service already knows:
    neutral library's `verify_bundle`, profile coverage, and others reported as
    established, failed, not present, not checked or inconclusive).
 4. **The countersignature** (`countersign/v1`) is signed by the service's
-   authority key over the canonical statement of those results, says whether the
+   log signing key over the canonical statement of those results, says whether the
    signer is independent of the requester, and is registered in the log; its
    receipt comes back with it. `CAPSULE_ANCHOR_PUBLIC_HOST` must be set (503
    otherwise).
@@ -583,54 +739,9 @@ See [`COUNTERSIGN.md`](COUNTERSIGN.md).
 
 ---
 
-## Self-host
-
-Anyone can run one. The DID published at `/.well-known/did.json` is derived from
-`CAPSULE_ANCHOR_PUBLIC_HOST` — when you host it, the DID is yours, not ours; there is no default
-to our domain, so you must set it to the hostname you actually serve from.
-
-### pip
-
-```bash
-pip install capsule-anchor
-
-# Generate a signing key — keep it, it is your service's identity
-python3 -c "import os; print(os.urandom(32).hex())"
-
-CAPSULE_ANCHOR_SIGNING_KEY=<your-hex-seed> CAPSULE_ANCHOR_PUBLIC_HOST=your-domain.example.com capsule-anchor
-# Service listening on http://localhost:8000
-```
-
-### Docker
-
-```bash
-docker build -t capsule-anchor .
-docker run -p 8000:8000 \
-  -e CAPSULE_ANCHOR_SIGNING_KEY=<your-hex-seed> \
-  -e CAPSULE_ANCHOR_PUBLIC_HOST=your-domain.example.com \
-  capsule-anchor
-```
-
-### Cloud Run (one command)
-
-```bash
-gcloud run deploy capsule-anchor \
-  --source . \
-  --project=YOUR_PROJECT \
-  --region=us-central1 \
-  --port=8000 \
-  --max-instances=1 \
-  --allow-unauthenticated \
-  --set-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=your-domain.example.com \
-  --set-secrets=CAPSULE_ANCHOR_SIGNING_KEY=your-signing-key-secret:latest
-```
-
-The public instance at `witness.agentactioncapsule.org` is deployed this way on
-GCP. See [`deploy/DEPLOY.md`](deploy/DEPLOY.md) for the full walkthrough.
-
----
-
 ## Configuration
+
+To install and start a server, see [Run your own](#run-your-own).
 
 The service is **fail-closed by default**: it refuses to start without both a stable signing key
 and a durable store. The `INSECURE_*` env vars below are dev-only escape hatches.
@@ -701,17 +812,6 @@ what works today vs. what's still designed, not yet built.
 
 ---
 
-## Third-party usage
-
-Independent parties have registered statements and verified receipts against the
-live public instance. The Microsoft-signed statement at leaf 151 and the
-[examples-repo PR #4](https://github.com/action-state-group/agent-action-capsule/pull/4)
-are on the public record; receipts from that run were verified by an independent
-verifier written on a different COSE stack, confirming the log and receipt format
-interoperate across implementations.
-
----
-
 ## Provenance, neutrality & governance
 
 `capsule-anchor` is developed by **Action State Group, Inc.** and published as
@@ -722,7 +822,7 @@ The service implements:
 
 - [RFC 9943](https://www.rfc-editor.org/rfc/rfc9943) — SCITT Architecture (Transparency Service)
 - [RFC 9162 / RFC 6962](https://www.rfc-editor.org/rfc/rfc9162) — Certificate Transparency log
-- [draft-ietf-cose-merkle-tree-proofs](https://datatracker.ietf.org/doc/draft-ietf-cose-merkle-tree-proofs/) — COSE Receipt format
+- [RFC 9942](https://www.rfc-editor.org/rfc/rfc9942) — COSE Receipts (formerly draft-ietf-cose-merkle-tree-proofs)
 - [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) / [RFC 9052](https://www.rfc-editor.org/rfc/rfc9052) — Ed25519 / COSE_Sign1
 
 It is designed with a clean transfer path to a neutral standards body or

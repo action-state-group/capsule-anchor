@@ -18,13 +18,13 @@ acknowledge reports within 72 hours.
   and COSE_Sign1 Signed Statements — never operator or payload content. Any
   path that stores or returns raw business content is the **highest-priority**
   issue.
-- **Receipt forgery.** A COSE Receipt that verifies against the authority
+- **Receipt forgery.** A COSE Receipt that verifies against the log's
   public key but was not issued by the service, or an inclusion proof that
   passes verification for a leaf not in the CT log.
 - **CT log tampering.** Any mechanism that allows a log entry to be silently
   removed, reordered, or modified after the fact — the log is append-only by
   design.
-- **Key compromise.** Exposure of the Ed25519 authority private key (the
+- **Key compromise.** Exposure of the Ed25519 log signing private key (the
   `CAPSULE_ANCHOR_SIGNING_KEY` value) allows forging receipts for any digest.
   Report immediately; treat as critical.
 - **Digest / canonicalization issues.** A collision or canonicalization mismatch
