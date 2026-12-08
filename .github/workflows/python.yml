@@ -21,13 +21,7 @@ jobs:
           python-version: "${{ matrix.python-version }}"
 
       - name: install capsule-anchor
-        # scitt-cose from main until a release verifies ML-DSA (capsule-anchor#163),
-        # recording the commit; remove with the pyproject floor bump.
-        run: |
-          sha=$(git ls-remote https://github.com/action-state-group/scitt-cose refs/heads/main | cut -f1)
-          test -n "$sha"
-          echo "scitt-cose main: $sha"
-          pip install -e ".[dev]" "scitt-cose @ git+https://github.com/action-state-group/scitt-cose@$sha"
+        run: pip install -e ".[dev]"
 
       - name: ruff
         run: python -m ruff check .
@@ -63,13 +57,7 @@ jobs:
           python-version: "3.12"
 
       - name: install capsule-anchor with Postgres support
-        # scitt-cose from main until a release verifies ML-DSA (capsule-anchor#163),
-        # recording the commit; remove with the pyproject floor bump.
-        run: |
-          sha=$(git ls-remote https://github.com/action-state-group/scitt-cose refs/heads/main | cut -f1)
-          test -n "$sha"
-          echo "scitt-cose main: $sha"
-          pip install -e ".[dev,postgres]" "scitt-cose @ git+https://github.com/action-state-group/scitt-cose@$sha"
+        run: pip install -e ".[dev,postgres]"
 
       - name: pytest against Postgres
         run: python -m pytest -q -rs
