@@ -28,6 +28,11 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .checkpoint_keys import ALG_ML_DSA_65, ALG_ML_DSA_87, ml_dsa_public_key
+
+#: A config entry's optional ``alg``; absent means Ed25519.
+_CONFIG_ALGS = {"Ed25519": None, "ML-DSA-65": ALG_ML_DSA_65, "ML-DSA-87": ALG_ML_DSA_87}
+
 #: A submitter's commitment scheme is either OUR OWN CLL MMR (peaks-and-root,
 #: fully understood by this witness) or a FOREIGN accumulator this witness
 #: cannot independently verify -- it only observes, timestamps, and publishes
@@ -133,7 +138,7 @@ class SubmitterEntry:
     """One enrolled external checkpoint submitter: a pinned (``iss``, key) pair."""
 
     log_id: str  # CWT iss, matched exactly (case-sensitive, may contain "/")
-    pubkey: bytes  # raw 32-byte Ed25519 public key -- the ONLY key trusted for log_id
+    pubkey: bytes  # raw public key, the ONLY key trusted for log_id (see alg)
     accumulator: str  # ACCUMULATOR_NATIVE_MMR | ACCUMULATOR_FOREIGN
     rate_limit_per_min: int = DEFAULT_SUBMITTER_RATE_LIMIT_PER_MIN
     wire_form: str = WIRE_FORM_COSE_SIGN1  # WIRE_FORM_COSE_SIGN1 | WIRE_FORM_JSON_ED25519
@@ -141,6 +146,7 @@ class SubmitterEntry:
     # populated (identity-filled) for a json-ed25519 entry, always None for
     # a cose entry (see SubmitterAllowlist.from_list).
     field_map: dict[str, str] | None = None
+    alg: int | None = None  # ML-DSA COSE code point; None means Ed25519
 
     @property
     def grade(self) -> str:
@@ -215,11 +221,26 @@ class SubmitterAllowlist:
                 raise SubmitterConfigError(
                     f"submitters config entry {i} ({log_id!r}): pubkey_hex is not valid hex: {exc}"
                 ) from exc
-            if len(pubkey) != 32:
+            alg_name = item.get("alg", "Ed25519")
+            if not isinstance(alg_name, str) or alg_name not in _CONFIG_ALGS:
+                raise SubmitterConfigError(
+                    f"submitters config entry {i} ({log_id!r}): alg must be one of "
+                    f"{tuple(_CONFIG_ALGS)}, got {alg_name!r}"
+                )
+            alg = _CONFIG_ALGS[alg_name]
+            if alg is None and len(pubkey) != 32:
                 raise SubmitterConfigError(
                     f"submitters config entry {i} ({log_id!r}): pubkey_hex must decode to "
                     f"32 bytes (raw Ed25519 public key), got {len(pubkey)}"
                 )
+            if alg is not None:
+                try:
+                    ml_dsa_public_key(alg, pubkey)
+                except ValueError as exc:
+                    raise SubmitterConfigError(
+                        f"submitters config entry {i} ({log_id!r}): pubkey_hex is not an "
+                        f"{alg_name} public key: {exc}"
+                    ) from exc
             rate_limit = item.get("rate_limit_per_min", DEFAULT_SUBMITTER_RATE_LIMIT_PER_MIN)
             if not isinstance(rate_limit, int) or isinstance(rate_limit, bool) or rate_limit <= 0:
                 raise SubmitterConfigError(
@@ -265,6 +286,11 @@ class SubmitterAllowlist:
                         f"distinct (no two canonical fields reading the same submitted field), "
                         f"got {field_map!r}"
                     )
+            if alg is not None and wire_form != WIRE_FORM_COSE_SIGN1:
+                raise SubmitterConfigError(
+                    f"submitters config entry {i} ({log_id!r}): wire_form {wire_form!r} "
+                    "is Ed25519 only"
+                )
             if log_id in entries:
                 raise SubmitterConfigError(f"duplicate submitter log_id {log_id!r} in config")
             entries[log_id] = SubmitterEntry(
@@ -274,6 +300,7 @@ class SubmitterAllowlist:
                 rate_limit_per_min=rate_limit,
                 wire_form=wire_form,
                 field_map=field_map,
+                alg=alg,
             )
         return cls(entries)
 

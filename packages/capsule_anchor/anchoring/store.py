@@ -215,13 +215,15 @@ class InMemoryLogStore:
 
     # --- checkpoint witness state ---
     def put_checkpoint_witness(
-        self, log_id: str, *, mmr_size: int, mmr_root: str, key_id: str, timestamp: str
+        self, log_id: str, *, mmr_size: int, mmr_root: str, key_id: str, timestamp: str,
+        key_alg: int | None = None,
     ) -> None:
         self._checkpoint_witnesses[log_id] = {
             "mmr_size": mmr_size,
             "mmr_root": mmr_root,
             "key_id": key_id,
             "timestamp": timestamp,
+            "key_alg": key_alg,
         }
 
     def get_checkpoint_witness(self, log_id: str) -> dict | None:
@@ -503,6 +505,12 @@ class SqliteLogStore:
                 )
                 """
             )
+            # key_alg: the ML-DSA code point of the key key_id is the
+            # thumbprint of; NULL for an Ed25519 key, as in every older row.
+            if "key_alg" not in {
+                row[1] for row in self._conn.execute("PRAGMA table_info(checkpoint_witnesses)")
+            }:
+                self._conn.execute("ALTER TABLE checkpoint_witnesses ADD COLUMN key_alg INTEGER")
             # POST /checkpoints read surface: one row per (log_id, mmr_size)
             # position ever witnessed. Only ever INSERTed, never UPDATEd --
             # the first root seen at a position is preserved as fork
@@ -808,19 +816,21 @@ class SqliteLogStore:
 
     # --- checkpoint witness state ---
     def put_checkpoint_witness(
-        self, log_id: str, *, mmr_size: int, mmr_root: str, key_id: str, timestamp: str
+        self, log_id: str, *, mmr_size: int, mmr_root: str, key_id: str, timestamp: str,
+        key_alg: int | None = None,
     ) -> None:
         with self._lock, self._conn:
             self._conn.execute(
                 "INSERT OR REPLACE INTO checkpoint_witnesses "
-                "(log_id, mmr_size, mmr_root, key_id, timestamp) VALUES (?, ?, ?, ?, ?)",
-                (log_id, int(mmr_size), mmr_root, key_id, timestamp),
+                "(log_id, mmr_size, mmr_root, key_id, timestamp, key_alg) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (log_id, int(mmr_size), mmr_root, key_id, timestamp, key_alg),
             )
 
     def get_checkpoint_witness(self, log_id: str) -> dict | None:
         with self._lock:
             cur = self._conn.execute(
-                "SELECT mmr_size, mmr_root, key_id, timestamp FROM checkpoint_witnesses "
+                "SELECT mmr_size, mmr_root, key_id, timestamp, key_alg FROM checkpoint_witnesses "
                 "WHERE log_id = ?",
                 (log_id,),
             )
@@ -832,6 +842,7 @@ class SqliteLogStore:
             "mmr_root": str(row[1]),
             "key_id": str(row[2]),
             "timestamp": str(row[3]),
+            "key_alg": None if row[4] is None else int(row[4]),
         }
 
     # --- checkpoint read-back + equivocation detection (POST /checkpoints) ---
@@ -1263,6 +1274,10 @@ class PostgresLogStore:
                     timestamp  TEXT NOT NULL
                 )
             """)
+            # key_alg: NULL for an Ed25519 key, as in every older row.
+            self._conn.execute(
+                "ALTER TABLE checkpoint_witnesses ADD COLUMN IF NOT EXISTS key_alg INTEGER"
+            )
             # POST /checkpoints read surface: one row per (log_id, mmr_size)
             # position ever witnessed. Only ever INSERTed, never UPDATEd --
             # the first root seen at a position is preserved as fork
@@ -1647,18 +1662,20 @@ class PostgresLogStore:
 
     # --- checkpoint witness state ---
     def put_checkpoint_witness(
-        self, log_id: str, *, mmr_size: int, mmr_root: str, key_id: str, timestamp: str
+        self, log_id: str, *, mmr_size: int, mmr_root: str, key_id: str, timestamp: str,
+        key_alg: int | None = None,
     ) -> None:
-        params = (log_id, int(mmr_size), mmr_root, key_id, timestamp)
+        params = (log_id, int(mmr_size), mmr_root, key_id, timestamp, key_alg)
         with self._lock:
             self._transact(
                 lambda: self._conn.execute(
                     "INSERT INTO checkpoint_witnesses "
-                    "(log_id, mmr_size, mmr_root, key_id, timestamp) "
-                    "VALUES (%s, %s, %s, %s, %s) "
+                    "(log_id, mmr_size, mmr_root, key_id, timestamp, key_alg) "
+                    "VALUES (%s, %s, %s, %s, %s, %s) "
                     "ON CONFLICT (log_id) DO UPDATE SET "
                     "mmr_size = EXCLUDED.mmr_size, mmr_root = EXCLUDED.mmr_root, "
-                    "key_id = EXCLUDED.key_id, timestamp = EXCLUDED.timestamp",
+                    "key_id = EXCLUDED.key_id, timestamp = EXCLUDED.timestamp, "
+                    "key_alg = EXCLUDED.key_alg",
                     params,
                 )
             )
@@ -1666,7 +1683,7 @@ class PostgresLogStore:
     def get_checkpoint_witness(self, log_id: str) -> dict | None:
         with self._lock:
             cur = self._read(
-                "SELECT mmr_size, mmr_root, key_id, timestamp FROM checkpoint_witnesses "
+                "SELECT mmr_size, mmr_root, key_id, timestamp, key_alg FROM checkpoint_witnesses "
                 "WHERE log_id = %s",
                 (log_id,),
             )
@@ -1678,6 +1695,7 @@ class PostgresLogStore:
             "mmr_root": str(row[1]),
             "key_id": str(row[2]),
             "timestamp": str(row[3]),
+            "key_alg": None if row[4] is None else int(row[4]),
         }
 
     # --- checkpoint read-back + equivocation detection (POST /checkpoints) ---

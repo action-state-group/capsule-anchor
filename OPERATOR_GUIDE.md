@@ -44,9 +44,14 @@ that publication for the checkpoint paths.
 
 1. **Shape.** The body is a CLL checkpoint (a `CheckpointRecord`, in its JSON or COSE
    form). Anything else is refused (400).
-2. **Signature.** The checkpoint's Ed25519 signature verifies under its own `key_id`, or,
-   for an enrolled `log_id` (see the appendix), under the key pinned for that `log_id`.
-   Otherwise it is refused (401).
+2. **Signature.** An Ed25519 signature (COSE `-8` or `-19`) verifies under the
+   checkpoint's own `key_id`. An ML-DSA-65 or ML-DSA-87 signature (`-49`, `-50`, COSE form
+   only) verifies under the public key sent in the `Checkpoint-Key` request header (unpadded
+   base64url), whose SHA-256 key thumbprint must be the statement's `kid`. For an enrolled
+   `log_id` (see the appendix) the signature verifies under the key pinned for that
+   `log_id`, and a `Checkpoint-Key` that differs from it is refused. Otherwise it is
+   refused (401; 400 when an unenrolled ML-DSA checkpoint sends no usable key). The CNSA 2.0
+   profile is not supported.
 3. **Consistency.** For a `log_id` this witness already knows, a checkpoint that carries a
    `consistency_proof` must (a) name, as `prev_size`/`prev_root`, exactly the size and root
    of the last checkpoint this witness accepted for that `log_id`, and (b) carry a proof
@@ -130,7 +135,7 @@ The canonical witness surface exposes two routes at the top level (no prefix):
 
 | Method | Path | What it does |
 |--------|------|-------------|
-| `POST` | `/checkpoints` | Register a CLL checkpoint (`draft-mih-scitt-checkpointed-local-log`). The default path for any `capsule-emit` client. Returns a `CheckpointStampResponse` with `receipt_b64`, `entry_hash`, and `continuity_grade` (`first-seen` / `registered` / `continuity-witnessed`). Verifies the submitter's Ed25519 signature before signing; refuses non-checkpoint bodies with a named 400, and refuses a `consistency_proof`-bearing checkpoint that fails either continuity check with a named 409. Once it holds a checkpoint for an unenrolled log id, refuses that log id's checkpoint signed by any other key with 403 `log_key_mismatch`, naming no size, root or time: an unenrolled log cannot change its key, so a log with a new key starts a new log id or enrolls. |
+| `POST` | `/checkpoints` | Register a CLL checkpoint (`draft-mih-scitt-checkpointed-local-log`). The default path for any `capsule-emit` client. Returns a `CheckpointStampResponse` with `receipt_b64`, `entry_hash`, and `continuity_grade` (`first-seen` / `registered` / `continuity-witnessed`). Verifies the submitter's Ed25519 or ML-DSA signature before signing (see Registration Policy); refuses non-checkpoint bodies with a named 400, and refuses a `consistency_proof`-bearing checkpoint that fails either continuity check with a named 409. Once it holds a checkpoint for an unenrolled log id, refuses that log id's checkpoint signed by any other key with 403 `log_key_mismatch`, naming no size, root or time: an unenrolled log cannot change its key, so a log with a new key starts a new log id or enrolls. |
 | `GET`  | `/checkpoints/{log_id}` | Any equivocations detected for `log_id`, to anyone. The last checkpoint witnessed for it (size, root, time, receipt) only to a read signed with the log's own key; a wrongly signed read gets 403. 200 if witnessed at least once, 404 if never. See README, "Reading a log's checkpoint back". |
 | `POST` | `/register` | Explicit opt-in, plain-SCITT-interop digest registration. Accepts `{"capsule_id": "<64-hex SHA-256>"}`. Returns a full COSE Receipt. A default `capsule-emit` client never calls this. |
 
@@ -795,8 +800,10 @@ requiring a second Rekor-shaped log to exist.
 its own self-asserted `kid` is accepted for any `log_id`. A named external log can
 additionally be *enrolled*: a config-driven allowlist
 (`packages/capsule_anchor/config/checkpoint_submitters.json`) pins a specific
-`log_id` (the CWT `iss`) to a specific Ed25519 public key. For an enrolled `log_id`,
-the witness uses only the pinned key — the envelope's own `kid` is ignored — so a
+`log_id` (the CWT `iss`) to a specific public key (`pubkey_hex`; Ed25519 unless the
+entry says `"alg": "ML-DSA-65"` or `"ML-DSA-87"`). For an enrolled `log_id`,
+the witness uses only the pinned key (under `-8` the envelope's own `kid` is ignored;
+under `-19`, `-49` and `-50` it must name the pinned key), so a
 stranger cannot mint a stamp for an enrolled identity by self-signing with an
 arbitrary key.
 

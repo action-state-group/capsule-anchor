@@ -446,8 +446,8 @@ class ConsistencyProofRequiredError(ContinuityMismatchError):
 
 
 def _is_raw_key_hex(value: str) -> bool:
-    """A stored ``key_id`` that is a raw 32-byte Ed25519 key in hex, as the COSE
-    path stores it, not a self-asserted label."""
+    """A stored ``key_id`` of 32 bytes in hex, as the COSE path stores it (an
+    Ed25519 key, or an ML-DSA key's thumbprint), not a self-asserted label."""
     return len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
 
@@ -802,8 +802,11 @@ def receipt_rules() -> dict:
                 "from_cose": (
                     "the statement's payload is a CBOR claims map. v: 1; kind: \"mmr_checkpoint\"; log_id: the "
                     "CWT iss; mmr_size: claims log_size; prev_size: claims prev_size; root: lowercase hex of the "
-                    "fold of claims commitment; prev_root: the same over claims prev_commitment (see fold); key_id: lowercase hex of the raw 32-byte Ed25519 key the signature was "
-                    "checked under (an enrolled log's pinned key, else the kid); timestamp: claims issued_at as given"
+                    "fold of claims commitment; prev_root: the same over claims prev_commitment (see fold); key_id: for Ed25519 (alg -8, -19) lowercase hex of the raw 32-byte key the signature was "
+                    "checked under (an enrolled log's pinned key, else the kid), and for ML-DSA (-49, -50) of the "
+                    "kid, the SHA-256 thumbprint of the key (RFC 9679, RFC 9964), so key_id alone does not say which of "
+                    "the two it is: read the statement's alg; timestamp: claims issued_at as "
+                    "given"
                 ),
                 "fold": (
                     "commitment and prev_commitment are CBOR byte strings whose content is itself a CBOR array "
@@ -1834,6 +1837,7 @@ class AnchorerService:
                 mmr_root=cp["root"],
                 key_id=cp["key_id"],
                 timestamp=cp["timestamp"],
+                key_alg=cp.get("key_alg"),
             )
 
     def _bound_tip(self, cp: dict) -> dict | None:
@@ -1865,7 +1869,7 @@ class AnchorerService:
         tip = self._bound_tip(cp)
         if tip is None:
             return
-        if cp["key_id"] != tip["key_id"]:
+        if (cp["key_id"], cp.get("key_alg")) != (tip["key_id"], tip.get("key_alg")):
             raise LogKeyMismatchError(
                 f"log_id {cp['log_id']!r} belongs to another checkpoint key; a log that "
                 "changes its key must start a NEW log_id"
@@ -2114,8 +2118,8 @@ class AnchorerService:
         grade = _receipt_grade(last["receipt"]) or last["grade"]
         return {**last, "grade": grade, "equivocations": self._store.get_checkpoint_equivocations(log_id)}
 
-    def checkpoint_owner_key(self, log_id: str) -> str | None:
-        """The hex key an UNENROLLED ``log_id`` is bound to: the key of the
+    def checkpoint_owner_key(self, log_id: str) -> tuple[str, int | None] | None:
+        """The ``(key_id, key_alg)`` an UNENROLLED ``log_id`` is bound to: the key of the
         stored continuity tip, which ``_check_checkpoint_continuity`` lets no
         other key move (capsule-anchor#110). ``None`` if this witness holds no
         checkpoint for ``log_id``. Enrolled log ids use their pinned key
@@ -2123,7 +2127,7 @@ class AnchorerService:
         tip = self._store.get_checkpoint_witness(log_id)
         if tip is None or not _is_raw_key_hex(tip["key_id"]):
             return None
-        return tip["key_id"]
+        return tip["key_id"], tip.get("key_alg")
 
     def prune_expired_statements(self, now: datetime | None = None) -> int:
         """Age out cached receipts older than ``CAPSULE_ANCHOR_ENTRY_RETENTION``.

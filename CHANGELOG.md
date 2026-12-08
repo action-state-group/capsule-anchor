@@ -8,6 +8,11 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Added
 
+- **`POST /checkpoints` accepts ML-DSA-65 and ML-DSA-87 checkpoints** (COSE `-49`, `-50`),
+  and Ed25519 under `-19`. An unenrolled ML-DSA log sends its public key in the
+  `Checkpoint-Key` header; its SHA-256 thumbprint must be the `kid`. Enrolled entries may
+  pin an ML-DSA key with `alg`. Signed reads accept the log's ML-DSA signature. Requires
+  `scitt-cose` 0.6.0 or later (capsule-anchor#163).
 - **The registration policy says whether a consistency proof is required.**
   `GET /transparency/registration-policy` gains `consistency_proof`: this instance's
   `policy` (`off`, `warn` or `enforce`), what it applies to, what it exempts and the

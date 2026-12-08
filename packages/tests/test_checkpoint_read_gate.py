@@ -382,7 +382,10 @@ def test_binding_holds_in_each_store(tmp_path, db):
     for size in (5, 10, 50):
         with pytest.raises(LogKeyMismatchError):
             svc.witness_checkpoint(cp(stranger, size))
-    assert svc.checkpoint_owner_key("store-log") == owner.public_key().public_bytes_raw().hex()
+    assert svc.checkpoint_owner_key("store-log") == (
+        owner.public_key().public_bytes_raw().hex(),
+        None,
+    )
     assert svc.get_checkpoint_readback("store-log")["equivocations"] == []
     assert svc.get_checkpoint_readback("store-log")["mmr_size"] == 10
 

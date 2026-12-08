@@ -8,6 +8,7 @@ import threading
 import time
 from pathlib import Path
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -105,6 +106,15 @@ def create_app() -> FastAPI:
             status_code=429,
             content={"detail": {"error": f"the log is busy: {exc}; retry", "code": "log_busy"}},
             headers={"Retry-After": str(_WRITER_BUSY_RETRY_AFTER_S)},
+        )
+
+    # A cryptography build without ML-DSA cannot check an ML-DSA checkpoint or
+    # read (capsule-anchor#163): say the service cannot, never 500.
+    @app.exception_handler(UnsupportedAlgorithm)
+    async def _unsupported_algorithm(_request: Request, exc: UnsupportedAlgorithm) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": f"this witness's build does not support the algorithm: {exc}"},
         )
 
     # Read-only CORS: allow browsers on the standard site to fetch the public

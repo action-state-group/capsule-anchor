@@ -68,12 +68,15 @@ below for the full picture, and `deploy/DEPLOY.md` for the DNS mapping.
 
 ### Enrolled external checkpoint submitters (`/checkpoints`)
 
-`POST /checkpoints` (above) is open by default: any COSE_Sign1 checkpoint verifying under its
-own self-asserted `kid` is signed and receipted, for any `log_id`. A NAMED external log can
+`POST /checkpoints` (above) is open by default: any COSE_Sign1 checkpoint verifying under the
+key its own `kid` names is signed and receipted, for any `log_id`. For ML-DSA-65 and ML-DSA-87 the
+`kid` is the key's thumbprint and the key is sent in a `Checkpoint-Key` header. A stored `key_id`
+alone does not say which kind it is: read the statement's `alg` (see
+[`OPERATOR_GUIDE.md`](OPERATOR_GUIDE.md#registration-policy)). A NAMED external log can
 additionally be **enrolled** — a config-driven allowlist (`packages/capsule_anchor/config/
 checkpoint_submitters.json`, committed, never hand-edited on the deployed box) pins a specific
-`log_id` (the CWT `iss`) to a specific Ed25519 key. For an enrolled `log_id`, verification uses
-ONLY the pinned key — the envelope's own `kid` is ignored — so a stranger cannot mint a stamp
+`log_id` (the CWT `iss`) to a specific Ed25519 or ML-DSA key. For an enrolled `log_id`, verification uses
+ONLY the pinned key, so a stranger cannot mint a stamp
 for an enrolled identity by self-signing with an arbitrary key. Every other `log_id` is
 unaffected and keeps the open behavior above.
 
@@ -391,8 +394,12 @@ Checks performed, in order:
 
 ```
 Checkpoint-Read-Time: <unix seconds, decimal, no leading zeros>
-Checkpoint-Read-Signature: <Ed25519 signature, base64url without padding>
+Checkpoint-Read-Signature: <the key's Ed25519 or ML-DSA signature, base64url without padding>
 ```
+
+A log with an ML-DSA key that is not enrolled also sends `Checkpoint-Key` with its public key,
+because the witness holds only the key's thumbprint. An ML-DSA-87 read then carries about 10 KB of
+headers, so a proxy in front of a witness has to allow header lines of over 6 KB.
 
 The signature covers the UTF-8 bytes of `capsule-anchor/checkpoint-read/v1`, a line feed, the log id as the route receives it (decoded, so how `/` is percent-encoded does not matter), a line feed, and the time. The witness accepts a time within 300 seconds of its clock, so a captured header pair can be replayed for that long: send it only over HTTPS and never log it. A read with the headers that is not valid gets 403 with a `code` of `read_signature_malformed`, `read_time_skew` or `read_key_mismatch`, and nothing about the log. Every answer is `Cache-Control: no-store`. This is a small scheme of its own, not RFC 9421 HTTP Message Signatures. `packages/tests/vectors/checkpoint-read-vectors.json` holds test vectors.
 
