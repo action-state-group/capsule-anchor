@@ -48,8 +48,17 @@ that publication for the checkpoint paths.
    `iss/logs/<N>`, `commitment` and `prev_commitment` as concatenated peaks, a bstr
    `consistency_proof`) or in the form of earlier revisions (`content_type`
    `application/cll-checkpoint+cbor`, `sub` equal to `iss` or `iss#<log_size>`, CBOR peak
-   arrays, a CBOR-map proof). A `/logs/<N>` subject names a log of its own: its state is kept
-   per log, while enrollment and the rate limit stay with `iss`. For a log that is not an
+   arrays, a CBOR-map proof). A log is (`iss`, `sub`) with `sub` constant
+   (`draft-mih-scitt-checkpointed-local-log-03`): any `sub` other than `iss` and the pre-02
+   `iss#<log_size>` names a log of its own, whose state is kept per log, while enrollment and the
+   rate limit stay with `iss`. An empty log (`log_size` 0, zero-length commitments, no proof) is
+   accepted. Refused on purpose: `iss#<M>` with `M` other than `log_size` (it is not constant);
+   no `sub` or an empty one; U+001F in `iss`; for a `sub` outside `iss`, `iss#<log_size>` and
+   `iss/logs/<N>`, a control character in `iss` or `sub`, a `sub` over 256 bytes of UTF-8, or one
+   that is not a CBOR text string; an empty log of an enrolled foreign accumulator; `log_size` 0 in
+   the JSON wire form. There is no cap on the number of distinct `sub`s per `iss`: an unenrolled
+   `iss` costs nothing to make, so such a cap would bound nothing. Stored logs grow with the
+   checkpoints accepted, which the rate limits slow but do not cap. For a log that is not an
    enrolled foreign accumulator, both sizes must be complete MMR sizes and `commitment` and
    `prev_commitment` must have the number of peaks of `log_size` and `prev_size`
    (capsule-anchor#171). A checkpoint in the -04 encoding must carry a proof exactly when

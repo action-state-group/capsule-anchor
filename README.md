@@ -214,10 +214,36 @@ above); any other `Content-Type` is parsed as COSE.
 
 A COSE checkpoint is read in the wire form of `draft-mih-scitt-checkpointed-local-log-04` or in the
 form earlier revisions used. The protected `content_type` may be absent or
-`application/cll-checkpoint+cbor`; any other value is refused. The CWT `sub` is `iss`,
-`iss#<log_size>` or `iss/logs/<N>`; in the last form the whole subject is the log's key
-(`log_id`): state, deduplication and `GET /checkpoints/{log_id}` are per log, while enrollment,
-key pinning and the per-submitter rate limit stay with `iss`. A `/logs/<N>` log is read back under the key that signed the checkpoint returned (an unenrolled one under the key it is bound to); only an exact enrolled `log_id` reads under its pin. `commitment` and `prev_commitment`
+`application/cll-checkpoint+cbor`; any other value is refused. A log is the pair (`iss`, `sub`)
+of the CWT claims, with `sub` constant (`draft-mih-scitt-checkpointed-local-log-03`): state,
+deduplication and read-back are per pair, while enrollment, key pinning and the per-submitter
+rate limit stay with `iss`. The key the witness holds a log under (`log_id`) is:
+
+| CWT `sub` | `log_id` | Read back at |
+|---|---|---|
+| `iss`, or the pre-02 `iss#<log_size>` | `iss` | `GET /checkpoints/{iss}` |
+| `iss/logs/<N>` | the `sub` | `GET /checkpoints/{sub}` |
+| anything else | `iss`, U+001F, `sub` | `GET /checkpoints/{iss}?sub={sub}` |
+
+An empty log is accepted: `log_size` 0 and `prev_size` 0 with zero-length `commitment` and
+`prev_commitment` byte strings and no `consistency_proof`. It becomes the log's state, and the next
+checkpoint extends it with `prev_size` 0 and no proof.
+
+Refused, each on purpose (400):
+
+- `iss#<M>` where `M` is not `log_size`: such a `sub` changes with the log, so reading it as
+  constant would split one log in two. A constant `sub` of this shape cannot be used.
+- No `sub`, or an empty one.
+- U+001F in `iss`, which joins the two parts of a `log_id`.
+- For a `sub` of the last row: a control character in `iss` or `sub`; a `sub` longer than 256
+  bytes of UTF-8 (a bound on what each log stores); `iss` or `sub` that is not a CBOR text
+  string. The text-string rule applies to an empty-log checkpoint too.
+- An empty log of an enrolled foreign accumulator: this witness only observes its commitment, and
+  it is not a CLL log with an empty state.
+- `log_size` 0 in the JSON wire form and the `mmr-checkpoint` statement, which are not the CLL
+  wire form and are unchanged.
+
+A `/logs/<N>` or `?sub=` log is read back under the key that signed the checkpoint returned (an unenrolled one under the key it is bound to); only an exact enrolled `log_id` reads under its pin. `commitment` and `prev_commitment`
 are the peaks concatenated, tallest first (or, as before, a CBOR array of them), and
 `consistency_proof` is the bstr `[prev_size, log_size, paths, right-peaks]` (or, as before, a CBOR
 map). A checkpoint in the -04 encoding is held to checks 5 to 8 (an optional `leaf_count` is the entry count of its size; a zero-length `prev_commitment` byte string for a first checkpoint): a log that grew from a non-empty
@@ -409,7 +435,7 @@ Checks performed, in order:
 
 ### Reading a log's checkpoint back
 
-`GET /checkpoints/{log_id}` answers anyone with the log's `equivocations`: every position where two different roots were witnessed, so anyone can watch a log for forks. The last checkpoint's size, root, time and receipt would show how often the log is stamped, so they answer only a read signed with the log's own checkpoint key: the pinned key of an enrolled submitter, otherwise the key the log is bound to (below). The read sends two headers:
+`GET /checkpoints/{log_id}` (or `GET /checkpoints/{iss}?sub={sub}`, whose `log_id` is `iss`, U+001F, `sub`, the string a read signature covers) answers anyone with the log's `equivocations`: every position where two different roots were witnessed, so anyone can watch a log for forks. The last checkpoint's size, root, time and receipt would show how often the log is stamped, so they answer only a read signed with the log's own checkpoint key: the pinned key of an enrolled submitter, otherwise the key the log is bound to (below). The read sends two headers:
 
 ```
 Checkpoint-Read-Time: <unix seconds, decimal, no leading zeros>

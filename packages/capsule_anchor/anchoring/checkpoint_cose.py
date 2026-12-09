@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+import unicodedata
 
 import cbor2
 from cll.checkpoint.core import ConsistencyProof, InvalidArgumentError
@@ -43,7 +44,12 @@ from .checkpoint_keys import (
     ml_dsa_public_key,
     ml_dsa_thumbprint,
 )
-from .service import CheckpointSignatureError, NotACheckpointError, checkpoint_statement_ids
+from .service import (
+    LOG_KEY_SEP,
+    CheckpointSignatureError,
+    NotACheckpointError,
+    checkpoint_statement_ids,
+)
 from .submitters import SubmitterAllowlist, is_observed_only
 
 #: Must match capsule_emit.checkpoint.cose_wire.CLL_CHECKPOINT_CONTENT_TYPE
@@ -63,9 +69,12 @@ _HDR_CONTENT_TYPE = 3
 
 _DIGEST_LEN = 32
 
-#: CLL -04 names a log by the pair (iss, sub) and leaves ``sub`` free but constant per
-#: log. This witness accepts one such shape, ``<iss>/logs/<N>``, next to the
-#: older ``iss`` and ``iss#<log_size>`` forms; the whole subject is then the log key.
+#: CLL names a log by the pair (iss, sub) and leaves ``sub`` free but constant per
+#: log. Three shapes keep the log key they have always had: ``iss`` and the pre-02
+#: ``iss#<log_size>`` (key ``iss``), and ``<iss>/logs/<N>`` (key: the whole
+#: subject). Any other ``sub`` is keyed as ``iss + LOG_KEY_SEP + sub``.
+#: The longest ``sub``, in UTF-8 bytes, that makes a key of its own that way.
+MAX_SUB_BYTES = 256
 _LOG_SUBJECT_SUFFIX = re.compile(r"/logs/[0-9]+")
 #: A key that ends in ``/logs/<N>``: the issuer it may belong to, and the suffix. Greedy, so
 #: it is the LAST such suffix of a nested key that is stripped.
@@ -73,8 +82,40 @@ _SUB_LOG_KEY = re.compile(r"(.+)/logs/[0-9]+")
 
 
 def is_sub_log_id(log_id: str) -> bool:
-    """Whether ``log_id`` has the CLL -04 ``<issuer>/logs/<N>`` shape."""
-    return _SUB_LOG_KEY.fullmatch(log_id) is not None
+    """Whether ``log_id`` is a log named by its subject, apart from its issuer's own
+    log: an ``<issuer>/logs/<N>`` key or an ``issuer + LOG_KEY_SEP + sub`` key."""
+    return LOG_KEY_SEP in log_id or _SUB_LOG_KEY.fullmatch(log_id) is not None
+
+
+def _is_pre02_subject(issuer: str, subject: str) -> bool:
+    """Whether ``subject`` has the pre-02 shape ``<issuer>#<digits>``."""
+    return subject.startswith(issuer) and re.fullmatch(r"#[0-9]+", subject[len(issuer) :]) is not None
+
+
+def _is_logs_subject(issuer: str, subject: str) -> bool:
+    return subject.startswith(issuer) and _LOG_SUBJECT_SUFFIX.fullmatch(subject[len(issuer) :]) is not None
+
+
+def log_key(issuer: str, subject: str) -> str:
+    """The key this witness holds the log (``issuer``, ``subject``) under. It does not
+    check the pair: :func:`parse_and_verify_checkpoint_cose` does, before it stores
+    anything."""
+    if subject == issuer or _is_pre02_subject(issuer, subject):
+        return issuer
+    if _is_logs_subject(issuer, subject):
+        return subject
+    return f"{issuer}{LOG_KEY_SEP}{subject}"
+
+
+def _require_text_claims(cose_bytes: bytes) -> None:
+    """Refuse a verified statement whose CWT ``iss`` or ``sub`` is not a CBOR text
+    string (``scitt_cose`` reads a byte string as text too)."""
+    from scitt_cose.cose_sign1 import strict_decode
+    from scitt_cose.statement import CWT_ISS, CWT_SUB, HDR_CWT_CLAIMS
+
+    claims = cbor2.loads(bytes(strict_decode(cose_bytes).value[0]))[HDR_CWT_CLAIMS]
+    if not isinstance(claims.get(CWT_ISS), str) or not isinstance(claims.get(CWT_SUB), str):
+        raise NotACheckpointError("CWT iss and subject must be CBOR text strings")
 
 
 def _peek_unauthenticated_issuer(protected: dict) -> str | None:
@@ -149,6 +190,7 @@ def _decode_commitment(
     service compares folded roots, and a commitment with another number of
     peaks could fold to the root of a state it is not."""
     raw = bytes(raw)
+    # The empty log's -04 commitment is zero length: no peaks to concatenate.
     expected = _expected_peaks(size) if native else None
     if not raw:
         peaks = []
@@ -158,7 +200,7 @@ def _decode_commitment(
             raise NotACheckpointError(
                 f"{what} is empty; a log of size {size} has {expected} peaks"
             )
-        return peaks, False
+        return peaks, expected == 0
     if expected is not None and len(raw) == _DIGEST_LEN * expected:
         return [raw[i : i + _DIGEST_LEN] for i in range(0, len(raw), _DIGEST_LEN)], True
     try:
@@ -534,8 +576,8 @@ def parse_and_verify_checkpoint_cose(
         prev_commitment = b""  # as before; a -04 first checkpoint is held to a byte string below
     issued_at = claims.get("issued_at")
 
-    if not isinstance(mmr_size, int) or isinstance(mmr_size, bool) or mmr_size <= 0:
-        raise NotACheckpointError("log_size must be a positive integer")
+    if not isinstance(mmr_size, int) or isinstance(mmr_size, bool) or mmr_size < 0:
+        raise NotACheckpointError("log_size must be a non-negative integer")
     if not isinstance(prev_size, int) or isinstance(prev_size, bool) or prev_size < 0:
         raise NotACheckpointError("prev_size must be a non-negative integer")
     if prev_size > mmr_size:
@@ -553,8 +595,18 @@ def parse_and_verify_checkpoint_cose(
     # consistency; every other log is native and its commitments must be the
     # ones a log of its size has.
     native = entry is None or not is_observed_only(entry.grade)
+    # The empty log (log_size 0) has one form: both commitments zero-length byte
+    # strings and no proof. A foreign accumulator is not a CLL log with one.
+    if mmr_size == 0:
+        if not native:
+            raise NotACheckpointError("log_size must be a positive integer for a foreign accumulator")
+        if commitment != b"" or claims.get("prev_commitment") != b"" or "consistency_proof" in claims:
+            raise NotACheckpointError(
+                "a checkpoint of the empty log (log_size 0) has zero-length commitment and "
+                "prev_commitment byte strings and no consistency_proof"
+            )
     new_peak_hashes, new_is_04 = _decode_commitment(
-        commitment, what="commitment", size=mmr_size, native=native, may_be_empty=False
+        commitment, what="commitment", size=mmr_size, native=native, may_be_empty=mmr_size == 0
     )
     root = _root_from_peaks(new_peak_hashes).hex()
     if prev_commitment or (native and prev_size > 0):
@@ -596,11 +648,7 @@ def parse_and_verify_checkpoint_cose(
     # commits to the state it extends and nothing else (check 7 of the
     # checkpoint checks): same commitment, no consistency proof.
     if prev_size == mmr_size:
-        if (
-            not prev_commitment
-            or bytes(prev_commitment) != bytes(commitment)
-            or "consistency_proof" in claims
-        ):
+        if bytes(prev_commitment) != bytes(commitment) or "consistency_proof" in claims:
             raise NotACheckpointError(
                 "a checkpoint whose log did not grow (prev_size == log_size) must repeat its "
                 "prev_commitment as its commitment and carry no consistency_proof"
@@ -647,14 +695,15 @@ def parse_and_verify_checkpoint_cose(
                 f"(claims size_a={consistency_proof.size_a}, size_b={consistency_proof.size_b})"
             )
 
-    # CLL -02: `sub` is the log id (== `iss`), constant across every checkpoint
-    # of a log. The pre-02 form `<iss>#<log_size>` is still accepted so stored
-    # and not-yet-upgraded writers' checkpoints keep verifying. CLL -04 names a
-    # log by (`iss`, `sub`): `<iss>/logs/<N>` is accepted too, and then the whole
-    # subject is the log key (state, dedup and read-back are per log, so two
-    # logs of one issuer do not share a tip); enrollment and the rate limit stay
-    # per issuer.
+    # CLL: a log is (`iss`, `sub`) with `sub` constant. `iss`, the pre-02
+    # `iss#<log_size>` and `<iss>/logs/<N>` keep their keys, so stored logs carry
+    # on; any other `sub` is a log of its own (see ``log_key``). State, dedup and
+    # read-back are per key; enrollment and the rate limit stay per issuer.
     subject = parsed["subject"]
+    if LOG_KEY_SEP in issuer:
+        raise NotACheckpointError("CWT issuer must not contain U+001F")
+    if not isinstance(subject, str) or not subject:
+        raise NotACheckpointError("statement carries no CWT subject (log identity)")
     log_id = issuer
     if subject in (issuer, f"{issuer}#{mmr_size}"):
         # A legacy log key must not be the key of another issuer's /logs/<N> log.
@@ -663,19 +712,25 @@ def parse_and_verify_checkpoint_cose(
             raise NotACheckpointError(
                 f"issuer {issuer!r} is a /logs/<N> log key of the enrolled submitter {m.group(1)!r}"
             )
-    elif (
-        isinstance(subject, str)
-        and subject.startswith(issuer)
-        and _LOG_SUBJECT_SUFFIX.fullmatch(subject[len(issuer) :])
-    ):
+    elif _is_pre02_subject(issuer, subject):
+        # Such a sub changes with the size; read as a constant one it would split
+        # one identity over the issuer's log and a log of its own.
+        raise NotACheckpointError(
+            f"CWT subject {subject!r} has the pre-02 form of another size than {mmr_size}"
+        )
+    elif _is_logs_subject(issuer, subject):
         if allowlist is not None and allowlist.get(subject) is not None:
             raise NotACheckpointError(f"subject {subject!r} is the log id of an enrolled submitter")
         log_id = subject
     else:
-        raise NotACheckpointError(
-            f"CWT subject {subject!r} is neither the log id {issuer!r} (CLL -02), the pre-02 form "
-            f"{issuer + '#' + str(mmr_size)!r} nor {issuer + '/logs/<N>'!r} (CLL -04)"
-        )
+        if any(unicodedata.category(c) == "Cc" for c in issuer + subject):
+            raise NotACheckpointError("CWT issuer and subject must not contain control characters")
+        if len(subject.encode("utf-8")) > MAX_SUB_BYTES:
+            raise NotACheckpointError(f"CWT subject is longer than {MAX_SUB_BYTES} bytes")
+        _require_text_claims(cose_bytes)
+        log_id = log_key(issuer, subject)
+    if mmr_size == 0:
+        _require_text_claims(cose_bytes)
 
     ids = checkpoint_statement_ids(cose_bytes)
     return {

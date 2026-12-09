@@ -116,7 +116,7 @@ from capsule_anchor.contracts.types import (
 
 from capsule_anchor.public_log import augment_receipt_with_public_log
 
-from .checkpoint_cose import is_sub_log_id, parse_and_verify_checkpoint_cose
+from .checkpoint_cose import is_sub_log_id, log_key, parse_and_verify_checkpoint_cose
 from .checkpoint_read import READ_SIGNATURE_HEADER, READ_TIME_HEADER, ReadRefused, verify_read
 from .checkpoint_json import CLL_CHECKPOINT_JSON_CONTENT_TYPE, parse_and_verify_checkpoint_json
 from .checkpoint_keys import KEY_HEADER, decode_key_header, ml_dsa_thumbprint
@@ -1080,8 +1080,9 @@ def get_router() -> APIRouter:
         wrapped in a COSE_Sign1 envelope whose protected header carries a CWT
         issuer/subject, and, in the -01 to -03 forms, content type
         ``application/cll-checkpoint+cbor`` (draft -04 sets none; any other
-        content type is refused). The subject is ``iss``, ``iss#<log_size>``
-        or ``iss/logs/<N>``, the last naming a log of its own.
+        content type is refused). The subject names the log and is constant:
+        ``iss`` or the pre-02 ``iss#<log_size>`` (the issuer's own log), or any
+        other value, ``iss/logs/<N>`` included, naming a log of its own.
         The raw request body IS the COSE bytes -- no base64, no JSON
         envelope. This is a checkpoint-only surface -- any other artifact
         (including a well-formed COSE_Sign1 for a different content type) is
@@ -1215,12 +1216,15 @@ def get_router() -> APIRouter:
         "/checkpoints/{log_id:path}",
         response_model=CheckpointReadBackResponse | CheckpointEquivocationsResponse,
     )
-    def checkpoint_readback(log_id: str, request: Request, response: Response):
+    def checkpoint_readback(log_id: str, request: Request, response: Response, sub: str | None = None):
         """Read-only resolve: the LAST checkpoint witnessed for ``log_id``,
         split by ruling u226 (capsule-anchor#110).
 
         ``log_id`` is taken verbatim from the path (``:path`` so an ``iss``
-        containing ``/``, e.g. ``trace-registry/v1``, round-trips).
+        containing ``/``, e.g. ``trace-registry/v1``, round-trips). With
+        ``?sub=``, the path is the log's CWT ``iss`` and the log read is
+        (``iss``, ``sub``); its ``log_id``, in the answer and in the signed read,
+        is ``log_key(iss, sub)``.
 
         * **Unsigned read** (neither read header): **200** with only
           ``log_id`` and ``equivocations`` -- any (log_id, mmr_size) position
@@ -1244,6 +1248,8 @@ def get_router() -> APIRouter:
         registers or mutates anything.
         """
         response.headers["Cache-Control"] = "no-store"
+        if sub is not None:
+            log_id = log_key(log_id, sub)
         svc = get_service()
         record = svc.get_checkpoint_readback(log_id)
         if record is None:

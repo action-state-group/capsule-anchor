@@ -394,6 +394,35 @@ def test_a_draft_04_checkpoint_entry_rebuilds_from_the_policy_alone(client):
     assert _entry(policy, digest, reg["entry_hash_scheme"]).hex() == reg["entry_hash"]
 
 
+def test_an_empty_log_entry_of_a_sub_log_rebuilds_from_the_policy_alone(client):
+    """The empty log (zero-length commitment) under a ``sub`` of its own: ``log_id`` is
+    iss, U+001F, sub (capsule-anchor#173)."""
+    from .test_checkpoint_draft04_wire import _first, _post_checkpoint, _stmt
+
+    key = Ed25519PrivateKey.generate()
+    claims = _first(0, commitment=b"")
+    status, reg = _post_checkpoint(client, _stmt(key, claims, sub="my-log"))
+    assert status == 200, reg
+    policy = client.get("/transparency/registration-policy").json()
+    rules = policy["receipts"]["entry"]["checkpoint_record"]
+    assert "U+001F" in rules["from_cose"] and "log_size 0" in rules["fold"]
+    record = {
+        "v": 1,
+        "kind": "mmr_checkpoint",
+        "log_id": "https://p.example\x1fmy-log",
+        "mmr_size": 0,
+        "root": "00" * 32,
+        "prev_size": 0,
+        "prev_root": "",
+        "key_id": key.public_key().public_bytes_raw().hex(),
+        "timestamp": claims["issued_at"],
+    }
+    encoded = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    assert b"\\u001f" in encoded
+    digest = hashlib.sha256(encoded).digest()
+    assert _entry(policy, digest, reg["entry_hash_scheme"]).hex() == reg["entry_hash"]
+
+
 def test_an_encoded_empty_commitment_folds_to_zero_bytes(client):
     """``checkpoint_record.fold``: an encoded empty array gives 32 zero bytes, as the service's
     own decode and fold do."""
