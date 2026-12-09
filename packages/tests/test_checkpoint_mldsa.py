@@ -170,7 +170,7 @@ def test_refusals_register_nothing(client, vector):
 def test_a_bound_log_refuses_any_other_key(client, vector):
     assert _send(client, vector)[0] == 200
     ed = Ed25519PrivateKey.generate()
-    status, body = _post(client, _checkpoint_cose(ed, log_id=vector["log_id"], mmr_size=99))
+    status, body = _post(client, _checkpoint_cose(ed, log_id=vector["log_id"], mmr_size=97))
     assert (status, body["detail"]["code"]) == (403, "log_key_mismatch")
 
 

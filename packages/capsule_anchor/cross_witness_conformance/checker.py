@@ -203,21 +203,26 @@ def check_checkpoint_wire(
             + f" (key_id={claims['key_id']})",
         )
         # parse_and_verify_checkpoint_cose already enforces sub in
-        # {iss (CLL -02), f"{iss}#{log_size}" (pre-02)} before returning claims
-        # at all -- if we got here, it passed.
+        # {iss (CLL -02), f"{iss}#{log_size}" (pre-02), f"{iss}/logs/<N>" (CLL -04)}
+        # before returning claims at all -- if we got here, it passed.
+        iss = claims.get("issuer", claims["log_id"])
         report.add(
             "sub_pattern",
             "PASS",
-            f"sub == '{claims['log_id']}' (CLL -02) or '{claims['log_id']}#{claims['mmr_size']}' (pre-02)",
+            f"sub == '{iss}' (CLL -02), '{iss}#{claims['mmr_size']}' (pre-02) "
+            f"or '{iss}/logs/<N>' (CLL -04)",
         )
 
-    if claims["log_id"] == expected_log_id:
+    # A CLL -04 checkpoint may name a /logs/<N> log of the issuer; the enrolled
+    # identity is the issuer either way.
+    issuer = claims.get("issuer", claims["log_id"])
+    if issuer == expected_log_id:
         report.add("enrolled_log_id", "PASS", f"iss == {expected_log_id!r}")
     else:
         report.add(
             "enrolled_log_id",
             "FAIL",
-            f"iss == {claims['log_id']!r}, expected {expected_log_id!r}",
+            f"iss == {issuer!r}, expected {expected_log_id!r}",
         )
 
     if expected_grade is None:

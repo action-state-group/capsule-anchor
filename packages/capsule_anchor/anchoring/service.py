@@ -2032,7 +2032,11 @@ class AnchorerService:
         # it is continuity-checked when its prev equals the state (the parser
         # already made its commitment equal its prev_commitment).
         no_growth = proof is None and cp["prev_size"] == cp["mmr_size"]
-        if proof is None and not no_growth:
+        # A -04 checkpoint always extends the state it names (the parser already
+        # required and verified its proof when the log grew), so it is never
+        # let through on a proof policy: its prev must equal the state, a first
+        # checkpoint (prev_size 0) of a log this witness knows included.
+        if proof is None and not no_growth and not cp.get("draft04"):
             self._apply_consistency_proof_policy(cp, prev)
             return CONTINUITY_GRADE_REGISTERED
 
@@ -2047,7 +2051,7 @@ class AnchorerService:
                 last_accepted_root=prev["mmr_root"],
             )
 
-        if not no_growth and not verify_consistency(
+        if proof is not None and not verify_consistency(
             bytes.fromhex(prev["mmr_root"]),
             prev["mmr_size"],
             bytes.fromhex(cp["root"]),

@@ -310,7 +310,7 @@ def test_a_checkpoint_entry_rebuilds_from_the_policy_alone(client):
 
     key = Ed25519PrivateKey.generate()
     # A non-ASCII log id: the published digest encoding escapes it, as the service does.
-    cose = _checkpoint_cose(key, log_id="policy-l\u00f6g-\U0001f4dc", mmr_size=7, new_peaks=_peaks_for("p", n=3))
+    cose = _checkpoint_cose(key, log_id="policy-l\u00f6g-\U0001f4dc", mmr_size=11, new_peaks=_peaks_for("p", n=3))
     resp = client.post("/checkpoints", content=cose, headers={"Content-Type": _CLL_CONTENT_TYPE})
     assert resp.status_code == 200, resp.text
     reg = resp.json()
@@ -362,4 +362,5 @@ def test_an_encoded_empty_commitment_folds_to_zero_bytes(client):
     fold = client.get("/transparency/registration-policy").json()["receipts"]["entry"]["checkpoint_record"]["fold"]
     assert "an encoded empty array gives 32 zero bytes" in fold
     empty = cbor2.dumps([])
-    assert _root_from_peaks(_decode_commitment(empty, what="commitment")) == bytes(32)
+    peaks, _is_04 = _decode_commitment(empty, what="commitment", size=0, native=True)
+    assert _root_from_peaks(peaks) == bytes(32)

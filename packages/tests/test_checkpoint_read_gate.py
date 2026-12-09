@@ -92,10 +92,10 @@ def test_unsigned_read_gets_only_log_id_and_equivocations(client, key):
 
 def test_unsigned_read_still_shows_a_fork_by_the_logs_own_key(client, key):
     """The launch claim: anyone can watch a log for forks, unsigned."""
-    _post(client, key, "gate-fork", 100)
+    _post(client, key, "gate-fork", 98)
     status, body = _post_checkpoint(
         client,
-        _checkpoint_cose(key, log_id="gate-fork", mmr_size=100, new_peaks=_peaks_for("gate-fork-b"),
+        _checkpoint_cose(key, log_id="gate-fork", mmr_size=98, new_peaks=_peaks_for("gate-fork-b", 4),
                          issued_at="2026-08-26T00:05:00Z"),
     )
     assert status == 200, body
@@ -103,7 +103,7 @@ def test_unsigned_read_still_shows_a_fork_by_the_logs_own_key(client, key):
     body = resp.json()
     assert set(body) == {"log_id", "equivocations"}
     assert len(body["equivocations"]) == 1
-    assert body["equivocations"][0]["conflicting"]["root"] == _root_from_peaks(_peaks_for("gate-fork-b")).hex()
+    assert body["equivocations"][0]["conflicting"]["root"] == _root_from_peaks(_peaks_for("gate-fork-b", 4)).hex()
 
 
 def test_signed_read_by_the_logs_key_gets_the_full_answer(client, key):
@@ -246,7 +246,7 @@ def test_enrolled_pin_rotation_moves_the_read_key(client):
     _post(client, old, "rot-log/v1", 10)
     _enroll(client, log_id="rot-log/v1", pubkey=new.public_key().public_bytes_raw())
     # The rotated pin signs the next checkpoint: no ownership refusal.
-    _post(client, new, "rot-log/v1", 20, prev_size=10, prev_peaks=_peaks_for("rot-log/v1-10"))
+    _post(client, new, "rot-log/v1", 19, prev_size=10, prev_peaks=_peaks_for("rot-log/v1-10"))
     assert client.get("/checkpoints/rot-log/v1", headers=signed_read_headers(new, "rot-log/v1")).status_code == 200
     assert client.get("/checkpoints/rot-log/v1", headers=signed_read_headers(old, "rot-log/v1")).status_code == 403
 
@@ -254,7 +254,7 @@ def test_enrolled_pin_rotation_moves_the_read_key(client):
 # --- a stranger under a bound log id ------------------------------------------
 
 
-@pytest.mark.parametrize("stranger_size", [5, 10, 50])
+@pytest.mark.parametrize("stranger_size", [4, 10, 50])
 def test_strangers_checkpoint_under_a_bound_log_id_is_refused_and_changes_nothing(client, key, stranger_size):
     """Smaller, equal and larger positions: refused 403 with nothing about the
     log, no equivocation, and the owner's read still returns its own record."""
@@ -346,9 +346,9 @@ def test_a_legacy_label_binds_no_key_and_the_next_verified_key_owns_the_log(clie
     from .test_checkpoint_witness import _build_statement, _register
     from .test_checkpoint_witness import _checkpoint as _legacy_checkpoint
 
-    status, body = _register(client, _build_statement(_legacy_checkpoint("labelled", mmr_size=5, prev_size=0), key))
+    status, body = _register(client, _build_statement(_legacy_checkpoint("labelled", mmr_size=4, prev_size=0), key))
     assert status == 200, body
-    post = _post(client, key, "labelled", 10, prev_size=5, prev_peaks=_peaks_for("labelled-5"))
+    post = _post(client, key, "labelled", 10, prev_size=4, prev_peaks=_peaks_for("labelled-5", 2))
     assert post["continuity_grade"] == "first-seen"
     _assert_bound_to(client, key, "labelled", 10)
 
@@ -379,7 +379,7 @@ def test_binding_holds_in_each_store(tmp_path, db):
         )
 
     svc.witness_checkpoint(cp(owner, 10))
-    for size in (5, 10, 50):
+    for size in (4, 10, 50):
         with pytest.raises(LogKeyMismatchError):
             svc.witness_checkpoint(cp(stranger, size))
     assert svc.checkpoint_owner_key("store-log") == (

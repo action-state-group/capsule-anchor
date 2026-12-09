@@ -3,7 +3,9 @@
 
 Mirrors ``capsule_emit.checkpoint.cose_wire``'s wire shape EXACTLY (same
 content type, same claim-key names, same peak-list commitment encoding,
-[cll-checkpoint-cose-wire]) -- but is reimplemented here from scratch on top
+[cll-checkpoint-cose-wire]) -- and additionally reads the CLL draft -04 form
+(no content type, concatenated peaks, a bstr consistency proof, a
+``<iss>/logs/<N>`` subject) -- but is reimplemented here from scratch on top
 of ``scitt_cose`` alone. capsule-anchor never imports capsule-emit: the
 witness must verify what a stranger's COSE bytes actually claim and sign,
 not trust a co-deployed library's own opinion of them (same boundary rule
@@ -24,10 +26,12 @@ independently-verified COSE_Sign1 envelope.
 from __future__ import annotations
 
 import hashlib
+import re
 
 import cbor2
 from cll.checkpoint.core import ConsistencyProof, InvalidArgumentError
 from cll.checkpoint.core import peaks as mmr_peaks
+from cll.checkpoint.core import verify_consistency
 
 from .checkpoint_keys import (
     ALG_ED25519,
@@ -38,7 +42,7 @@ from .checkpoint_keys import (
     ml_dsa_thumbprint,
 )
 from .service import CheckpointSignatureError, NotACheckpointError, checkpoint_statement_ids
-from .submitters import SubmitterAllowlist
+from .submitters import SubmitterAllowlist, is_observed_only
 
 #: Must match capsule_emit.checkpoint.cose_wire.CLL_CHECKPOINT_CONTENT_TYPE
 #: byte-for-byte -- this is the ONE wire shape both sides speak, not a
@@ -56,6 +60,27 @@ _HDR_KID = 4
 _HDR_CONTENT_TYPE = 3
 
 _DIGEST_LEN = 32
+
+#: CLL -04 names a log by the pair (iss, sub) and leaves ``sub`` free but constant per
+#: log. This witness accepts one such shape, ``<iss>/logs/<N>``, next to the
+#: older ``iss`` and ``iss#<log_size>`` forms; the whole subject is then the log key.
+_LOG_SUBJECT_SUFFIX = re.compile(r"/logs/[0-9]+")
+
+
+def issuer_of_log_id(log_id: str, allowlist: SubmitterAllowlist | None):
+    """The enrolled submitter a log key belongs to: the entry named by the key
+    itself, else the one named by the key without a trailing ``/logs/<N>``.
+    ``None`` when neither is enrolled. Whether a log really belongs to that
+    submitter is for the caller to check against the log's bound key."""
+    if allowlist is None:
+        return None
+    entry = allowlist.get(log_id)
+    if entry is not None:
+        return entry
+    m = _LOG_SUBJECT_SUFFIX.search(log_id)
+    if m is not None and m.end() == len(log_id):
+        return allowlist.get(log_id[: m.start()])
+    return None
 
 
 def _peek_unauthenticated_issuer(protected: dict) -> str | None:
@@ -98,18 +123,129 @@ def _root_from_peaks(peak_hashes: list[bytes]) -> bytes:
     return hashes[0]
 
 
-def _decode_commitment(raw, *, what: str) -> list[bytes]:
-    """Decode a ``commitment_object``-encoded bstr claim (canonical CBOR
-    array of 32-byte peak hashes) back into the peak-hash list."""
+def _expected_peaks(size: int) -> int:
+    """The number of peaks a log of ``size`` nodes has (0 for the empty log).
+    ``NotACheckpointError`` for a size that is not a complete MMR size."""
     try:
-        peaks = cbor2.loads(bytes(raw))
+        return len(mmr_peaks(size))
+    except InvalidArgumentError as exc:
+        raise NotACheckpointError(f"size {size} is not a valid MMR size") from exc
+
+
+def _decode_commitment(raw, *, what: str, size: int, native: bool) -> tuple[list[bytes], bool]:
+    """Decode a ``commitment`` or ``prev_commitment`` claim of a log of ``size``
+    nodes into its peak hashes, and say whether it used the CLL -04 encoding.
+
+    -04 concatenates the 32-byte peaks, tallest first, with no prefix; the
+    older form is a canonical CBOR array of them. A value whose length is
+    exactly 32 times the peaks of ``size`` is read as -04; anything else is read
+    as the CBOR array. For a ``native`` log (not a foreign accumulator) the
+    peak count must be the one a log of ``size`` has (-04 checks 3 and 4): the
+    service compares folded roots, and a commitment with another number of
+    peaks could fold to the root of a state it is not."""
+    raw = bytes(raw)
+    expected = _expected_peaks(size) if native else None
+    if not raw:
+        peaks = []
+        if expected:
+            raise NotACheckpointError(
+                f"{what} is empty; a log of size {size} has {expected} peaks"
+            )
+        return peaks, False
+    if expected is not None and len(raw) == _DIGEST_LEN * expected:
+        return [raw[i : i + _DIGEST_LEN] for i in range(0, len(raw), _DIGEST_LEN)], True
+    try:
+        peaks = cbor2.loads(raw)
+        parse_error: Exception | None = None
     except Exception as exc:  # noqa: BLE001 -- funnel every decode failure through one named error
-        raise NotACheckpointError(f"{what} is not valid CBOR: {exc}") from exc
+        peaks, parse_error = None, exc
     if not isinstance(peaks, list) or not all(
         isinstance(p, (bytes, bytearray)) and len(p) == _DIGEST_LEN for p in peaks
     ):
+        if expected is not None and len(raw) % _DIGEST_LEN == 0:
+            # Concatenated node values, but not the number of them this size has.
+            raise NotACheckpointError(
+                f"{what} has {len(raw) // _DIGEST_LEN} peaks; a log of size {size} has {expected}"
+            )
+        if parse_error is not None:
+            raise NotACheckpointError(f"{what} is not valid CBOR: {parse_error}") from parse_error
         raise NotACheckpointError(f"{what} is not a CBOR array of 32-byte peak hashes")
-    return [bytes(p) for p in peaks]
+    if expected is not None and len(peaks) != expected:
+        raise NotACheckpointError(
+            f"{what} has {len(peaks)} peaks; a log of size {size} has {expected}"
+        )
+    return [bytes(p) for p in peaks], False
+
+
+def _decode_wire_proof(
+    raw: bytes,
+    *,
+    prev_size: int,
+    mmr_size: int,
+    old_peaks: list[bytes],
+    new_peaks: list[bytes],
+) -> ConsistencyProof:
+    """Decode and verify a CLL -04 ``consistency_proof`` (``bstr .cbor
+    [tree-size-1, tree-size-2, consistency-paths, right-peaks]``) against the
+    checkpoint's own two commitments: check 8 of the draft, which needs no state.
+
+    Returns the equivalent ``ConsistencyProof`` (``old_peaks`` from
+    ``prev_commitment``, ``new_peaks`` from ``commitment``). Raises
+    ``NotACheckpointError`` for a malformed proof, one that does not span this
+    checkpoint's sizes, or one that does not take ``prev_commitment`` to
+    ``commitment``."""
+    try:
+        content = cbor2.loads(bytes(raw))
+    except Exception as exc:  # noqa: BLE001
+        raise NotACheckpointError(f"consistency_proof is not valid CBOR: {exc}") from exc
+
+    def _hashes(value: object) -> bool:
+        return isinstance(value, list) and all(
+            isinstance(h, (bytes, bytearray)) and len(h) == _DIGEST_LEN for h in value
+        )
+
+    if (
+        not isinstance(content, list)
+        or len(content) != 4
+        or not all(isinstance(n, int) and not isinstance(n, bool) for n in content[:2])
+        or not isinstance(content[2], list)
+        or not all(_hashes(path) for path in content[2])
+        or not _hashes(content[3])
+    ):
+        raise NotACheckpointError(
+            "consistency_proof is not [tree-size-1, tree-size-2, [* [* hash]], [* hash]]"
+        )
+    size_a, size_b, paths, right_peaks = content
+    if size_a != prev_size or size_b != mmr_size:
+        raise NotACheckpointError(
+            "consistency_proof does not span this checkpoint's own "
+            f"prev_size={prev_size}/log_size={mmr_size} (claims {size_a}, {size_b})"
+        )
+    proof = ConsistencyProof(
+        v=1,
+        kind="consistency",
+        size_a=size_a,
+        size_b=size_b,
+        old_peaks=tuple(p.hex() for p in old_peaks),
+        witness=tuple(tuple(bytes(h).hex() for h in path) for path in paths),
+        new_peaks=tuple(p.hex() for p in new_peaks),
+    )
+    # The paths carry every old peak into the new peaks that contain it; the
+    # right-peaks are the new peaks that contain none of the old ones.
+    # ``verify_consistency`` checks the first, the suffix comparison the second.
+    last_old = mmr_peaks(prev_size)[-1]
+    first_right = next(i for i, pos in enumerate(mmr_peaks(mmr_size)) if pos >= last_old) + 1
+    if (
+        not verify_consistency(
+            _root_from_peaks(old_peaks), prev_size, _root_from_peaks(new_peaks), mmr_size, proof
+        )
+        or [bytes(h) for h in right_peaks] != new_peaks[first_right:]
+    ):
+        raise NotACheckpointError(
+            "consistency_proof does not take prev_commitment to commitment "
+            "(check 8 of the checkpoint checks)"
+        )
+    return proof
 
 
 def _decode_consistency_proof(raw: object) -> ConsistencyProof:
@@ -335,10 +471,12 @@ def parse_and_verify_checkpoint_cose(
     understand or verify a foreign log's own accumulator math.
     """
     alg, kid, content_type, unauth_iss = _extract_protected_fields(cose_bytes)
-    if content_type != CLL_CHECKPOINT_CONTENT_TYPE:
+    # CLL -04 gives a checkpoint no content type; -01 to -03 producers set this
+    # one. Any other value marks a statement made for a different purpose.
+    if content_type is not None and content_type != CLL_CHECKPOINT_CONTENT_TYPE:
         raise NotACheckpointError(
             f"content_type is {content_type!r}, expected {CLL_CHECKPOINT_CONTENT_TYPE!r} "
-            "-- not a CLL checkpoint statement"
+            "or none -- not a CLL checkpoint statement"
         )
     if kid is None or (len(kid) != _DIGEST_LEN and not (alg == ALG_ML_DSA_87 and len(kid) == 48)):
         raise NotACheckpointError(
@@ -397,19 +535,35 @@ def parse_and_verify_checkpoint_cose(
         )
     if not isinstance(commitment, (bytes, bytearray)):
         raise NotACheckpointError("commitment must be a CBOR byte string")
-    new_peak_hashes = _decode_commitment(commitment, what="commitment")
-    root = _root_from_peaks(new_peak_hashes).hex()
-
     if prev_commitment and not isinstance(prev_commitment, (bytes, bytearray)):
         raise NotACheckpointError("prev_commitment must be a CBOR byte string or empty")
-    if prev_commitment:
-        prev_peak_hashes = _decode_commitment(prev_commitment, what="prev_commitment")
-        prev_root = _root_from_peaks(prev_peak_hashes).hex()
-    else:
-        prev_root = ""
-
     if not isinstance(issued_at, str):
         raise NotACheckpointError("issued_at must be a string (ISO 8601)")
+
+    # A foreign accumulator is only observed, never checked for internal
+    # consistency; every other log is native and its commitments must be the
+    # ones a log of its size has.
+    native = entry is None or not is_observed_only(entry.grade)
+    new_peak_hashes, new_is_04 = _decode_commitment(
+        commitment, what="commitment", size=mmr_size, native=native
+    )
+    root = _root_from_peaks(new_peak_hashes).hex()
+    if prev_commitment or (native and prev_size > 0):
+        prev_peak_hashes, prev_is_04 = _decode_commitment(
+            prev_commitment, what="prev_commitment", size=prev_size, native=native
+        )
+        prev_root = _root_from_peaks(prev_peak_hashes).hex()
+    else:
+        prev_peak_hashes, prev_is_04, prev_root = [], False, ""
+
+    raw_proof = claims.get("consistency_proof")
+    # The draft -04 wire form: concatenated peaks, a bstr proof. Its checks
+    # (6 to 8) are stricter than what the older form is held to: a growth
+    # checkpoint must carry its proof, which must verify, and the state it
+    # extends is checked for exact equality whatever the proof policy says.
+    draft04 = native and (
+        new_is_04 or prev_is_04 or isinstance(raw_proof, (bytes, bytearray))
+    )
 
     # CLL -04: a checkpoint whose log did not grow (prev_size == log_size)
     # commits to the state it extends and nothing else (check 7 of the
@@ -424,21 +578,38 @@ def parse_and_verify_checkpoint_cose(
                 "a checkpoint whose log did not grow (prev_size == log_size) must repeat its "
                 "prev_commitment as its commitment and carry no consistency_proof"
             )
-        # The service compares roots, which fold the peaks: a commitment with
-        # the wrong number of peaks could fold to the root of the state it
-        # repeats. Its peak count must be the one a log of this size has.
-        try:
-            expected_peaks = len(mmr_peaks(mmr_size))
-        except InvalidArgumentError as exc:
-            raise NotACheckpointError(f"log_size {mmr_size} is not a valid MMR size") from exc
-        if len(new_peak_hashes) != expected_peaks:
-            raise NotACheckpointError(
-                f"commitment has {len(new_peak_hashes)} peaks; a log of size {mmr_size} has {expected_peaks}"
-            )
+        if not native:
+            # Foreign: only the repeated commitment is checked, as before.
+            expected_peaks = _expected_peaks(mmr_size)
+            if len(new_peak_hashes) != expected_peaks:
+                raise NotACheckpointError(
+                    f"commitment has {len(new_peak_hashes)} peaks; a log of size {mmr_size} has {expected_peaks}"
+                )
 
     consistency_proof = None
-    raw_proof = claims.get("consistency_proof")
-    if raw_proof is not None:
+    if draft04:
+        grew = 0 < prev_size < mmr_size
+        if raw_proof is None and grew:
+            raise NotACheckpointError(
+                "a checkpoint whose log grew from a non-empty state must carry a "
+                "consistency_proof (check 8 of the checkpoint checks)"
+            )
+        if raw_proof is not None and not grew:
+            raise NotACheckpointError(
+                "consistency_proof must be absent when prev_size is 0 or equals log_size "
+                "(checks 6 and 7 of the checkpoint checks)"
+            )
+        if raw_proof is not None:
+            if not isinstance(raw_proof, (bytes, bytearray)):
+                raise NotACheckpointError("consistency_proof must be a CBOR byte string")
+            consistency_proof = _decode_wire_proof(
+                raw_proof,
+                prev_size=prev_size,
+                mmr_size=mmr_size,
+                old_peaks=prev_peak_hashes,
+                new_peaks=new_peak_hashes,
+            )
+    elif raw_proof is not None:
         consistency_proof = _decode_consistency_proof(raw_proof)
         if consistency_proof.size_a != prev_size or consistency_proof.size_b != mmr_size:
             raise NotACheckpointError(
@@ -449,19 +620,48 @@ def parse_and_verify_checkpoint_cose(
 
     # CLL -02: `sub` is the log id (== `iss`), constant across every checkpoint
     # of a log. The pre-02 form `<iss>#<log_size>` is still accepted so stored
-    # and not-yet-upgraded writers' checkpoints keep verifying.
-    accepted_subjects = (issuer, f"{issuer}#{mmr_size}")
-    if parsed["subject"] not in accepted_subjects:
+    # and not-yet-upgraded writers' checkpoints keep verifying. CLL -04 names a
+    # log by (`iss`, `sub`): `<iss>/logs/<N>` is accepted too, and then the whole
+    # subject is the log key (state, dedup and read-back are per log, so two
+    # logs of one issuer do not share a tip); enrollment and the rate limit stay
+    # per issuer.
+    subject = parsed["subject"]
+    log_id = issuer
+    if subject in (issuer, f"{issuer}#{mmr_size}"):
+        # A legacy log key must not be the key of another issuer's /logs/<N> log.
+        m = _LOG_SUBJECT_SUFFIX.search(issuer)
+        if (
+            allowlist is not None
+            and m is not None
+            and m.end() == len(issuer)
+            and allowlist.get(issuer[: m.start()]) is not None
+        ):
+            raise NotACheckpointError(
+                f"issuer {issuer!r} is a /logs/<N> log key of the enrolled submitter "
+                f"{issuer[: m.start()]!r}"
+            )
+    elif (
+        isinstance(subject, str)
+        and subject.startswith(issuer)
+        and _LOG_SUBJECT_SUFFIX.fullmatch(subject[len(issuer) :])
+    ):
+        if allowlist is not None and allowlist.get(subject) is not None:
+            raise NotACheckpointError(f"subject {subject!r} is the log id of an enrolled submitter")
+        log_id = subject
+    else:
         raise NotACheckpointError(
-            f"CWT subject {parsed['subject']!r} is neither the log id {accepted_subjects[0]!r} "
-            f"(CLL -02) nor the pre-02 form {accepted_subjects[1]!r}"
+            f"CWT subject {subject!r} is neither the log id {issuer!r} (CLL -02), the pre-02 form "
+            f"{issuer + '#' + str(mmr_size)!r} nor {issuer + '/logs/<N>'!r} (CLL -04)"
         )
 
     ids = checkpoint_statement_ids(cose_bytes)
     return {
         "v": 1,
         "kind": "mmr_checkpoint",
-        "log_id": issuer,
+        "log_id": log_id,
+        # The CWT issuer: the enrolled submitter (and its rate limit) when
+        # ``log_id`` is a /logs/<N> log of it.
+        "issuer": issuer,
         "mmr_size": mmr_size,
         "root": root,
         "prev_size": prev_size,
@@ -478,6 +678,9 @@ def parse_and_verify_checkpoint_cose(
         # Structurally decoded but NOT yet verified -- see this function's
         # docstring. None if the claims carried no consistency_proof.
         "consistency_proof": consistency_proof,
+        # True for a native checkpoint in the CLL -04 wire form: the service
+        # then holds it to exact continuity even when no proof policy applies.
+        "draft04": draft04,
         # CLL -04 Receipt Requirements: the exact bytes of this statement
         # (`statement_id`, a resubmission) and its Sig_structure (`sig_digest`,
         # what `cll-continuity` names). Neither is a signing-body field; the
