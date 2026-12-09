@@ -431,8 +431,13 @@ def test_a_copy_signed_again_under_a_rotated_key_is_found_by_its_sig_structure(t
     assert _assertion({"receipt_b64": base64.b64encode(copy.receipt).decode()}) is None
 
 
-@pytest.mark.parametrize("failing", ["put_checkpoint_statement", "_record_checkpoint_read_surface"])
-def test_a_registration_that_fails_before_its_identity_is_completed_by_the_retry(tmp_path, failing):
+@pytest.mark.parametrize(
+    "failing", ["complete_checkpoint_statement", "_record_checkpoint_read_surface", "_advance_tip"]
+)
+def test_a_registration_that_fails_after_its_receipt_is_completed_by_the_retry(tmp_path, failing):
+    """The Receipt and the identity are written together, so a copy signed again
+    submitted before the retry is recognized as one and no second assertion
+    exists; the retry keeps the grade the first attempt earned."""
     sk = mldsa.MLDSA65PrivateKey.generate()
     pk = sk.public_key().public_bytes_raw()
     log = _Log("rc-partial")
@@ -442,7 +447,7 @@ def test_a_registration_that_fails_before_its_identity_is_completed_by_the_retry
     svc = _store_service(tmp_path, "sqlite")
     svc.witness_checkpoint(_parse(first, pk))
     cp = _parse(idle, pk)
-    target = svc._store if failing == "put_checkpoint_statement" else svc  # noqa: SLF001
+    target = svc._store if failing == "complete_checkpoint_statement" else svc  # noqa: SLF001
     real = getattr(target, failing)
 
     def fail_once(*args, **kwargs):
@@ -452,13 +457,18 @@ def test_a_registration_that_fails_before_its_identity_is_completed_by_the_retry
     setattr(target, failing, fail_once)
     with pytest.raises(RuntimeError):
         svc.witness_checkpoint(cp)
-    retry = svc.witness_checkpoint(cp)
-    assert _assertion({"receipt_b64": base64.b64encode(retry.receipt).decode()}) is not None
-    assert svc._store.get_checkpoint_statement(cp["statement_id"]) is not None  # noqa: SLF001
-    assert svc._store.get_checkpoint_record(cp["log_id"], cp["mmr_size"]) is not None  # noqa: SLF001
-    # Its identity now exists, so a copy signed again is recognized as one.
+
+    def asserted(result) -> bool:
+        return _assertion({"receipt_b64": base64.b64encode(result.receipt).decode()}) is not None
+
     copy = svc.witness_checkpoint(_parse(idle_copy, pk))
-    assert _assertion({"receipt_b64": base64.b64encode(copy.receipt).decode()}) is None
+    assert not asserted(copy)
+    retry = svc.witness_checkpoint(cp)
+    assert asserted(retry) and retry.continuity_grade == "continuity-witnessed"
+    stored = svc._store.get_checkpoint_statement(cp["statement_id"])  # noqa: SLF001
+    assert stored["completed"] and stored["continuity_grade"] == "continuity-witnessed"
+    assert svc._store.get_checkpoint_record(cp["log_id"], cp["mmr_size"]) is not None  # noqa: SLF001
+    assert svc.checkpoint_resubmission(idle).receipt == retry.receipt
 
 
 def test_a_log_that_did_not_grow_needs_the_peak_count_of_its_size(client, key):

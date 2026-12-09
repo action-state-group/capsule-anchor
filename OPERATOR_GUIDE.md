@@ -59,7 +59,8 @@ that publication for the checkpoint paths.
    appended and nothing is signed.
 4. **Proof required (native logs).** For a native CLL log (see the table below), every
    checkpoint after the first one this witness accepted for its `log_id` must carry a
-   `consistency_proof`. Under `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce`, one that
+   `consistency_proof`, except one whose log did not grow (`prev_size` equal to `log_size`),
+   which has no proof to carry and is checked against the state alone. Under `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce`, one that
    does not is refused (409, `code: consistency_proof_required`). A node that lost its local
    log state cannot prove it extends what this witness accepted, so it must start a new
    `log_id`; the refusal says so. The setting is `warn` by default: the checkpoint is

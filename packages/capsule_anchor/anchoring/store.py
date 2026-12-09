@@ -18,7 +18,7 @@ All backends implement the same interface:
   put_subject_index / get_by_subject
   put_checkpoint_witness / get_checkpoint_witness
   put_checkpoint_record / get_checkpoint_record / get_last_checkpoint_record
-  put_checkpoint_statement / get_checkpoint_statement / get_checkpoint_statements_by_entry /
+  put_checkpoint_registration / complete_checkpoint_statement / get_checkpoint_statement / get_checkpoint_statements_by_entry /
   get_checkpoint_statements_by_digest
   get_checkpoint_equivocations
   put_sth / get_latest_sth / get_sth_at
@@ -108,7 +108,7 @@ class InMemoryLogStore:
         # see put_checkpoint_record). log_id -> flagged equivocation events.
         self._checkpoint_records: dict[tuple[str, int], dict] = {}
         # statement_id -> identity of a registered checkpoint Signed Statement
-        # (see put_checkpoint_statement).
+        # (see put_checkpoint_registration).
         self._checkpoint_statements: dict[str, dict] = {}
         self._checkpoint_equivocations: dict[str, list[dict]] = {}
         # Latest persisted Signed Tree Head (JSON string) or None.
@@ -284,15 +284,23 @@ class InMemoryLogStore:
     # ``cache_key`` the submitted_statements key holding its Receipt. The rows
     # are not pruned with the receipt cache, so a resubmission stays
     # recognisable after its Receipt is gone.
-    def put_checkpoint_statement(
+    def put_checkpoint_registration(
         self,
+        cache_key: str,
+        receipt_bytes: bytes,
+        leaf_index: int,
+        tree_size: int,
         statement_id: str,
         log_id: str,
         sig_digest: str,
         entry_hash: str,
-        cache_key: str,
         continuity_grade: str | None,
     ) -> None:
+        """The Receipt cache row and the statement's identity row, in one step
+        (one transaction in the durable stores). The identity is born
+        incomplete: ``complete_checkpoint_statement`` marks it once the tip
+        and the read-surface record are written too."""
+        self._statements[cache_key] = (receipt_bytes, leaf_index, tree_size)
         self._checkpoint_statements.setdefault(
             statement_id,
             {
@@ -302,8 +310,14 @@ class InMemoryLogStore:
                 "entry_hash": entry_hash,
                 "cache_key": cache_key,
                 "continuity_grade": continuity_grade,
+                "completed": False,
             },
         )
+
+    def complete_checkpoint_statement(self, statement_id: str) -> None:
+        row = self._checkpoint_statements.get(statement_id)
+        if row is not None:
+            row["completed"] = True
 
     def get_checkpoint_statement(self, statement_id: str) -> dict | None:
         row = self._checkpoint_statements.get(statement_id)
@@ -606,7 +620,7 @@ class SqliteLogStore:
                     "ALTER TABLE checkpoint_records ADD COLUMN continuity_grade TEXT"
                 )
             # Registered checkpoint Signed Statements (see
-            # InMemoryLogStore.put_checkpoint_statement). Not pruned with
+            # InMemoryLogStore.put_checkpoint_registration). Not pruned with
             # submitted_statements.
             self._conn.execute(
                 """
@@ -616,7 +630,8 @@ class SqliteLogStore:
                     sig_digest       TEXT NOT NULL,
                     entry_hash       TEXT NOT NULL,
                     cache_key        TEXT NOT NULL,
-                    continuity_grade TEXT
+                    continuity_grade TEXT,
+                    completed        INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
@@ -995,25 +1010,39 @@ class SqliteLogStore:
             row = cur.fetchone()
         return None if row is None else self._row_to_checkpoint_record(row)
 
-    def put_checkpoint_statement(
+    def put_checkpoint_registration(
         self,
+        cache_key: str,
+        receipt_bytes: bytes,
+        leaf_index: int,
+        tree_size: int,
         statement_id: str,
         log_id: str,
         sig_digest: str,
         entry_hash: str,
-        cache_key: str,
         continuity_grade: str | None,
     ) -> None:
         with self._lock, self._conn:
             self._conn.execute(
+                "INSERT OR IGNORE INTO submitted_statements "
+                "(entry_hash, receipt, leaf_index, tree_size) VALUES (?, ?, ?, ?)",
+                (cache_key, receipt_bytes, leaf_index, tree_size),
+            )
+            self._conn.execute(
                 "INSERT OR IGNORE INTO checkpoint_statements "
-                "(statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "(statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade, completed) "
+                "VALUES (?, ?, ?, ?, ?, ?, 0)",
                 (statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade),
             )
 
+    def complete_checkpoint_statement(self, statement_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE checkpoint_statements SET completed = 1 WHERE statement_id = ?", (statement_id,)
+            )
+
     _CHECKPOINT_STATEMENT_SELECT = (
-        "SELECT statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade "
+        "SELECT statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade, completed "
         "FROM checkpoint_statements"
     )
 
@@ -1026,6 +1055,7 @@ class SqliteLogStore:
             "entry_hash": str(row[3]),
             "cache_key": str(row[4]),
             "continuity_grade": None if row[5] is None else str(row[5]),
+            "completed": bool(row[6]),
         }
 
     def get_checkpoint_statement(self, statement_id: str) -> dict | None:
@@ -1515,7 +1545,8 @@ class PostgresLogStore:
                     sig_digest       TEXT NOT NULL,
                     entry_hash       TEXT NOT NULL,
                     cache_key        TEXT NOT NULL,
-                    continuity_grade TEXT
+                    continuity_grade TEXT,
+                    completed        INTEGER NOT NULL DEFAULT 0
                 )
             """)
             self._conn.execute(
@@ -2008,23 +2039,41 @@ class PostgresLogStore:
             row = cur.fetchone()
         return None if row is None else self._row_to_checkpoint_record(row)
 
-    def put_checkpoint_statement(
+    def put_checkpoint_registration(
         self,
+        cache_key: str,
+        receipt_bytes: bytes,
+        leaf_index: int,
+        tree_size: int,
         statement_id: str,
         log_id: str,
         sig_digest: str,
         entry_hash: str,
-        cache_key: str,
         continuity_grade: str | None,
     ) -> None:
-        params = (statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade)
+        def write() -> None:
+            self._conn.execute(
+                "INSERT INTO submitted_statements "
+                "(entry_hash, receipt, leaf_index, tree_size) "
+                "VALUES (%s, %s, %s, %s) ON CONFLICT (entry_hash) DO NOTHING",
+                (cache_key, receipt_bytes, leaf_index, tree_size),
+            )
+            self._conn.execute(
+                "INSERT INTO checkpoint_statements "
+                "(statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade, completed) "
+                "VALUES (%s, %s, %s, %s, %s, %s, 0) ON CONFLICT (statement_id) DO NOTHING",
+                (statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade),
+            )
+
+        with self._lock:
+            self._transact(write)
+
+    def complete_checkpoint_statement(self, statement_id: str) -> None:
         with self._lock:
             self._transact(
                 lambda: self._conn.execute(
-                    "INSERT INTO checkpoint_statements "
-                    "(statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade) "
-                    "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (statement_id) DO NOTHING",
-                    params,
+                    "UPDATE checkpoint_statements SET completed = 1 WHERE statement_id = %s",
+                    (statement_id,),
                 )
             )
 
