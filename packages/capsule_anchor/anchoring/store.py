@@ -18,7 +18,7 @@ All backends implement the same interface:
   put_subject_index / get_by_subject
   put_checkpoint_witness / get_checkpoint_witness
   put_checkpoint_record / get_checkpoint_record / get_last_checkpoint_record
-  put_checkpoint_registration / complete_checkpoint_statement / get_checkpoint_statement / get_checkpoint_statements_by_entry /
+  put_checkpoint_registration / get_checkpoint_statement / get_checkpoint_statements_by_entry /
   get_checkpoint_statements_by_digest
   get_checkpoint_equivocations
   put_sth / get_latest_sth / get_sth_at
@@ -91,6 +91,7 @@ class InMemoryLogStore:
     """Volatile append-only store. Preserves the original in-memory behaviour."""
 
     def __init__(self) -> None:
+        self._writer_depth = 0
         self._log: list[TransparencyLogEntry] = []
         self._roots: dict[tuple[str, str], CountersignedRoot] = {}
         # Phase 3 (tail-add): sidecar map log_index -> capsule_id, written when
@@ -137,10 +138,40 @@ class InMemoryLogStore:
     def get_entry(self, log_index: int) -> TransparencyLogEntry | None:
         return self._log[log_index] if 0 <= log_index < len(self._log) else None
 
+    _ROLLBACK_FIELDS = (
+        "_log", "_roots", "_capsule_ids", "_statements", "_subject_index",
+        "_checkpoint_witnesses", "_checkpoint_records", "_checkpoint_statements",
+        "_checkpoint_equivocations", "_latest_sth", "_latest_sth_key", "_sth_history",
+    )
+
     @contextlib.contextmanager
     def writer_lock(self, timeout_s: float = 0.0) -> Iterator[None]:  # noqa: ARG002
-        """One process holds this store: the service lock already serializes."""
-        yield
+        """One process holds this store and the service lock serializes. The
+        section is atomic as on the durable stores: when it raises, every
+        write it made is undone."""
+        if self._writer_depth:
+            self._writer_depth += 1
+            try:
+                yield
+            finally:
+                self._writer_depth -= 1
+            return
+
+        def copy(value):
+            if isinstance(value, dict):
+                return {k: (list(v) if isinstance(v, list) else v) for k, v in value.items()}
+            return list(value) if isinstance(value, list) else value
+
+        saved = {name: copy(getattr(self, name)) for name in self._ROLLBACK_FIELDS}
+        self._writer_depth = 1
+        try:
+            yield
+        except BaseException:
+            for name, value in saved.items():
+                setattr(self, name, value)
+            raise
+        finally:
+            self._writer_depth = 0
 
     def all_entries(self) -> list[TransparencyLogEntry]:
         return list(self._log)
@@ -296,10 +327,8 @@ class InMemoryLogStore:
         entry_hash: str,
         continuity_grade: str | None,
     ) -> None:
-        """The Receipt cache row and the statement's identity row, in one step
-        (one transaction in the durable stores). The identity is born
-        incomplete: ``complete_checkpoint_statement`` marks it once the tip
-        and the read-surface record are written too."""
+        """The Receipt cache row and the statement's identity row, together
+        (inside the registration's one writer transaction)."""
         self._statements[cache_key] = (receipt_bytes, leaf_index, tree_size)
         self._checkpoint_statements.setdefault(
             statement_id,
@@ -310,14 +339,8 @@ class InMemoryLogStore:
                 "entry_hash": entry_hash,
                 "cache_key": cache_key,
                 "continuity_grade": continuity_grade,
-                "completed": False,
             },
         )
-
-    def complete_checkpoint_statement(self, statement_id: str) -> None:
-        row = self._checkpoint_statements.get(statement_id)
-        if row is not None:
-            row["completed"] = True
 
     def get_checkpoint_statement(self, statement_id: str) -> dict | None:
         row = self._checkpoint_statements.get(statement_id)
@@ -431,7 +454,10 @@ class SqliteLogStore:
 
     def __init__(self, db_path: str) -> None:
         self._db_path = db_path
-        self._lock = threading.Lock()
+        # Re-entrant: the writer section holds it for the whole section, and
+        # every store call inside takes it again.
+        self._lock = threading.RLock()
+        self._writer_depth = 0
         # check_same_thread=False: appends are already serialized by the
         # service-level lock; this lets the (shared) connection be reused.
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
@@ -630,8 +656,7 @@ class SqliteLogStore:
                     sig_digest       TEXT NOT NULL,
                     entry_hash       TEXT NOT NULL,
                     cache_key        TEXT NOT NULL,
-                    continuity_grade TEXT,
-                    completed        INTEGER NOT NULL DEFAULT 0
+                    continuity_grade TEXT
                 )
                 """
             )
@@ -719,7 +744,7 @@ class SqliteLogStore:
     # --- log ---
     def append_entry(self, entry: TransparencyLogEntry) -> None:
         try:
-            with self._lock, self._conn:
+            with self._lock, self._tx():
                 self._conn.execute(
                     "INSERT INTO log_entries "
                     "(log_index, logged_at, kind, payload_hash, log_signature, "
@@ -747,9 +772,42 @@ class SqliteLogStore:
         return self._row_to_entry(row) if row is not None else None
 
     @contextlib.contextmanager
+    def _tx(self) -> Iterator[None]:
+        """One store write's transaction; inside a writer section the write
+        joins the section's transaction instead of committing alone."""
+        if self._writer_depth:
+            yield
+        else:
+            with self._conn:
+                yield
+
+    @contextlib.contextmanager
     def writer_lock(self, timeout_s: float = 0.0) -> Iterator[None]:  # noqa: ARG002
-        """A SQLite file serves one process: the service lock serializes."""
-        yield
+        """The registration section as ONE transaction (as on Postgres): the
+        log entry, the receipt and its identity, the tree head, the tip and
+        the read-surface record commit together or not at all, so no failure
+        leaves a Receipt whose tip never moved. A SQLite file serves one
+        process; this store's lock is held for the whole section, so its
+        other calls wait rather than read the open transaction."""
+        with self._lock:
+            if self._writer_depth:
+                self._writer_depth += 1
+                try:
+                    yield
+                finally:
+                    self._writer_depth -= 1
+                return
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._writer_depth = 1
+            try:
+                yield
+            except BaseException:
+                self._conn.rollback()
+                raise
+            else:
+                self._conn.commit()
+            finally:
+                self._writer_depth = 0
 
     def all_entries(self) -> list[TransparencyLogEntry]:
         with self._lock:
@@ -776,7 +834,7 @@ class SqliteLogStore:
 
     # --- countersigned roots ---
     def put_root(self, root: CountersignedRoot) -> None:
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             self._conn.execute(
                 "INSERT OR REPLACE INTO countersigned_roots "
                 "(tenant_id, root_hash, seq_from, seq_to, attested_at, "
@@ -812,7 +870,7 @@ class SqliteLogStore:
 
     # --- capsule binding (Phase 3 tail-add) ---
     def put_capsule_id(self, log_index: int, capsule_id: str) -> None:
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             self._conn.execute(
                 "INSERT OR REPLACE INTO log_capsule_bindings "
                 "(log_index, capsule_id) VALUES (?, ?)",
@@ -847,7 +905,7 @@ class SqliteLogStore:
     def put_statement(
         self, entry_hash: str, receipt_bytes: bytes, leaf_index: int, tree_size: int
     ) -> None:
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             self._conn.execute(
                 "INSERT OR IGNORE INTO submitted_statements "
                 "(entry_hash, receipt, leaf_index, tree_size) VALUES (?, ?, ?, ?)",
@@ -871,7 +929,7 @@ class SqliteLogStore:
         for the full contract) whose log entry's ``logged_at`` precedes
         ``cutoff``. Joins through ``leaf_index`` -- ``log_entries`` itself is
         never touched."""
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             cur = self._conn.execute(
                 "DELETE FROM submitted_statements WHERE leaf_index IN "
                 "(SELECT log_index FROM log_entries WHERE logged_at < ?)",
@@ -887,7 +945,7 @@ class SqliteLogStore:
         capsule_id_digest: str | None,
         payload_form: str | None = None,
     ) -> None:
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             self._conn.execute(
                 "INSERT OR IGNORE INTO subject_index "
                 "(subject, entry_hash, capsule_id_digest, payload_form) VALUES (?, ?, ?, ?)",
@@ -912,7 +970,7 @@ class SqliteLogStore:
         self, log_id: str, *, mmr_size: int, mmr_root: str, key_id: str, timestamp: str,
         key_alg: int | None = None,
     ) -> None:
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             self._conn.execute(
                 "INSERT OR REPLACE INTO checkpoint_witnesses "
                 "(log_id, mmr_size, mmr_root, key_id, timestamp, key_alg) "
@@ -940,7 +998,7 @@ class SqliteLogStore:
 
     # --- checkpoint read-back + equivocation detection (POST /checkpoints) ---
     def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict) -> bool:
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             cur = self._conn.execute(
                 "SELECT root, entry_hash, timestamp FROM checkpoint_records "
                 "WHERE log_id = ? AND mmr_size = ?",
@@ -1022,7 +1080,7 @@ class SqliteLogStore:
         entry_hash: str,
         continuity_grade: str | None,
     ) -> None:
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             self._conn.execute(
                 "INSERT OR IGNORE INTO submitted_statements "
                 "(entry_hash, receipt, leaf_index, tree_size) VALUES (?, ?, ?, ?)",
@@ -1030,19 +1088,13 @@ class SqliteLogStore:
             )
             self._conn.execute(
                 "INSERT OR IGNORE INTO checkpoint_statements "
-                "(statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade, completed) "
-                "VALUES (?, ?, ?, ?, ?, ?, 0)",
+                "(statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade),
             )
 
-    def complete_checkpoint_statement(self, statement_id: str) -> None:
-        with self._lock, self._conn:
-            self._conn.execute(
-                "UPDATE checkpoint_statements SET completed = 1 WHERE statement_id = ?", (statement_id,)
-            )
-
     _CHECKPOINT_STATEMENT_SELECT = (
-        "SELECT statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade, completed "
+        "SELECT statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade "
         "FROM checkpoint_statements"
     )
 
@@ -1055,7 +1107,6 @@ class SqliteLogStore:
             "entry_hash": str(row[3]),
             "cache_key": str(row[4]),
             "continuity_grade": None if row[5] is None else str(row[5]),
-            "completed": bool(row[6]),
         }
 
     def get_checkpoint_statement(self, statement_id: str) -> dict | None:
@@ -1113,7 +1164,7 @@ class SqliteLogStore:
         InMemoryLogStore for the concurrency story this closes.
         """
         ts_us = int(timestamp.timestamp() * 1_000_000)
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             self._conn.execute(
                 "INSERT INTO signed_tree_heads (id, sth_json, tree_size, ts_epoch_us) "
                 "VALUES (1, ?, ?, ?) "
@@ -1175,7 +1226,7 @@ class SqliteLogStore:
         }
 
     def put_public_log_receipt(self, receipt: dict) -> bool:
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             cur = self._conn.execute(
                 "INSERT OR IGNORE INTO public_log_receipts "
                 "(backend, sth_tree_size, sth_root_hash, sth_timestamp, uuid, "
@@ -1240,7 +1291,7 @@ class SqliteLogStore:
         return None if row is None else self._row_to_public_log_receipt(row)
 
     def put_public_log_failure(self, backend: str, occurred_at: str, error: str) -> None:
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             self._conn.execute(
                 "INSERT INTO public_log_failures (backend, occurred_at, error) "
                 "VALUES (?, ?, ?)",
@@ -1545,8 +1596,7 @@ class PostgresLogStore:
                     sig_digest       TEXT NOT NULL,
                     entry_hash       TEXT NOT NULL,
                     cache_key        TEXT NOT NULL,
-                    continuity_grade TEXT,
-                    completed        INTEGER NOT NULL DEFAULT 0
+                    continuity_grade TEXT
                 )
             """)
             self._conn.execute(
@@ -2060,22 +2110,13 @@ class PostgresLogStore:
             )
             self._conn.execute(
                 "INSERT INTO checkpoint_statements "
-                "(statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade, completed) "
-                "VALUES (%s, %s, %s, %s, %s, %s, 0) ON CONFLICT (statement_id) DO NOTHING",
+                "(statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade) "
+                "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (statement_id) DO NOTHING",
                 (statement_id, log_id, sig_digest, entry_hash, cache_key, continuity_grade),
             )
 
         with self._lock:
             self._transact(write)
-
-    def complete_checkpoint_statement(self, statement_id: str) -> None:
-        with self._lock:
-            self._transact(
-                lambda: self._conn.execute(
-                    "UPDATE checkpoint_statements SET completed = 1 WHERE statement_id = %s",
-                    (statement_id,),
-                )
-            )
 
     _CHECKPOINT_STATEMENT_SELECT = SqliteLogStore._CHECKPOINT_STATEMENT_SELECT
     _row_to_checkpoint_statement = staticmethod(SqliteLogStore._row_to_checkpoint_statement)

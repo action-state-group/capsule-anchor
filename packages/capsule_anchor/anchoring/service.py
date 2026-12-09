@@ -2154,7 +2154,6 @@ class AnchorerService:
         before it is ever co-signed.
         """
         digest_hex = _checkpoint_digest(cp)
-        entry_hash = hashlib.sha256(bytes.fromhex(digest_hex)).hexdigest()
         statement_id = cp.get("statement_id")
         # The read-surface record commits in the same writer section as the
         # receipt and the tip. Written after it, a retry on another instance
@@ -2167,34 +2166,18 @@ class AnchorerService:
             if statement_id is not None:
                 prior = self._store.get_checkpoint_statement(statement_id)
                 if prior is not None:
-                    if prior["completed"]:
-                        return self._resubmission_result(prior)
-                    # Registered but not finished (the failure came after the
-                    # Receipt): finish it, keeping the grade it earned.
-                    return self._complete_registration(cp, prior)
-                # A checkpoint registered before this service recorded
-                # statement identities was cached under its 9-field digest and
-                # has a read-surface record for that digest: it keeps
-                # answering with that receipt. Every other COSE statement,
-                # one whose digest a plain `/register` already holds
-                # included, gets a Receipt and a cache key of its own, so
-                # neither can be replaced by the other when the cache is
+                    return self._resubmission_result(prior)
+                # Every COSE statement gets a Receipt and a cache key of its
+                # own, so none can be replaced by another (a plain
+                # `/register` of the same digest included) when the cache is
                 # pruned.
-                record = self._store.get_checkpoint_record(cp["log_id"], cp["mmr_size"])
-                legacy = (
-                    record is not None
-                    and record["entry_hash"] == entry_hash
-                    and self._store.get_statement(entry_hash) is not None
-                    and not self._store.get_checkpoint_statements_by_entry(entry_hash)
+                cache_key = f"checkpoint-statement:{statement_id}"
+                # The same checkpoint signed again: the same Sig_structure
+                # already registered for this log under this policy (CLL
+                # -04), whatever key signed it.
+                signed_again = bool(
+                    self._store.get_checkpoint_statements_by_digest(cp["log_id"], cp["sig_digest"])
                 )
-                if not legacy:
-                    cache_key = f"checkpoint-statement:{statement_id}"
-                    # The same checkpoint signed again: the same Sig_structure
-                    # already registered for this log under this policy (CLL
-                    # -04), whatever key signed it.
-                    signed_again = bool(
-                        self._store.get_checkpoint_statements_by_digest(cp["log_id"], cp["sig_digest"])
-                    )
             result = self.register_signed_statement_full(
                 bytes.fromhex(digest_hex),
                 grade=cp.get("grade"),
@@ -2203,9 +2186,6 @@ class AnchorerService:
                 signed_again=signed_again,
             )
             self._record_checkpoint_read_surface(cp, result)
-            if cache_key is not None:
-                # Last: the tip and the read-surface record are written too.
-                self._store.complete_checkpoint_statement(statement_id)
         return result
 
     def checkpoint_resubmission(self, cose_bytes: bytes) -> StatementRegistration | None:
@@ -2220,23 +2200,7 @@ class AnchorerService:
             return None
         with self._writer_section():
             prior = self._store.get_checkpoint_statement(ids[0])
-            # An incomplete one is finished by the full path, which has the
-            # checkpoint verified and parsed.
-            return None if prior is None or not prior["completed"] else self._resubmission_result(prior)
-
-    def _complete_registration(self, cp: dict, prior: dict) -> StatementRegistration:
-        """Finish a registration whose Receipt and identity were written but
-        not its tip, read-surface record or completion mark, and answer with
-        its Receipt and the grade it earned. Caller holds the writer
-        section."""
-        result = self._resubmission_result(prior)
-        grade = prior["continuity_grade"]
-        tip = self._bound_tip(cp)
-        if tip is None or tip["mmr_size"] < cp["mmr_size"]:
-            self._advance_tip(cp, grade)
-        self._record_checkpoint_read_surface(cp, result)
-        self._store.complete_checkpoint_statement(prior["statement_id"])
-        return result
+            return None if prior is None else self._resubmission_result(prior)
 
     def _resubmission_result(self, prior: dict) -> StatementRegistration:
         """Answer a resubmission with the Receipt of the registration it repeats.

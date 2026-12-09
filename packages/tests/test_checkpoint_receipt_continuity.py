@@ -26,6 +26,7 @@ import pytest
 from capsule_anchor.anchoring import router
 from capsule_anchor.anchoring.checkpoint_keys import KEY_HEADER, ml_dsa_thumbprint
 from capsule_anchor.anchoring.router import get_service
+from capsule_anchor.anchoring.service import ContinuityMismatchError, _checkpoint_digest
 from capsule_anchor.app import create_app
 from cryptography.hazmat.primitives.asymmetric import mldsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -431,44 +432,121 @@ def test_a_copy_signed_again_under_a_rotated_key_is_found_by_its_sig_structure(t
     assert _assertion({"receipt_b64": base64.b64encode(copy.receipt).decode()}) is None
 
 
-@pytest.mark.parametrize(
-    "failing", ["complete_checkpoint_statement", "_record_checkpoint_read_surface", "_advance_tip"]
-)
-def test_a_registration_that_fails_after_its_receipt_is_completed_by_the_retry(tmp_path, failing):
-    """The Receipt and the identity are written together, so a copy signed again
-    submitted before the retry is recognized as one and no second assertion
-    exists; the retry keeps the grade the first attempt earned."""
+def _failing_registration(tmp_path, db, failing):
+    """A service whose registration of an idle checkpoint fails at ``failing``
+    after the Receipt was written; returns it with the checkpoint, a copy
+    signed again, and the failure's restore."""
     sk = mldsa.MLDSA65PrivateKey.generate()
     pk = sk.public_key().public_bytes_raw()
     log = _Log("rc-partial")
     s1 = log.grow_leaves(2)
     first, _ = _ml_dsa_copy_pair(log, s1, 0, "2026-10-13T00:00:00Z", sk, pk)
     idle, idle_copy = _ml_dsa_copy_pair(log, s1, s1, "2026-10-13T02:00:00Z", sk, pk)
-    svc = _store_service(tmp_path, "sqlite")
+    svc = _store_service(tmp_path, db)
     svc.witness_checkpoint(_parse(first, pk))
-    cp = _parse(idle, pk)
-    target = svc._store if failing == "complete_checkpoint_statement" else svc  # noqa: SLF001
-    real = getattr(target, failing)
+    real = getattr(svc, failing)
 
-    def fail_once(*args, **kwargs):
-        setattr(target, failing, real)
+    def fail(*args, **kwargs):
         raise RuntimeError("write failed")
 
-    setattr(target, failing, fail_once)
+    setattr(svc, failing, fail)
+    return svc, _parse(idle, pk), _parse(idle_copy, pk), idle, lambda: setattr(svc, failing, real)
+
+
+@pytest.mark.parametrize("db", ["memory", "sqlite"])
+@pytest.mark.parametrize("failing", ["_record_checkpoint_read_surface", "_advance_tip"])
+def test_a_registration_that_fails_midway_leaves_nothing_to_finish(tmp_path, db, failing):
+    """One store transaction: the Receipt, its identity, the log entry, the tip
+    and the record all commit or none does. So no identity without its tip
+    (a resubmission answered before the state moved), no Receipt another route
+    can read, and no copy signed again that beats the original to its
+    assertion."""
+    svc, cp, copy, wire, restore = _failing_registration(tmp_path, db, failing)
+    size = svc.log_size()
     with pytest.raises(RuntimeError):
         svc.witness_checkpoint(cp)
+    restore()
+    store = svc._store  # noqa: SLF001
+    assert svc.log_size() == size
+    assert store.get_checkpoint_statement(cp["statement_id"]) is None  # no identity: not answered early
+    assert svc.checkpoint_resubmission(wire) is None
+    assert store.get_statement(f"checkpoint-statement:{cp['statement_id']}") is None  # no Receipt to read
+    assert store.get_checkpoint_record(cp["log_id"], cp["mmr_size"]) is None or (
+        store.get_checkpoint_record(cp["log_id"], cp["mmr_size"])["mmr_size"] == cp["mmr_size"]
+    )
+    # The first submission afterwards is the one that earns the assertion.
+    first = svc.witness_checkpoint(cp)
+    assert _assertion({"receipt_b64": base64.b64encode(first.receipt).decode()}) is not None
+    again = svc.witness_checkpoint(copy)
+    assert _assertion({"receipt_b64": base64.b64encode(again.receipt).decode()}) is None
 
-    def asserted(result) -> bool:
-        return _assertion({"receipt_b64": base64.b64encode(result.receipt).decode()}) is not None
 
-    copy = svc.witness_checkpoint(_parse(idle_copy, pk))
-    assert not asserted(copy)
-    retry = svc.witness_checkpoint(cp)
-    assert asserted(retry) and retry.continuity_grade == "continuity-witnessed"
+def test_a_failure_after_the_receipt_cannot_be_completed_over_a_fork(tmp_path):
+    """A checkpoint A whose registration failed leaves no Receipt, so a fork B
+    of the same position that then advanced the state cannot be followed by an
+    A retry that returns A's assertion: the retry is checked against the state
+    as a new submission and refused."""
+    sk = mldsa.MLDSA65PrivateKey.generate()
+    pk = sk.public_key().public_bytes_raw()
+    log = _Log("rc-fork-after-fail")
+    s1, s2 = log.grow_leaves(2), log.grow_leaves(2)
+    first, _ = _ml_dsa_copy_pair(log, s1, 0, "2026-10-13T00:00:00Z", sk, pk)
+    proof = _proof_claim(log.proof(s1, s2))
+    a_wire, _ = _ml_dsa_copy_pair(log, s2, s1, "2026-10-13T01:00:00Z", sk, pk, proof)
+    b_wire, _ = _ml_dsa_copy_pair(log, s2, s1, "2026-10-13T01:30:00Z", sk, pk, proof)
+    svc = _store_service(tmp_path, "sqlite")
+    svc.witness_checkpoint(_parse(first, pk))
+    real = svc._advance_tip  # noqa: SLF001
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("tip write failed")
+
+    svc._advance_tip = fail  # noqa: SLF001
+    with pytest.raises(RuntimeError):
+        svc.witness_checkpoint(_parse(a_wire, pk))
+    svc._advance_tip = real  # noqa: SLF001
+    svc.witness_checkpoint(_parse(b_wire, pk))  # B advances the state to s2
+    s3 = log.grow_leaves(2)
+    nxt, _ = _ml_dsa_copy_pair(log, s3, s2, "2026-10-13T02:00:00Z", sk, pk, _proof_claim(log.proof(s2, s3)))
+    assert svc.witness_checkpoint(_parse(nxt, pk)).continuity_grade == "continuity-witnessed"
+    with pytest.raises(ContinuityMismatchError):
+        svc.witness_checkpoint(_parse(a_wire, pk))
+
+
+def test_a_pruned_registration_is_never_left_half_finished(tmp_path):
+    """There is no incomplete identity to survive pruning: after a failure no
+    identity exists, so a pruned Receipt can only belong to a registration
+    that committed whole, whose tip and record are already written."""
+    svc, cp, _copy, _wire, restore = _failing_registration(tmp_path, "sqlite", "_advance_tip")
+    with pytest.raises(RuntimeError):
+        svc.witness_checkpoint(cp)
+    restore()
+    assert svc._store.get_checkpoint_statements_by_entry(  # noqa: SLF001
+        hashlib.sha256(bytes.fromhex(_checkpoint_digest(cp))).hexdigest()
+    ) == []
+    svc.witness_checkpoint(cp)
     stored = svc._store.get_checkpoint_statement(cp["statement_id"])  # noqa: SLF001
-    assert stored["completed"] and stored["continuity_grade"] == "continuity-witnessed"
+    assert svc._store.get_checkpoint_witness(cp["log_id"])["mmr_size"] == cp["mmr_size"]  # noqa: SLF001
     assert svc._store.get_checkpoint_record(cp["log_id"], cp["mmr_size"]) is not None  # noqa: SLF001
-    assert svc.checkpoint_resubmission(idle).receipt == retry.receipt
+    assert stored is not None
+
+
+def test_a_json_registration_does_not_stand_in_for_a_cose_statement(tmp_path):
+    """No legacy rule: a COSE statement of the same nine fields as an earlier
+    JSON-wire registration (which has no statement identity) gets its own
+    Receipt, not the JSON registration's."""
+    sk = mldsa.MLDSA65PrivateKey.generate()
+    pk = sk.public_key().public_bytes_raw()
+    log = _Log("rc-json-then-cose")
+    s1 = log.grow_leaves(2)
+    wire, _ = _ml_dsa_copy_pair(log, s1, 0, "2026-10-13T00:00:00Z", sk, pk)
+    svc = _store_service(tmp_path, "sqlite")
+    cp = _parse(wire, pk)
+    as_json = {k: v for k, v in cp.items() if k not in ("statement_id", "sig_digest")}
+    json_reg = svc.witness_checkpoint(as_json)
+    cose_reg = svc.witness_checkpoint(cp)
+    assert cose_reg.receipt != json_reg.receipt
+    assert svc._store.get_checkpoint_statement(cp["statement_id"]) is not None  # noqa: SLF001
 
 
 def test_a_log_that_did_not_grow_needs_the_peak_count_of_its_size(client, key):
