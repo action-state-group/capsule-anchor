@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """CWT `sub` forms of a CLL checkpoint (checkpointed-local-log -02).
 
--02 makes `sub` the log id (== `iss`), constant across every checkpoint of a
-log; the pre-02 form `<iss>#<log_size>` must still verify. Anything else is
-refused. The pinned CLL vectors (`vectors/cll-cose-vectors.json`, copied from
+A log is (`iss`, `sub`) with `sub` constant (-03). `sub` == `iss` and the pre-02
+form `<iss>#<log_size>` are the issuer's own log; another constant `sub` is a log
+of its own (``test_checkpoint_empty_log_and_sub.py``). Refused: the pre-02 form
+with another size, and no `sub`. The pinned CLL vectors (`vectors/cll-cose-vectors.json`, copied from
 checkpointed-local-log `checkpoint-conformance-vectors/cose-vectors.json`)
 carry both forms of the same statement.
 """
@@ -54,17 +55,15 @@ def test_pre02_per_checkpoint_subject_still_accepted(client, key):  # noqa: F811
     assert status == 200
 
 
-@pytest.mark.parametrize(
-    "subject", ["other-log", "other-log#10", "log-S#9", "log-S#", "log-S#10#10", ""]
-)
-def test_foreign_subject_refused_400(client, key, subject):  # noqa: F811
+@pytest.mark.parametrize("subject", ["log-S#9", ""])
+def test_refused_subject_400(client, key, subject):  # noqa: F811
     cose = _checkpoint_cose(key, log_id="log-S", mmr_size=10, subject=subject)
     status, body = _post_checkpoint(client, cose)
     assert status == 400
     assert "subject" in body["detail"].lower()
 
 
-def test_parse_rejects_foreign_subject(key):  # noqa: F811
-    cose = _checkpoint_cose(key, log_id="log-S", mmr_size=10, subject="log-T")
-    with pytest.raises(NotACheckpointError, match="neither the log id"):
+def test_parse_rejects_the_pre02_form_of_another_size(key):  # noqa: F811
+    cose = _checkpoint_cose(key, log_id="log-S", mmr_size=10, subject="log-S#9")
+    with pytest.raises(NotACheckpointError, match="pre-02 form"):
         parse_and_verify_checkpoint_cose(cose)

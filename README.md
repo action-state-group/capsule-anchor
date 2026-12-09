@@ -212,15 +212,43 @@ above is accepted only with `Content-Type: application/cll-checkpoint+json`, and
 only for a `log_id` enrolled with the JSON wire form (see the enrolled submitters
 above); any other `Content-Type` is parsed as COSE.
 
-A COSE checkpoint is read in the wire form of `draft-mih-scitt-checkpointed-local-log-04` or in the
+A COSE checkpoint is read in the wire form of `draft-mih-scitt-checkpointed-local-log-03` or in the
 form earlier revisions used. The protected `content_type` may be absent or
-`application/cll-checkpoint+cbor`; any other value is refused. The CWT `sub` is `iss`,
-`iss#<log_size>` or `iss/logs/<N>`; in the last form the whole subject is the log's key
-(`log_id`): state, deduplication and `GET /checkpoints/{log_id}` are per log, while enrollment,
-key pinning and the per-submitter rate limit stay with `iss`. A `/logs/<N>` log is read back under the key that signed the checkpoint returned (an unenrolled one under the key it is bound to); only an exact enrolled `log_id` reads under its pin. `commitment` and `prev_commitment`
+`application/cll-checkpoint+cbor`; any other value is refused. A log is the pair (`iss`, `sub`)
+of the CWT claims, with `sub` constant (`draft-mih-scitt-checkpointed-local-log-03`): state,
+deduplication and read-back are per pair, while enrollment, key pinning and the per-submitter
+rate limit stay with `iss`. The key the witness holds a log under (`log_id`) is:
+
+| CWT `sub` | `log_id` | Read back at |
+|---|---|---|
+| `iss`, or the pre-02 `iss#<log_size>` | `iss` | `GET /checkpoints/{iss}` |
+| `iss/logs/<N>` | the `sub` | `GET /checkpoints/{sub}` |
+| anything else | `iss`, U+001F, `sub` | `GET /checkpoints/{iss}?sub={sub}` |
+
+An empty log is accepted: `log_size` 0 and `prev_size` 0 with zero-length `commitment` and
+`prev_commitment` byte strings and no `consistency_proof`. It becomes the log's state, and the next
+checkpoint extends it with `prev_size` 0 and no proof.
+
+Refused, each on purpose (400):
+
+- `iss#<M>` where `M` is not `log_size`: such a `sub` changes with the log, so reading it as
+  constant would split one log in two. The draft permits a constant `sub` of this shape; this
+  witness does not accept one.
+- No `sub`, or an empty one.
+- U+001F in `iss`, which joins the two parts of a `log_id`.
+- For a `sub` of the last row: a control character in `iss` or `sub`; a `sub` longer than 256
+  bytes of UTF-8, or `iss` and `sub` over 1023 bytes together (bounds on what each log stores
+  and indexes); `iss` or `sub` that is not a CBOR text string. The text-string rule applies to
+  an empty-log checkpoint too.
+- An empty log of an enrolled foreign accumulator: this witness only observes its commitment, and
+  it is not a CLL log with an empty state.
+- `log_size` 0 in the JSON wire form and the `mmr-checkpoint` statement, which are not the CLL
+  wire form and are unchanged.
+
+A `/logs/<N>` or `?sub=` log is read back under the key that signed the checkpoint returned (an unenrolled one under the key it is bound to); only an exact enrolled `log_id` reads under its pin. `commitment` and `prev_commitment`
 are the peaks concatenated, tallest first (or, as before, a CBOR array of them), and
 `consistency_proof` is the bstr `[prev_size, log_size, paths, right-peaks]` (or, as before, a CBOR
-map). A checkpoint in the -04 encoding is held to checks 5 to 8 (an optional `leaf_count` is the entry count of its size; a zero-length `prev_commitment` byte string for a first checkpoint): a log that grew from a non-empty
+map). A checkpoint in the -03 encoding is held to checks 5 to 8 (an optional `leaf_count` is the entry count of its size; a zero-length `prev_commitment` byte string for a first checkpoint): a log that grew from a non-empty
 state carries a proof that takes `prev_commitment` to `commitment`, verified from the checkpoint
 alone and also for a log this witness has not seen, and any other checkpoint carries none; and
 it is never let through on a missing proof: its `prev_size`/`prev_root` must equal this witness's
@@ -256,7 +284,7 @@ checkpoint it accepted, and returns exactly one of three continuity grades — n
 |---|---|
 | `first-seen` | This witness has never seen `log_id` before. Nothing to be consistent with; no continuity is implied, even if the log itself has a long history elsewhere. For a COSE checkpoint with `prev_size` 0 the receipt carries `cll-continuity` with status 0; a first checkpoint with `prev_size` greater than 0 (a start of history here) carries none. |
 | `registered` | A known `log_id`, but the checkpoint carried no `consistency_proof`, or a copy of an earlier checkpoint signed again, which passes the checks but carries no `cll-continuity`. Registration only. For a native CLL log, a proof-less checkpoint gets this grade only under the `warn` (default) or `off` setting of `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF`; under `enforce` it is refused (409, `code: consistency_proof_required`). A foreign accumulator, or any JSON-wire submitter, is never refused for the proof's absence. |
-| `continuity-witnessed` | A known `log_id`, a `consistency_proof` was submitted, and this witness independently verified BOTH that the submitted `prev_size`/`prev_root` equal its own last-accepted checkpoint for `log_id` (fork detection) AND that the proof itself (checked with the neutral CLL core's `verify_consistency` — this witness never builds trees) bridges its last-accepted state to the new one. A checkpoint whose log did not grow (`prev_size` equal to `log_size`) carries no proof and is checked against the state alone. For a COSE checkpoint this grade puts `cll-continuity` with status 1 into the receipt's protected header. |
+| `continuity-witnessed` | A known `log_id`, a `consistency_proof` was submitted where the checkpoint has one to carry, and this witness independently verified BOTH that the submitted `prev_size`/`prev_root` equal its own last-accepted checkpoint for `log_id` (fork detection) AND that the proof itself (checked with the neutral CLL core's `verify_consistency` — this witness never builds trees) bridges its last-accepted state to the new one. A checkpoint whose log did not grow (`prev_size` equal to `log_size`), or one in the -03 encoding that grows from the empty log (`prev_size` 0), carries no proof and is checked against the state alone. For a COSE checkpoint this grade puts `cll-continuity` with status 1 into the receipt's protected header. |
 
 A COSE checkpoint's receipt follows the Receipt Requirements of `draft-mih-scitt-checkpointed-local-log-04`. Its protected header always carries `iat`, an untagged integer: this witness's clock at registration, never the checkpoint's `issued_at`. It carries `cll-continuity` = `[status, checkpoint]` under the private-use label -65538 (the placeholder for the label IANA is to assign) only for status 0 (first checkpoint) and status 1 (continuity checked); `checkpoint` is the SHA-256 of the checkpoint's Sig_structure, and the parameter is never listed in `crit`. Every other receipt omits it: a start of history, a `registered` one, the JSON wire form, and a copy of an earlier checkpoint signed again. A byte-for-byte resubmission (the `protected`, `payload` and `signature` byte strings equal) is answered with the earlier registration's receipt before any check, and adds nothing; if that receipt was pruned (`CAPSULE_ANCHOR_ENTRY_RETENTION`) it is refused as a duplicate (409, `code: duplicate_statement`). The same checkpoint signed again, while its `prev_size`/`prev_root` still equal the state, is registered as a new entry with a new `iat` and no `cll-continuity`; once the state has advanced it is refused (409) with no receipt.
 
@@ -409,14 +437,19 @@ Checks performed, in order:
 
 ### Reading a log's checkpoint back
 
-`GET /checkpoints/{log_id}` answers anyone with the log's `equivocations`: every position where two different roots were witnessed, so anyone can watch a log for forks. The last checkpoint's size, root, time and receipt would show how often the log is stamped, so they answer only a read signed with the log's own checkpoint key: the pinned key of an enrolled submitter, otherwise the key the log is bound to (below). The read sends two headers:
+`GET /checkpoints/{log_id}` (or `GET /checkpoints/{iss}?sub={sub}`) answers anyone with the log's `equivocations`: every position where two different roots were witnessed, so anyone can watch a log for forks. The last checkpoint's size, root, time and receipt would show how often the log is stamped, so they answer only a read signed with the log's own checkpoint key: the pinned key of an enrolled submitter, otherwise the key the log is bound to (below). The read sends two headers:
 
 ```
 Checkpoint-Read-Time: <unix seconds, decimal, no leading zeros>
 Checkpoint-Read-Signature: <the key's Ed25519 or ML-DSA signature, base64url without padding>
 ```
 
-A log with an ML-DSA key that is not enrolled also sends `Checkpoint-Key` with its public key,
+With `?sub=`, the log id is the `log_id` of the table above: `iss`, U+001F, `sub` for a log of its
+own, but `iss` for `sub` = `iss` or `iss#<N>`, and the `sub` itself for `iss/logs/<N>`. A read
+signs that string, which the answer also returns as `log_id`.
+
+A log with an ML-DSA key whose log id is not itself enrolled (a `/logs/<N>` or `?sub=` log of an
+enrolled issuer included) also sends `Checkpoint-Key` with its public key,
 because the witness holds only the key's thumbprint. An ML-DSA-87 read then carries about 10 KB of
 headers, so a proxy in front of a witness has to allow header lines of over 6 KB.
 

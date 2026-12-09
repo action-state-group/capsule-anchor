@@ -409,6 +409,12 @@ _CHECKPOINT_REQUIRED_FIELDS = (
 )
 
 
+#: Joins a checkpoint's CWT ``iss`` and ``sub`` into the log key of a log whose
+#: ``sub`` has no older key form (``checkpoint_cose.log_key``). No issuer on any
+#: path that can name a log by free text may contain it.
+LOG_KEY_SEP = "\x1f"
+
+
 class CheckpointPayloadError(ValueError):
     """A statement self-declared ``artifact_type: mmr-checkpoint`` but its
     payload doesn't match the accepted shape. This is a caller error (400),
@@ -558,6 +564,8 @@ def parse_checkpoint_payload(payload: bytes | None) -> dict | None:
     )
     if not isinstance(log_id, str) or not log_id:
         raise CheckpointPayloadError("log_id must be a non-empty string")
+    if LOG_KEY_SEP in log_id:
+        raise CheckpointPayloadError("log_id must not contain U+001F")
     if not isinstance(key_id, str) or not key_id:
         raise CheckpointPayloadError("key_id must be a non-empty string")
     if (
@@ -834,7 +842,9 @@ def receipt_rules() -> dict:
                 "U+FFFF), so the bytes are ASCII",
                 "from_cose": (
                     "the statement's payload is a CBOR claims map. v: 1; kind: \"mmr_checkpoint\"; log_id: the "
-                    "CWT sub when it is the CWT iss followed by /logs/ and digits (CLL -04), else the CWT iss; mmr_size: claims log_size; prev_size: claims prev_size; root: lowercase hex of the "
+                    "CWT iss when the CWT sub is the iss, or the iss followed by # and digits; the CWT sub when it is the "
+                    "iss followed by /logs/ and digits; else the iss, U+001F and the sub (CLL: the log is (iss, sub)), "
+                    "which therefore shows in the public read of a log; mmr_size: claims log_size; prev_size: claims prev_size; root: lowercase hex of the "
                     "fold of claims commitment; prev_root: the same over claims prev_commitment (see fold); key_id: for Ed25519 (alg -8, -19) lowercase hex of the raw 32-byte key the signature was "
                     "checked under (an enrolled log's pinned key, else the kid), and for ML-DSA (-49, -50) of the "
                     "kid, the SHA-256 thumbprint of the key (RFC 9679, RFC 9964), so key_id alone does not say which of "
@@ -849,7 +859,8 @@ def receipt_rules() -> dict:
                     "observed-only), a byte string whose "
                     "length is 32 times the number of peaks of its size (CLL -04) is instead the peaks "
                     "concatenated, tallest first, with no length prefix: split it into 32-byte peaks and "
-                    "fold them the same way. An absent or empty "
+                    "fold them the same way. The empty log (log_size 0) has a zero-length commitment, "
+                    "whose root is 32 zero bytes. An absent or empty "
                     "prev_commitment byte string gives prev_root \"\""
                 ),
                 "from_json": "the nine fields under the names the log's enrollment maps; root and prev_root "
@@ -1954,12 +1965,22 @@ class AnchorerService:
                 "changes its key must start a NEW log_id"
             )
 
+    @staticmethod
+    def _extends(cp: dict, state: dict) -> bool:
+        """Whether ``cp``'s ``prev_size``/``prev_root`` are ``state``. A zero-length
+        ``prev_commitment`` at size 0 is parsed as ``prev_root`` "", while the
+        empty log's stored root is 32 zero bytes: those two are the same state.
+        Any other ``prev_root`` must equal the stored one."""
+        if cp["prev_size"] != state["mmr_size"]:
+            return False
+        return cp["prev_root"] == state["mmr_root"] or (cp["prev_size"] == 0 and cp["prev_root"] == "")
+
     def _require_prev_equals_state(self, cp: dict) -> None:
         """Refuse ``cp`` with ``ContinuityMismatchError`` when the state held
         for its log is not the ``prev_size``/``prev_root`` it claims. Caller
         holds the writer section."""
         prev = self._bound_tip(cp)
-        if prev is not None and (cp["prev_size"] != prev["mmr_size"] or cp["prev_root"] != prev["mmr_root"]):
+        if prev is not None and not self._extends(cp, prev):
             raise ContinuityMismatchError(
                 f"checkpoint for log_id={cp['log_id']!r} prev_size/prev_root does not match "
                 f"this witness's own last-accepted checkpoint (accepted mmr_size="
@@ -2044,7 +2065,7 @@ class AnchorerService:
             self._apply_consistency_proof_policy(cp, prev)
             return CONTINUITY_GRADE_REGISTERED
 
-        if cp["prev_size"] != prev["mmr_size"] or cp["prev_root"] != prev["mmr_root"]:
+        if not self._extends(cp, prev):
             raise ContinuityMismatchError(
                 f"checkpoint for log_id={cp['log_id']!r} prev_size/prev_root does not match "
                 f"this witness's own last-accepted checkpoint (accepted mmr_size="

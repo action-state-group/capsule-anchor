@@ -182,18 +182,7 @@ def test_the_subject_forms_that_are_accepted(key, sub):  # noqa: F811
     assert got["issuer"] == "https://p.example"
 
 
-@pytest.mark.parametrize(
-    "sub",
-    [
-        "https://p.example/logs/",
-        "https://p.example/logs/x",
-        "https://p.example/logs/1/2",
-        "https://p.example/log/1",
-        "https://other.example/logs/1",
-        "https://p.example#5",
-        "",
-    ],
-)
+@pytest.mark.parametrize("sub", ["https://p.example#5", ""])
 def test_other_subjects_are_refused(key, sub):  # noqa: F811
     with pytest.raises(NotACheckpointError, match="subject"):
         parse_and_verify_checkpoint_cose(_stmt(key, _first(), sub=sub))

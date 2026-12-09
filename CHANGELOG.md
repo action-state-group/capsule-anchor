@@ -8,6 +8,20 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Added
 
+- **`POST /checkpoints` accepts an empty-log checkpoint and any constant CWT `sub`**
+  (capsule-anchor#173), as checkpointed-local-log -03 allows. An empty log is `log_size` 0 with
+  zero-length commitments and no proof. A `sub` other than `iss`, `iss#<log_size>` and
+  `iss/logs/<N>` names a log held under `iss`, U+001F, `sub`, read back with
+  `GET /checkpoints/{iss}?sub={sub}` behind the same signed read; those three forms keep their
+  keys. Such a `sub` is a text string of at most 256 bytes without control characters. **Now
+  refused:** a COSE `iss` containing U+001F (400), and an `mmr-checkpoint` statement whose
+  `log_id` contains it. README.md lists every refusal kept. **Before upgrading**, check that no
+  stored `log_id` contains U+001F, in each of `checkpoint_witnesses`, `checkpoint_records`,
+  `checkpoint_statements` and `checkpoint_equivocations` (`SELECT log_id FROM <table> WHERE
+  log_id LIKE '%' || chr(31) || '%'`; SQLite: `char(31)`). A row there was written under a literal
+  issuer by an earlier version and would be read as part of an `(iss, sub)` log: if the query
+  finds any, hold the upgrade and keep the data until you have decided how to move it.
+
 - **`POST /checkpoints` accepts the CLL -04 checkpoint wire form** (capsule-anchor#170). The
   protected `content_type` may be absent; the CWT `sub` may be `iss/logs/<N>`, which names a log of
   its own (state, deduplication and `GET /checkpoints/{log_id}` are per `(iss, sub)`; enrollment and
