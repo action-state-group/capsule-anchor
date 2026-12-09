@@ -59,7 +59,8 @@ that publication for the checkpoint paths.
    appended and nothing is signed.
 4. **Proof required (native logs).** For a native CLL log (see the table below), every
    checkpoint after the first one this witness accepted for its `log_id` must carry a
-   `consistency_proof`. Under `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce`, one that
+   `consistency_proof`, except one whose log did not grow (`prev_size` equal to `log_size`),
+   which has no proof to carry and is checked against the state alone. Under `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce`, one that
    does not is refused (409, `code: consistency_proof_required`). A node that lost its local
    log state cannot prove it extends what this witness accepted, so it must start a new
    `log_id`; the refusal says so. The setting is `warn` by default: the checkpoint is
@@ -165,6 +166,7 @@ tables are:
 |-------|---------|
 | `log_entries` | Append-only CT log. PK: `log_index BIGINT`. Hash-chained via `prev_log_hash`; per-entry Ed25519 `log_signature` over the tree head. Never pruned by any retention setting — its row count IS `tree_size`. |
 | `submitted_statements` | Idempotent dedup + re-issue cache: `entry_hash TEXT PRIMARY KEY` → `receipt BYTEA`, `leaf_index`, `tree_size`. The ONLY table `CAPSULE_ANCHOR_ENTRY_RETENTION` prunes — see "Retention" below. |
+| `checkpoint_statements` | One row per COSE checkpoint statement registered on `POST /checkpoints`: its `statement_id` (SHA-256 of its `protected`, `payload`, `signature`), `sig_digest` (SHA-256 of its Sig_structure), the entry hash and the receipt cache key. It tells a resubmission and a copy signed again from a new checkpoint, and is not pruned with the receipt cache. |
 | `checkpoint_records` | One row per `(log_id, mmr_size)` position ever witnessed. First-seen root wins; a conflicting later root triggers an equivocation record instead. Carries the `continuity_grade` this witness assigned when it was accepted. |
 | `checkpoint_witnesses` | Chain-tip only: the last-ACCEPTED checkpoint per `log_id`. Backs the legacy `mmr-checkpoint` first-checkpoint-only check, the log-to-key binding of an unenrolled `log_id`, and stage 2's continuity gate (`POST /checkpoints`, [capsule-anchor-checkpoint-aware-witness]) -- only advanced on `first-seen` or a verified `continuity-witnessed` acceptance, never on a bare `registered` one. |
 | `checkpoint_equivocations` | Fork evidence: appended whenever a different root arrives for an already-witnessed `(log_id, mmr_size)`. Never deleted. |
@@ -205,7 +207,7 @@ is missing — never silently degraded.
 | `CAPSULE_ANCHOR_STH_REFRESH_INTERVAL` | No | Background STH refresh interval in seconds (default `60`). |
 | `CAPSULE_ANCHOR_ENTRY_RETENTION` | No | Entry-retention window: `unlimited` (default) or a positive integer number of seconds. See "Retention" in §4 "Operate". Defaults to today's behavior — unset changes nothing on upgrade. |
 | `CAPSULE_ANCHOR_ENTRY_RETENTION_SWEEP_INTERVAL` | No | Seconds between background retention sweeps (default `3600`). Only read — and only starts a thread — when `CAPSULE_ANCHOR_ENTRY_RETENTION` is set. |
-| `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF` | No | `off`, `warn` (default) or `enforce`. What `POST /checkpoints` does with a native CLL log's checkpoint that carries no `consistency_proof` when this witness already accepted a checkpoint for its `log_id`. `off` registers it; `warn` registers it and logs a `consistency_proof_required would-refuse` warning with a per-`log_id` count; `enforce` refuses it (409, `code: consistency_proof_required`). An `mmr-checkpoint` statement on `/transparency/register-statement` for a `log_id` already held is refused under every policy. Foreign accumulators and the JSON wire form are never affected. Any other value fails startup. |
+| `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF` | No | `off`, `warn` (default) or `enforce`. What `POST /checkpoints` does with a native CLL log's checkpoint that carries no `consistency_proof` when this witness already accepted a checkpoint for its `log_id`. `off` registers it; `warn` registers it and logs a `consistency_proof_required would-refuse` warning with a per-`log_id` count; `enforce` refuses it (409, `code: consistency_proof_required`). A checkpoint whose log did not grow (`prev_size` equal to `log_size`) carries no proof and is never refused for its absence. An `mmr-checkpoint` statement on `/transparency/register-statement` for a `log_id` already held is refused under every policy. Foreign accumulators and the JSON wire form are never affected. Any other value fails startup. |
 | `CAPSULE_ANCHOR_CHECKPOINT_SUBMITTERS_FILE` | No | Path to a JSON array of enrolled submitter entries. If absent, the in-package default is used; if empty, all `log_id`s use the open self-asserted-key behavior. |
 | `CAPSULE_ANCHOR_PUBLIC_LOG` | No | `rekor` or `none` (default `none`). Publishes this witness's own STHs to an external public log — see §6 "Plurality" and `docs/architecture/18-public-log-anchor.md`. Refuses to start with `rekor` if the signing key is ephemeral. |
 | `CAPSULE_ANCHOR_REKOR_URL` | No | Rekor instance base URL (default `https://rekor.sigstore.dev`). Only read when `CAPSULE_ANCHOR_PUBLIC_LOG=rekor`. |
@@ -550,7 +552,7 @@ A COSE Receipt's protected header carries `alg` (1), `vds` (395), `kid` (4, the
 authority key's `key_id`) and the CWT claims map (15) holding `iss` (the instance's
 `did:web:<CAPSULE_ANCHOR_PUBLIC_HOST>`), `sub` (the registered statement's own
 subject, else its `entry_hash`) and `iat`, as RFC 9943 Section 6 requires; plus,
-when present, the witness grade (-65537) and the continuity assertion (-65538).
+when present, the witness grade (-65537) and `cll-continuity` (-65538, `[status, SHA-256 of the checkpoint's Sig_structure]`; CLL -04 Receipt Requirements). `iat` is always an untagged integer.
 Receipts issued before capsule-anchor#104 carry only `iat` in their claims and no
 `kid`. A verifier resolves the witness key out of band (`GET /.well-known/did.json`
 or `GET /anchor/authority-pubkey`), selecting it by the receipt's `kid` or, for a

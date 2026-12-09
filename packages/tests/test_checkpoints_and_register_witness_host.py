@@ -1229,7 +1229,9 @@ def test_receipt_issued_under_the_legacy_label_still_verifies_and_reads_back(cli
 
 def test_cached_receipt_without_a_grade_is_not_reported_with_one(client, agentrust_key):
     """The checkpoint's digest already has a receipt from ``/register``, which
-    signs no grade: the checkpoint answer returns it and claims no grade."""
+    signs no grade. The checkpoint is registered as a checkpoint, with a
+    receipt of its own that signs its grade; the plain one is not reported
+    with a grade it does not sign."""
     _enroll(client, log_id=_TRACE_REGISTRY_LOG_ID, pubkey=agentrust_key.public_key().public_bytes_raw())
     cose = _checkpoint_cose(
         agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=5, new_peaks=_peaks_for("rename-reg-5"),
@@ -1240,13 +1242,14 @@ def test_cached_receipt_without_a_grade_is_not_reported_with_one(client, agentru
 
     status, body = _post_checkpoint(client, cose)
     assert status == 200, body
-    assert body["receipt_b64"] == first.json()["receipt_b64"]
-    assert body["grade"] is None
+    assert body["receipt_b64"] != first.json()["receipt_b64"]
+    assert body["grade"] == "observed-only"
+    assert _receipt_protected_header(first.json()["receipt_b64"]).get(_COSE_GRADE_LABEL) is None
     readback = client.get(
         f"/checkpoints/{_TRACE_REGISTRY_LOG_ID}",
         headers=signed_read_headers(agentrust_key, _TRACE_REGISTRY_LOG_ID),
     ).json()
-    assert readback["grade"] is None
+    assert readback["grade"] == "observed-only"
 
 
 def test_normalize_grade_maps_only_the_legacy_label():

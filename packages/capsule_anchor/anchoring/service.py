@@ -95,27 +95,32 @@ _LOG_KIND_SCITT = "scitt_statement"
 # Wire shape produced (draft-ietf-cose-merkle-tree-proofs-18):
 #   COSE_Sign1 = Tag(18, [protected_bstr, unprotected_map, payload, signature])
 #   protected map (then bstr-wrapped) =
-#       {1: -8, 395: 1, [15: {6: iat}], [-65537: grade], [-65538: continuity]}
+#       {1: -8, 395: 1, 15: {6: iat}, [-65537: grade], [-65538: continuity]}
 #       1   = alg  -> -8  (EdDSA / Ed25519)
 #       395 = vds  ->  1  (RFC9162_SHA256 verifiable-data-structure)
-#       15  = CWT claims map (RFC 9597 label 15) -- OPTIONAL, present whenever
-#             ``iat`` is given: {6: iat} where 6 is the RFC 8392 §3.1.6 "iat"
-#             claim (int, seconds since epoch) -- the WITNESS's own clock at
+#       15  = CWT claims map (RFC 9597 label 15), always present: {6: iat}
+#             where 6 is the RFC 8392 §3.1.6 "iat" claim (an untagged
+#             integer, seconds since epoch) -- the WITNESS's own clock at
 #             registration, never the submitter's self-asserted timestamp.
+#             CLL -04 Receipt Requirements make it mandatory in every
+#             checkpoint Receipt, so ``build_cose_receipt`` requires it.
 #       -65537 = grade (OPTIONAL, present whenever ``grade`` is given) --
 #             private-use protected label (mirrors ``scitt_cose.receipt.HDR_GRADE``)
 #             carrying this witness's qualitative grade string
 #             (``"observed-only"`` | ``"mmr-verified"``; receipts issued
 #             before the rename carry ``"countersigned-observed"``, read as
 #             ``"observed-only"``).
-#       -65538 = continuity (OPTIONAL, present only for a ``POST /checkpoints``
-#             registration graded ``CONTINUITY_GRADE_WITNESSED`` -- see
-#             [capsule-anchor-checkpoint-aware-witness]) -- a CBOR map
-#             ``{policy_id, log_id, prev_size, prev_root, mmr_size, root,
-#             checked, witness_key_id, ts}`` asserting THIS witness
-#             independently checked (a) field-equality against its own
-#             last-accepted checkpoint for ``log_id`` and (b) the submitted
-#             MMR consistency (extension) proof, both before co-signing.
+#       -65538 = ``cll-continuity`` (CLL -04 Receipt Requirements; OPTIONAL;
+#             the private-use label is the placeholder for the IANA label
+#             TBD1, and is never listed in ``crit``) -- the array
+#             ``[status, checkpoint]``: status 0 for a log's first
+#             checkpoint (``prev_size`` 0, no state held), status 1 for a
+#             checkpoint continuity-checked against the state this witness
+#             holds; ``checkpoint`` is the SHA-256 of the checkpoint's
+#             Sig_structure. Present only for a ``POST /checkpoints`` COSE
+#             registration of those two cases, and absent for a copy of an
+#             earlier checkpoint signed again, a start of history, a
+#             proof-less ``registered`` one and the JSON wire form.
 #             Distinct from ``grade`` above (the SUBMITTER's accumulator
 #             credibility) -- this is the WITNESS's own continuity claim.
 #   unprotected map = {396: {-1: [inclusion_bstr]}}
@@ -128,10 +133,8 @@ _LOG_KIND_SCITT = "scitt_statement"
 # the response body alone) precisely because Sig_structure covers the
 # protected bstr -- see [witness-receipt-signed-time-and-grade]: neither
 # claim was signed before this, so a receipt could be replayed with a
-# different witness time or grade without invalidating the signature. All
-# three are additive and OPTIONAL (``None`` omits the key entirely) -- a
-# receipt built with none of them is byte-identical to the pre-fix wire
-# shape, so existing receipts and their entry_hash/digest are untouched.
+# different witness time or grade without invalidating the signature.
+# ``grade`` and ``continuity`` are OPTIONAL (``None`` omits the key entirely).
 _COSE_ALG_LABEL = 1          # protected: algorithm
 _COSE_ALG_EDDSA = -8         # EdDSA (Ed25519)
 _COSE_VDS_LABEL = 395        # protected: verifiable-data-structure (vds)
@@ -145,11 +148,9 @@ _CWT_SUB = 2                 # RFC 8392 §3.1.2 "sub" claim
 _COSE_KID_LABEL = 4          # protected: key identifier (RFC 9052 §3.1)
 _COSE_GRADE_LABEL = -65537   # protected: private-use witness grade label
 _COSE_CONTINUITY_LABEL = -65538  # protected: private-use witness continuity assertion
-#: ``policy_id`` value stamped into every signed continuity assertion --
-#: identifies the two-check scheme (prev-equality + consistency-proof
-#: verification) a relying party is agreeing to trust when it sees this
-#: string, distinct from any future/alternative continuity policy.
-CONTINUITY_POLICY_ID = "cll-continuity/v1"
+#: ``cll-continuity`` status values (CLL -04 Receipt Requirements).
+CONTINUITY_STATUS_FIRST_CHECKPOINT = 0
+CONTINUITY_STATUS_CHECKED = 1
 
 
 def build_cose_receipt(
@@ -159,9 +160,9 @@ def build_cose_receipt(
     audit_path: list[bytes],
     root: bytes,
     sign: callable,
-    iat: int | None = None,
+    iat: int,
     grade: str | None = None,
-    continuity: dict | None = None,
+    continuity: tuple[int, bytes] | None = None,
     iss: str | None = None,
     sub: str | None = None,
     kid: bytes | None = None,
@@ -177,17 +178,16 @@ def build_cose_receipt(
                   the COSE Sig_structure (the authority key).
       iat:        witness-observed registration time (seconds since epoch),
                   signed into the protected CWT claims map (label 15, claim 6)
-                  when given. ``None`` omits it (pre-fix wire shape).
+                  as an untagged integer. Required: CLL -04 makes it
+                  mandatory in every checkpoint Receipt.
       grade:      this witness's qualitative grade string, signed into the
                   protected header (label -65537) when given. ``None`` omits
                   it -- same as an un-enrolled submitter today.
-      continuity: this witness's signed continuity assertion (a
-                  ``policy_id``/``log_id``/``prev_size``/``prev_root``/
-                  ``mmr_size``/``root``/``checked``/``witness_key_id``/``ts``
-                  map -- see ``AnchorerService._continuity_assertion``),
-                  signed into the protected header (label -65538) when given.
-                  ``None`` omits it (every non-``continuity-witnessed``
-                  registration).
+      continuity: ``(status, checkpoint_digest)``: the ``cll-continuity``
+                  assertion, signed into the protected header (label -65538)
+                  as ``[status, bstr .size 32]`` when given. ``None`` omits
+                  it (see the module-level wire spec for which
+                  registrations carry it).
       iss, sub:   the CWT ``iss`` / ``sub`` claims, signed into the same
                   protected claims map as ``iat``; ``kid``: the authority
                   key's identifier (protected label 4). RFC 9943 §6 makes all
@@ -204,16 +204,19 @@ def build_cose_receipt(
         claims[_CWT_ISS] = iss
     if sub is not None:
         claims[_CWT_SUB] = sub
-    if iat is not None:
-        claims[_CWT_IAT] = iat
-    if claims:
-        protected[HDR_CWT_CLAIMS] = claims
+    if isinstance(iat, bool) or not isinstance(iat, int):
+        raise TypeError("iat must be an integer number of seconds")
+    claims[_CWT_IAT] = iat
+    protected[HDR_CWT_CLAIMS] = claims
     if kid is not None:
         protected[_COSE_KID_LABEL] = kid
     if grade is not None:
         protected[_COSE_GRADE_LABEL] = grade
     if continuity is not None:
-        protected[_COSE_CONTINUITY_LABEL] = continuity
+        status, checkpoint_digest = continuity
+        if status not in (CONTINUITY_STATUS_FIRST_CHECKPOINT, CONTINUITY_STATUS_CHECKED) or len(checkpoint_digest) != 32:
+            raise ValueError("cll-continuity is [0 or 1, 32-byte digest]")
+        protected[_COSE_CONTINUITY_LABEL] = [status, bytes(checkpoint_digest)]
     protected_bstr = cbor2.dumps(protected)
 
     inclusion_bstr = cbor2.dumps([tree_size, leaf_index, list(audit_path)])
@@ -282,10 +285,10 @@ def _decode_cose_sign1(data: bytes) -> tuple[bytes, dict, bytes | None, bytes] |
     return protected_bstr, dict(unprotected), payload, signature
 
 
-def _receipt_asserts_continuity(receipt: bytes, cp: dict) -> bool:
-    """True when ``receipt`` (this witness's own COSE Receipt) carries the
-    signed continuity assertion for exactly ``cp``'s extension: its log, its
-    prev and its new (size, root)."""
+def _receipt_asserts_continuity(receipt: bytes, sig_digest: str) -> bool:
+    """True when ``receipt`` (this witness's own COSE Receipt) carries a
+    ``cll-continuity`` assertion naming the checkpoint whose Sig_structure
+    digest is ``sig_digest`` (hex)."""
     decoded = _decode_cose_sign1(receipt)
     if decoded is None:
         return False
@@ -294,11 +297,31 @@ def _receipt_asserts_continuity(receipt: bytes, cp: dict) -> bool:
     except Exception:  # noqa: BLE001 - our own bytes, but never raise on a decode
         return False
     assertion = protected.get(_COSE_CONTINUITY_LABEL) if isinstance(protected, collections.abc.Mapping) else None
-    if not isinstance(assertion, collections.abc.Mapping):
-        return False
-    return all(
-        assertion.get(k) == cp[k] for k in ("log_id", "prev_size", "prev_root", "mmr_size", "root")
+    return (
+        isinstance(assertion, (list, tuple))
+        and len(assertion) == 2
+        and isinstance(assertion[1], bytes)
+        and assertion[1].hex() == sig_digest
     )
+
+
+def checkpoint_statement_ids(cose_bytes: bytes) -> tuple[str, str] | None:
+    """``(statement_id, sig_digest)`` of a COSE_Sign1 with an embedded payload,
+    both hex, or ``None`` for anything else.
+
+    ``statement_id`` is the SHA-256 of the CBOR array ``[protected, payload,
+    signature]`` of its three byte strings: CLL -04's resubmission test, which
+    leaves the unprotected header out. ``sig_digest`` is the SHA-256 of the
+    RFC 9052 Section 4.4 Sig_structure (empty external_aad): what
+    ``cll-continuity`` names and what tells a copy signed again from another
+    checkpoint."""
+    decoded = _decode_cose_sign1(cose_bytes)
+    if decoded is None or decoded[2] is None:
+        return None
+    protected_bstr, _unprotected, payload, signature = decoded
+    statement_id = hashlib.sha256(cbor2.dumps([protected_bstr, payload, signature])).hexdigest()
+    sig_digest = hashlib.sha256(cbor2.dumps(["Signature1", protected_bstr, b"", payload])).hexdigest()
+    return statement_id, sig_digest
 
 
 def _receipt_grade(receipt: bytes) -> str | None:
@@ -428,6 +451,16 @@ class ContinuityMismatchError(RollbackError):
         super().__init__(message)
         self.last_accepted_mmr_size = last_accepted_mmr_size
         self.last_accepted_root = last_accepted_root
+
+
+class DuplicateCheckpointError(RuntimeError):
+    """A resubmission of a checkpoint statement this witness already
+    registered, whose Receipt it no longer holds (the Receipt cache was
+    pruned, ``CAPSULE_ANCHOR_ENTRY_RETENTION``). CLL -04 lets the service
+    refuse it as a duplicate, never as log mutation: nothing is registered
+    and no state changes. The refusal names nothing about the log."""
+
+    code = "duplicate_statement"
 
 
 class ConsistencyProofRequiredError(ContinuityMismatchError):
@@ -827,8 +860,10 @@ def receipt_rules() -> dict:
             "cwt_claims": f"{HDR_CWT_CLAIMS}: {{{_CWT_ISS}: iss, {_CWT_SUB}: sub, {_CWT_IAT}: iat}} (RFC 9943 "
             "Section 6); iss is key.receipt_issuer, sub is the statement's own CWT sub or else its "
             "entry_hash, iat is this service's clock at registration",
-            "optional": f"{_COSE_GRADE_LABEL} (witness grade) and {_COSE_CONTINUITY_LABEL} (continuity "
-            "assertion) on checkpoint registrations only",
+            "optional": f"{_COSE_GRADE_LABEL} (witness grade) and {_COSE_CONTINUITY_LABEL} (cll-continuity, "
+            "[status, SHA-256 of the checkpoint's RFC 9052 Section 4.4 Sig_structure], status 0 for a log's "
+            "first checkpoint and 1 for a continuity-checked one; never in crit; checkpoint-draft -04 Receipt "
+            "Requirements; the label is a private-use placeholder) on COSE checkpoint registrations only",
             "receipts_without_kid": "receipts issued before capsule-anchor#104 (merged 2026-11-25) carry no "
             "kid and no iss or sub",
             "as_received": "verify over the receipt's protected header bytes exactly as received; never "
@@ -1485,6 +1520,8 @@ class AnchorerService:
         *,
         grade: str | None = None,
         checkpoint_continuity: dict | None = None,
+        cache_key: str | None = None,
+        signed_again: bool = False,
     ) -> StatementRegistration:
         """SCITT registration with full metadata (entry-hash scheme, checkpoint witness).
 
@@ -1535,6 +1572,14 @@ class AnchorerService:
         how ``_check_checkpoint_consistency`` gates the legacy path above --
         raises ``ContinuityMismatchError`` (a ``RollbackError``) on either
         check failing, never co-signed.
+
+        ``cache_key`` / ``signed_again`` (only ``witness_checkpoint`` passes
+        them, for a COSE checkpoint the service already registered under the
+        same 9-field digest): ``cache_key`` replaces ``entry_hash`` as the
+        ``submitted_statements`` key, so this registration gets its own Receipt
+        and its own CT leaf (the leaf preimage is unchanged); ``signed_again``
+        withholds ``cll-continuity`` (CLL -04: a copy signed again never
+        carries it).
         """
         if len(statement_bytes) > MAX_STATEMENT_BYTES:
             raise ValueError(
@@ -1577,12 +1622,15 @@ class AnchorerService:
             if scheme == ENTRY_HASH_SCHEME_SIG_STRUCTURE:
                 checkpoint_fields = parse_checkpoint_payload(payload)  # may raise CheckpointPayloadError
 
-        logged_at = _now()
         # The writer lock makes this section one-at-a-time across instances
         # too (capsule-anchor#109): the dedup check, the checkpoint key and
         # continuity checks, the append, the receipt, the tree head and the
         # tip update all see the state the previous writer left.
         with self._writer_section():
+            # The registration clock is read after the lock is held, so a
+            # registration made after another writer's is never stamped
+            # earlier than it (CLL -04: `iat` is the time of registration).
+            logged_at = _now()
             if checkpoint_continuity is not None:
                 self._check_log_key(checkpoint_continuity)
             # Atomic dedup + append. The get_statement check MUST be inside the
@@ -1592,9 +1640,10 @@ class AnchorerService:
             # a doubly-submitted capsule occupied leaves 180 AND 181). Holding
             # the lock across check → append → persist makes registration
             # exactly-once per entry_hash.
-            cached = self._store.get_statement(entry_hash)
+            store_key = cache_key or entry_hash
+            cached = self._store.get_statement(store_key)
             cache_scheme = scheme
-            if cached is None and entry_hash != legacy_hash:
+            if cached is None and cache_key is None and entry_hash != legacy_hash:
                 # Dual-lookup window: bytes registered BEFORE the entry_hash
                 # migration are keyed under the legacy (full-envelope) scheme.
                 cached = self._store.get_statement(legacy_hash)
@@ -1624,6 +1673,7 @@ class AnchorerService:
                         stored is not None
                         and stored["entry_hash"] == returned_hash
                         and stored.get("continuity_grade") is not None
+                        and cache_key is None
                     ):
                         # This signing act's completed acceptance.
                         cached_continuity_grade = stored["continuity_grade"]
@@ -1648,10 +1698,15 @@ class AnchorerService:
                             # so it claims only what that receipt proves: a
                             # witnessed grade only when the receipt carries
                             # the signed continuity assertion for exactly
-                            # this checkpoint.
-                            if checked == CONTINUITY_GRADE_WITNESSED:
-                                if _receipt_asserts_continuity(receipt_bytes, checkpoint_continuity):
-                                    cached_continuity_grade = checked
+                            # this checkpoint (a JSON-form checkpoint never
+                            # has one to carry).
+                            sig_digest = checkpoint_continuity.get("sig_digest")
+                            if (
+                                checked == CONTINUITY_GRADE_WITNESSED
+                                and sig_digest is not None
+                                and not _receipt_asserts_continuity(receipt_bytes, sig_digest)
+                            ):
+                                pass
                             else:
                                 cached_continuity_grade = checked
                 return StatementRegistration(
@@ -1680,7 +1735,17 @@ class AnchorerService:
             # legacy path just above.
             continuity_grade: str | None = None
             if checkpoint_continuity is not None:
+                if signed_again:
+                    # CLL -04: a copy signed again is checked like any other
+                    # checkpoint, and refused unless its prev still equals the
+                    # state, whether or not it carries a proof.
+                    self._require_prev_equals_state(checkpoint_continuity)
                 continuity_grade = self._check_checkpoint_continuity(checkpoint_continuity)
+                if signed_again and continuity_grade == CONTINUITY_GRADE_WITNESSED:
+                    # A copy signed again passed the same checks but carries no
+                    # assertion (CLL -04), so its grade claims no more than
+                    # the Receipt does, and it moves no state.
+                    continuity_grade = CONTINUITY_GRADE_REGISTERED
 
             # 1. Append to the SAME append-only CT log; the entry's payload_hash
             #    IS the SCITT entry hash, and (per ct_leaf_payload) its CT leaf
@@ -1699,28 +1764,23 @@ class AnchorerService:
             audit_path = [bytes.fromhex(h) for h in audit_hex]
             root = bytes.fromhex(root_hex)
 
-            # Stage-2: the signed continuity assertion (Amendment 2026-09-06
-            # point 4) -- ONLY for a submission that actually earned
-            # CONTINUITY_GRADE_WITNESSED (both checks ran and passed). Never
-            # attached for first-seen/registered: neither establishes
-            # continuity, and a signed assertion on either would misrepresent
-            # what this witness actually checked.
-            continuity_assertion: dict | None = None
-            if checkpoint_continuity is not None and continuity_grade == CONTINUITY_GRADE_WITNESSED:
-                continuity_assertion = {
-                    "policy_id": CONTINUITY_POLICY_ID,
-                    "log_id": checkpoint_continuity["log_id"],
-                    "prev_size": checkpoint_continuity["prev_size"],
-                    "prev_root": checkpoint_continuity["prev_root"],
-                    "mmr_size": checkpoint_continuity["mmr_size"],
-                    "root": checkpoint_continuity["root"],
-                    "checked": ["prev_equality", "consistency_proof"],
-                    "witness_key_id": self._attestor.key_id,
-                    "ts": logged_at.isoformat(),
-                }
+            # CLL -04 Receipt Requirements: `cll-continuity` = [status,
+            # Sig_structure digest], only for a COSE checkpoint in the
+            # first-checkpoint case (nothing held for the log, prev_size 0:
+            # status 0) or the continuity-checked case (both checks ran and
+            # passed: status 1). Never for a start of history, a proof-less
+            # `registered` one, the JSON wire form (no Sig_structure) or a copy
+            # of an earlier checkpoint signed again.
+            continuity_assertion: tuple[int, bytes] | None = None
+            sig_digest = checkpoint_continuity.get("sig_digest") if checkpoint_continuity is not None else None
+            if sig_digest is not None and not signed_again:
+                if continuity_grade == CONTINUITY_GRADE_WITNESSED:
+                    continuity_assertion = (CONTINUITY_STATUS_CHECKED, bytes.fromhex(sig_digest))
+                elif continuity_grade == CONTINUITY_GRADE_FIRST_SEEN and checkpoint_continuity["prev_size"] == 0:
+                    continuity_assertion = (CONTINUITY_STATUS_FIRST_CHECKPOINT, bytes.fromhex(sig_digest))
 
             # 2. Assemble + sign the COSE Receipt (detached root payload).
-            #    iat is this witness's OWN clock (logged_at, already computed
+            #    iat is this witness's OWN clock (logged_at, already read
             #    above for the log append) -- never the submitter's
             #    self-asserted checkpoint `issued_at`. grade is the caller's
             #    (None unless this is an enrolled checkpoint submission).
@@ -1744,7 +1804,22 @@ class AnchorerService:
             # 3. Persist for idempotent dedup (still INSERT OR IGNORE as
             #    defence-in-depth across processes / durable backends), keyed
             #    under the (preferred) entry_hash computed above.
-            self._store.put_statement(entry_hash, receipt, leaf_index, tree_size)
+            if cache_key is not None and checkpoint_continuity.get("statement_id") is not None:
+                # The Receipt and the identity of this exact statement in one
+                # step: no failure leaves a Receipt another copy cannot see.
+                self._store.put_checkpoint_registration(
+                    store_key,
+                    receipt,
+                    leaf_index,
+                    tree_size,
+                    checkpoint_continuity["statement_id"],
+                    checkpoint_continuity["log_id"],
+                    checkpoint_continuity["sig_digest"],
+                    entry_hash,
+                    continuity_grade,
+                )
+            else:
+                self._store.put_statement(store_key, receipt, leaf_index, tree_size)
 
             # 3b. Index by subject, when the statement claimed one -- lets a
             #     stranger later resolve "everything registered about
@@ -1875,6 +1950,22 @@ class AnchorerService:
                 "changes its key must start a NEW log_id"
             )
 
+    def _require_prev_equals_state(self, cp: dict) -> None:
+        """Refuse ``cp`` with ``ContinuityMismatchError`` when the state held
+        for its log is not the ``prev_size``/``prev_root`` it claims. Caller
+        holds the writer section."""
+        prev = self._bound_tip(cp)
+        if prev is not None and (cp["prev_size"] != prev["mmr_size"] or cp["prev_root"] != prev["mmr_root"]):
+            raise ContinuityMismatchError(
+                f"checkpoint for log_id={cp['log_id']!r} prev_size/prev_root does not match "
+                f"this witness's own last-accepted checkpoint (accepted mmr_size="
+                f"{prev['mmr_size']}, root={prev['mmr_root']}; submitted prev_size="
+                f"{cp['prev_size']}, prev_root={cp['prev_root']}) -- refusing to co-sign "
+                "(fork or misordered continuity claim)",
+                last_accepted_mmr_size=prev["mmr_size"],
+                last_accepted_root=prev["mmr_root"],
+            )
+
     def _check_checkpoint_continuity(self, cp: dict) -> str:
         """Stage-2 continuity gate for ``POST /checkpoints``
         ([capsule-anchor-checkpoint-aware-witness]). Caller holds ``self._lock``
@@ -1937,7 +2028,11 @@ class AnchorerService:
             return CONTINUITY_GRADE_FIRST_SEEN
 
         proof = cp.get("consistency_proof")
-        if proof is None:
+        # CLL -04: a checkpoint whose log did not grow has no proof to carry;
+        # it is continuity-checked when its prev equals the state (the parser
+        # already made its commitment equal its prev_commitment).
+        no_growth = proof is None and cp["prev_size"] == cp["mmr_size"]
+        if proof is None and not no_growth:
             self._apply_consistency_proof_policy(cp, prev)
             return CONTINUITY_GRADE_REGISTERED
 
@@ -1952,7 +2047,7 @@ class AnchorerService:
                 last_accepted_root=prev["mmr_root"],
             )
 
-        if not verify_consistency(
+        if not no_growth and not verify_consistency(
             bytes.fromhex(prev["mmr_root"]),
             prev["mmr_size"],
             bytes.fromhex(cp["root"]),
@@ -2059,17 +2154,72 @@ class AnchorerService:
         before it is ever co-signed.
         """
         digest_hex = _checkpoint_digest(cp)
+        statement_id = cp.get("statement_id")
         # The read-surface record commits in the same writer section as the
         # receipt and the tip. Written after it, a retry on another instance
         # could find the receipt with no record and store its own grade
         # first, and the first writer's record would not replace it
         # (capsule-anchor#120).
         with self._writer_section():
+            cache_key: str | None = None
+            signed_again = False
+            if statement_id is not None:
+                prior = self._store.get_checkpoint_statement(statement_id)
+                if prior is not None:
+                    return self._resubmission_result(prior)
+                # Every COSE statement gets a Receipt and a cache key of its
+                # own, so none can be replaced by another (a plain
+                # `/register` of the same digest included) when the cache is
+                # pruned.
+                cache_key = f"checkpoint-statement:{statement_id}"
+                # The same checkpoint signed again: the same Sig_structure
+                # already registered for this log under this policy (CLL
+                # -04), whatever key signed it.
+                signed_again = bool(
+                    self._store.get_checkpoint_statements_by_digest(cp["log_id"], cp["sig_digest"])
+                )
             result = self.register_signed_statement_full(
-                bytes.fromhex(digest_hex), grade=cp.get("grade"), checkpoint_continuity=cp
+                bytes.fromhex(digest_hex),
+                grade=cp.get("grade"),
+                checkpoint_continuity=cp,
+                cache_key=cache_key,
+                signed_again=signed_again,
             )
             self._record_checkpoint_read_surface(cp, result)
         return result
+
+    def checkpoint_resubmission(self, cose_bytes: bytes) -> StatementRegistration | None:
+        """The earlier registration of a checkpoint statement submitted again
+        byte for byte (its ``protected``, ``payload`` and ``signature``), or
+        ``None`` when it is not one. CLL -04 recognizes a resubmission before
+        any check of the checkpoint, so a later change (a rotated key, say)
+        never turns it into a refusal. Changes no state. Raises
+        ``DuplicateCheckpointError`` when its Receipt is no longer held."""
+        ids = checkpoint_statement_ids(cose_bytes)
+        if ids is None:
+            return None
+        with self._writer_section():
+            prior = self._store.get_checkpoint_statement(ids[0])
+            return None if prior is None else self._resubmission_result(prior)
+
+    def _resubmission_result(self, prior: dict) -> StatementRegistration:
+        """Answer a resubmission with the Receipt of the registration it repeats.
+        Caller holds the writer section."""
+        cached = self._store.get_statement(prior["cache_key"])
+        if cached is None:
+            raise DuplicateCheckpointError(
+                "this checkpoint statement was already registered; its receipt is no longer held"
+            )
+        receipt_bytes, leaf_index, tree_size = cached
+        return StatementRegistration(
+            receipt=receipt_bytes,
+            entry_hash=prior["entry_hash"],
+            leaf_index=leaf_index,
+            tree_size=tree_size,
+            entry_hash_scheme=ENTRY_HASH_SCHEME_LEGACY,
+            continuity_grade=prior["continuity_grade"],
+            receipt_grade=_receipt_grade(receipt_bytes),
+        )
 
     def _record_checkpoint_read_surface(self, cp: dict, result: StatementRegistration) -> None:
         """Record ``cp`` on the per-``log_id`` read surface, keyed by its
@@ -2159,7 +2309,16 @@ class AnchorerService:
         registers on a miss). Backs the ``GET /v1/inclusion/{capsule_id}``
         resolve route so an unknown capsule_id yields a 404, not a new entry.
         """
-        return self._store.get_statement(entry_hash)
+        cached = self._store.get_statement(entry_hash)
+        if cached is not None:
+            return cached
+        # A COSE checkpoint's Receipt is cached under a key of its own
+        # (`witness_checkpoint`); the digest still resolves to it.
+        for row in self._store.get_checkpoint_statements_by_entry(entry_hash):
+            cached = self._store.get_statement(row["cache_key"])
+            if cached is not None:
+                return cached
+        return None
 
     def get_statements_by_subject(self, subject: str) -> list[dict]:
         """Discovery mechanism 2 (mesh-adjudication-witness-registration):

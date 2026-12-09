@@ -30,7 +30,6 @@ from capsule_anchor.anchoring.service import (
     CONTINUITY_GRADE_FIRST_SEEN,
     CONTINUITY_GRADE_REGISTERED,
     CONTINUITY_GRADE_WITNESSED,
-    CONTINUITY_POLICY_ID,
     _COSE_CONTINUITY_LABEL,
 )
 from capsule_anchor.app import create_app
@@ -54,6 +53,12 @@ def _pem(key: Ed25519PrivateKey) -> bytes:
 def _commitment(peak_hashes: list[bytes]) -> bytes:
     """MMRIVER-conformant commitment object: canonical CBOR ``[ *bstr ]``."""
     return cbor2.dumps(peak_hashes, canonical=True)
+
+
+def _sig_digest(cose: bytes) -> bytes:
+    """SHA-256 of the statement's RFC 9052 Section 4.4 Sig_structure."""
+    protected, _unprotected, payload, _signature = cbor2.loads(cose).value
+    return hashlib.sha256(cbor2.dumps(["Signature1", protected, b"", payload])).digest()
 
 
 def _proof_claim(proof: core.ConsistencyProof) -> dict:
@@ -196,17 +201,13 @@ def test_chain_of_three_checkpoints_grades_first_seen_then_witnessed_twice(clien
     assert status3 == 200, body3
     assert body3["continuity_grade"] == CONTINUITY_GRADE_WITNESSED
 
-    # The signed continuity assertion is only carried for the WITNESSED grades.
+    # CLL -04: cll-continuity = [status, SHA-256 of the checkpoint's
+    # Sig_structure]: status 0 on the log's first checkpoint, 1 once checked.
     protected1 = _receipt_protected_header(body1["receipt_b64"])
-    assert _COSE_CONTINUITY_LABEL not in protected1
+    assert protected1[_COSE_CONTINUITY_LABEL] == [0, _sig_digest(cose1)]
 
     protected2 = _receipt_protected_header(body2["receipt_b64"])
-    assertion2 = protected2[_COSE_CONTINUITY_LABEL]
-    assert assertion2["policy_id"] == CONTINUITY_POLICY_ID
-    assert assertion2["log_id"] == log.log_id
-    assert assertion2["prev_size"] == size1
-    assert assertion2["mmr_size"] == size2
-    assert sorted(assertion2["checked"]) == ["consistency_proof", "prev_equality"]
+    assert protected2[_COSE_CONTINUITY_LABEL] == [1, _sig_digest(cose2)]
 
 
 def test_missing_proof_on_known_log_grades_registered_never_refused(client, key):

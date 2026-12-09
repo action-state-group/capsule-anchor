@@ -127,6 +127,7 @@ from .service import (
     CheckpointSignatureError,
     ConsistencyProofRequiredError,
     ContinuityMismatchError,
+    DuplicateCheckpointError,
     LogKeyMismatchError,
     NotACheckpointError,
     RollbackError,
@@ -473,11 +474,15 @@ class CheckpointStampResponse(BaseModel):
     ``log_id``, nothing to be consistent with), ``"registered"`` (known
     ``log_id`` but no ``consistency_proof`` was submitted -- registration
     only, never refused for its absence), or ``"continuity-witnessed"``
-    (known ``log_id``, proof submitted, BOTH the prev-equality and
-    consistency-proof checks passed against this witness's own
-    last-accepted checkpoint). Only ``"continuity-witnessed"`` additionally
-    signs a continuity assertion into the receipt's protected header (label
-    -65538) -- see ``AnchorerService._check_checkpoint_continuity``. A
+    (known ``log_id``, BOTH the prev-equality and consistency-proof checks
+    passed against this witness's own last-accepted checkpoint; a checkpoint
+    whose log did not grow carries no proof). For a COSE checkpoint the
+    receipt's protected header carries ``cll-continuity`` (label -65538,
+    ``[status, Sig_structure digest]``, CLL -04): status 1 for
+    ``"continuity-witnessed"``, status 0 for a log's first checkpoint
+    (``"first-seen"`` with ``prev_size`` 0). Every other receipt omits it, as
+    does a copy of an earlier checkpoint signed again -- see
+    ``AnchorerService._check_checkpoint_continuity``. A
     mismatch on either check is never returned here: it is refused with
     **409** before any signature (see ``ContinuityMismatchError``), body
     carrying this witness's own last-accepted ``(mmr_size, root)``.
@@ -952,6 +957,17 @@ def get_router() -> APIRouter:
     ) -> CheckpointStampResponse:
         if not _POST_LIMITER.is_allowed():
             raise HTTPException(status_code=429, detail="rate limit exceeded — try again later")
+        # CLL -04: a byte-for-byte resubmission of a registered checkpoint
+        # statement is recognized before any check of the checkpoint, so a
+        # rotated key or a changed allowlist never turns it into a refusal.
+        try:
+            earlier = get_service().checkpoint_resubmission(cose_bytes)
+        except DuplicateCheckpointError as exc:
+            raise HTTPException(
+                status_code=409, detail={"error": str(exc), "code": exc.code}
+            ) from exc
+        if earlier is not None:
+            return _stamp_response(earlier)
         try:
             try:
                 submitted_key = decode_key_header(key_headers)
@@ -1017,6 +1033,14 @@ def get_router() -> APIRouter:
             if isinstance(exc, ConsistencyProofRequiredError):
                 detail["code"] = exc.code
             raise HTTPException(status_code=409, detail=detail) from exc
+        except DuplicateCheckpointError as exc:
+            raise HTTPException(
+                status_code=409, detail={"error": str(exc), "code": exc.code}
+            ) from exc
+        return _stamp_response(result)
+
+    def _stamp_response(result) -> CheckpointStampResponse:
+        svc = get_service()
         receipt_bytes = result.receipt
         public_log_entry = None
         publisher = get_public_log_publisher()

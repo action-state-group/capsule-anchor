@@ -26,7 +26,8 @@ from __future__ import annotations
 import hashlib
 
 import cbor2
-from cll.checkpoint.core import ConsistencyProof
+from cll.checkpoint.core import ConsistencyProof, InvalidArgumentError
+from cll.checkpoint.core import peaks as mmr_peaks
 
 from .checkpoint_keys import (
     ALG_ED25519,
@@ -36,7 +37,7 @@ from .checkpoint_keys import (
     ml_dsa_public_key,
     ml_dsa_thumbprint,
 )
-from .service import CheckpointSignatureError, NotACheckpointError
+from .service import CheckpointSignatureError, NotACheckpointError, checkpoint_statement_ids
 from .submitters import SubmitterAllowlist
 
 #: Must match capsule_emit.checkpoint.cose_wire.CLL_CHECKPOINT_CONTENT_TYPE
@@ -390,9 +391,9 @@ def parse_and_verify_checkpoint_cose(
         raise NotACheckpointError("log_size must be a positive integer")
     if not isinstance(prev_size, int) or isinstance(prev_size, bool) or prev_size < 0:
         raise NotACheckpointError("prev_size must be a non-negative integer")
-    if prev_size >= mmr_size:
+    if prev_size > mmr_size:
         raise NotACheckpointError(
-            f"prev_size ({prev_size}) must be strictly less than log_size ({mmr_size})"
+            f"prev_size ({prev_size}) must not exceed log_size ({mmr_size})"
         )
     if not isinstance(commitment, (bytes, bytearray)):
         raise NotACheckpointError("commitment must be a CBOR byte string")
@@ -409,6 +410,31 @@ def parse_and_verify_checkpoint_cose(
 
     if not isinstance(issued_at, str):
         raise NotACheckpointError("issued_at must be a string (ISO 8601)")
+
+    # CLL -04: a checkpoint whose log did not grow (prev_size == log_size)
+    # commits to the state it extends and nothing else (check 7 of the
+    # checkpoint checks): same commitment, no consistency proof.
+    if prev_size == mmr_size:
+        if (
+            not prev_commitment
+            or bytes(prev_commitment) != bytes(commitment)
+            or "consistency_proof" in claims
+        ):
+            raise NotACheckpointError(
+                "a checkpoint whose log did not grow (prev_size == log_size) must repeat its "
+                "prev_commitment as its commitment and carry no consistency_proof"
+            )
+        # The service compares roots, which fold the peaks: a commitment with
+        # the wrong number of peaks could fold to the root of the state it
+        # repeats. Its peak count must be the one a log of this size has.
+        try:
+            expected_peaks = len(mmr_peaks(mmr_size))
+        except InvalidArgumentError as exc:
+            raise NotACheckpointError(f"log_size {mmr_size} is not a valid MMR size") from exc
+        if len(new_peak_hashes) != expected_peaks:
+            raise NotACheckpointError(
+                f"commitment has {len(new_peak_hashes)} peaks; a log of size {mmr_size} has {expected_peaks}"
+            )
 
     consistency_proof = None
     raw_proof = claims.get("consistency_proof")
@@ -431,6 +457,7 @@ def parse_and_verify_checkpoint_cose(
             f"(CLL -02) nor the pre-02 form {accepted_subjects[1]!r}"
         )
 
+    ids = checkpoint_statement_ids(cose_bytes)
     return {
         "v": 1,
         "kind": "mmr_checkpoint",
@@ -451,4 +478,10 @@ def parse_and_verify_checkpoint_cose(
         # Structurally decoded but NOT yet verified -- see this function's
         # docstring. None if the claims carried no consistency_proof.
         "consistency_proof": consistency_proof,
+        # CLL -04 Receipt Requirements: the exact bytes of this statement
+        # (`statement_id`, a resubmission) and its Sig_structure (`sig_digest`,
+        # what `cll-continuity` names). Neither is a signing-body field; the
+        # JSON wire form has neither.
+        "statement_id": ids[0] if ids else None,
+        "sig_digest": ids[1] if ids else None,
     }
