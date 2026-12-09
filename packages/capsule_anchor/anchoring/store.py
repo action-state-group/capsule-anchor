@@ -70,6 +70,13 @@ class WriterBusy(Exception):
     wrote all of it, receipt included, so a retry gets that receipt."""
 
 
+class StoreUnavailable(Exception):
+    """The database refused or dropped every connection attempt within the
+    reconnect budget (capsule-anchor#167). The cause is the last
+    ``OperationalError``. The HTTP layer answers 503 + ``Retry-After``: a
+    sustained Cloud SQL outage is "try again", not a server fault."""
+
+
 def _sig_to_json(sig: Signature) -> str:
     return sig.model_dump_json()
 
@@ -1090,6 +1097,17 @@ class SqliteLogStore:
 #: answering 429 (capsule-anchor#109).
 WRITER_LOCK_TIMEOUT_S = 10.0
 
+#: How long a read (or a non-writer write) keeps trying to get a fresh
+#: connection after the database refused or dropped one (capsule-anchor#167):
+#: the same 10 s a registration waits for the writer lock. A Cloud SQL
+#: maintenance refuses connections for 2 to 3 minutes, so a longer outage ends
+#: in ``StoreUnavailable`` (503); a brief refusal is absorbed.
+RECONNECT_BUDGET_S = 10.0
+
+#: Backoff between connection attempts: starts here, doubles, capped below.
+_RECONNECT_BACKOFF_START_S = 0.25
+_RECONNECT_BACKOFF_MAX_S = 2.0
+
 #: The advisory-lock key for the log writer: a stable 63-bit number derived
 #: from a name, so no other user of the database picks it by accident.
 _WRITER_LOCK_KEY = int.from_bytes(hashlib.sha256(b"capsule-anchor/log-writer").digest()[:8], "big") >> 1
@@ -1107,11 +1125,16 @@ class PostgresLogStore:
 
     Requires: ``pip install 'capsule-anchor[postgres]'`` (psycopg v3).
 
-    Reconnect policy: Cloud SQL closes idle connections after ~10 min. Each
-    public method catches ``OperationalError`` and reconnects once before
-    retrying, so a single idle-timeout cycle is transparent to callers.
-    ``_lock`` is held across the reconnect, so no concurrent operation can
-    observe the stale connection.
+    Reconnect policy: Cloud SQL closes idle connections after ~10 min and
+    refuses connections for minutes during maintenance. Each read catches
+    ``OperationalError``, gets a fresh connection with bounded exponential
+    backoff (``RECONNECT_BUDGET_S``) and retries once, so an idle-timeout
+    cycle or a short refusal is transparent to callers; past the budget it
+    raises ``StoreUnavailable`` (503). ``_lock`` is held across the reconnect,
+    so no concurrent operation can observe the stale connection. Inside a
+    writer section nothing is replayed: the session is closed (which releases
+    the advisory lock) and the request gets ``WriterBusy`` (429), because the
+    section's commit may or may not have landed (capsule-anchor#109).
     """
 
     def __init__(self, database_url: str) -> None:
@@ -1138,25 +1161,70 @@ class PostgresLogStore:
     # Reconnect helpers — MUST be called while _lock is held.
     # ------------------------------------------------------------------
 
-    def _reconnect(self) -> None:
-        """Replace the stale connection with a fresh one. Inside a writer
-        section the advisory lock went with the old session, so the section
-        is marked lost and its later writes refuse (``_transact``)."""
+    def _abandon(self) -> None:
+        """Close the session without opening another. Inside a writer section
+        the advisory lock goes with the session, so the section is marked lost
+        and its later writes refuse. The next call finds a closed connection
+        and reconnects with backoff, so a database that is still refusing
+        never delays the answer to this request."""
         try:
             self._conn.close()
         except Exception:  # noqa: BLE001, S110
             pass
         if self._writer_depth:
             self._writer_lost = True
-        self._conn = self._pg.connect(self._database_url, autocommit=True)
+
+    def _reconnect(self, deadline: float | None = None) -> None:
+        """Replace the stale connection with a fresh one, retrying a refused
+        connect with bounded backoff until ``deadline`` (default: now plus
+        ``RECONNECT_BUDGET_S``), then raise ``StoreUnavailable``. A failed
+        attempt leaves the closed connection in place, so the next call tries
+        again. Inside a writer section the advisory lock went with the old
+        session, so the section is marked lost (``_abandon``)."""
+        self._abandon()
+        bounded = deadline is not None  # the caller's deadline binds the first attempt too
+        if deadline is None:
+            deadline = time.monotonic() + RECONNECT_BUDGET_S
+        delay = _RECONNECT_BACKOFF_START_S
+        first, last = True, None
+        while True:
+            # Every attempt starts only while time is left (the first of an
+            # unbounded read reconnect always starts).
+            # psycopg raises a connect_timeout below 2 s to 2 s, so the first
+            # attempt may overrun a nearly spent deadline by that much; a DSN
+            # naming several hosts gives each the timeout (Cloud SQL's is one
+            # unix socket).
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 and (bounded or not first):
+                raise StoreUnavailable(f"the database refused every connection attempt: {last}") from last
+            first = False
+            try:
+                self._conn = self._pg.connect(
+                    self._database_url, autocommit=True, connect_timeout=max(2, int(remaining))
+                )
+                return
+            except self._pg.OperationalError as exc:
+                last = exc
+                if time.monotonic() + delay >= deadline:
+                    raise StoreUnavailable(f"the database refused every connection attempt: {exc}") from exc
+            time.sleep(delay)
+            delay = min(delay * 2, _RECONNECT_BACKOFF_MAX_S)
 
     def _read(self, sql: str, params: tuple = ()) -> object:
         """Execute a read query; reconnect once on closed-connection error. Called under lock."""
         try:
             return self._conn.execute(sql, params)
         except self._pg.OperationalError:
+            if self._writer_depth:
+                # The section's session (and its lock and transaction) is
+                # gone: end the section, never continue on a new session.
+                self._abandon()
+                raise WriterBusy("the connection dropped inside the writer section") from None
             self._reconnect()
-            return self._conn.execute(sql, params)
+            try:
+                return self._conn.execute(sql, params)
+            except self._pg.OperationalError as exc:
+                raise StoreUnavailable(f"the fresh connection dropped too: {exc}") from exc
 
     def _transact(self, fn: object) -> None:
         """Run fn() in a transaction; reconnect once on closed-connection error. Called under lock."""
@@ -1169,12 +1237,16 @@ class PostgresLogStore:
         try:
             _run()
         except self._pg.OperationalError:
-            self._reconnect()
             if self._writer_depth:
                 # Never replay a write without the advisory lock: another
                 # instance may hold it now (capsule-anchor#109).
+                self._abandon()
                 raise WriterBusy("the connection dropped inside the writer section") from None
-            _run()
+            self._reconnect()
+            try:
+                _run()
+            except self._pg.OperationalError as exc:
+                raise StoreUnavailable(f"the fresh connection dropped too: {exc}") from exc
 
     def _init_schema(self) -> None:
         with self._lock, self._conn.transaction():
@@ -1425,7 +1497,13 @@ class PostgresLogStore:
         Raises ``WriterBusy`` when the lock is not granted within
         ``timeout_s``, or when the connection drops inside the section (the
         transaction is then rolled back and nothing is replayed)."""
-        with self._lock:
+        deadline = time.monotonic() + timeout_s
+        # The deadline starts before the wait for this store's lock: a read
+        # backing off to reconnect holds it, and the writer must not wait it
+        # out and then spend a full timeout again.
+        if not self._lock.acquire(timeout=timeout_s):
+            raise WriterBusy("this instance's store was busy past the writer deadline")
+        try:
             if self._writer_depth:
                 self._writer_depth += 1
                 try:
@@ -1433,7 +1511,6 @@ class PostgresLogStore:
                 finally:
                     self._writer_depth -= 1
                 return
-            deadline = time.monotonic() + timeout_s
 
             def _take() -> None:
                 # One budget for both tries: the retry waits only what is left.
@@ -1454,13 +1531,16 @@ class PostgresLogStore:
                     if isinstance(exc, self._pg.errors.LockNotAvailable):
                         raise
                     # Nothing is held yet: a connection Cloud SQL closed
-                    # while idle is replaced once, as every other call does.
-                    self._reconnect()
+                    # while idle, or one refused for a moment, is replaced
+                    # within the writer deadline, as every other call does.
+                    self._reconnect(deadline)
                     _take()
             except self._pg.errors.LockNotAvailable as exc:
                 raise WriterBusy("another instance holds the log writer lock") from exc
+            except StoreUnavailable as exc:
+                raise WriterBusy("the database refused connections until the writer deadline") from exc
             except self._pg.OperationalError as exc:
-                self._reconnect()
+                self._abandon()
                 raise WriterBusy("the connection dropped while taking the writer lock") from exc
             self._writer_depth = 1
             self._writer_lost = False
@@ -1470,8 +1550,7 @@ class PostgresLogStore:
                         yield
                 except self._pg.OperationalError as exc:
                     # The drop rolled the transaction back with the session.
-                    if not self._writer_lost:
-                        self._reconnect()
+                    self._abandon()
                     raise WriterBusy("the connection dropped inside the writer section") from exc
             finally:
                 self._writer_depth = 0
@@ -1482,8 +1561,11 @@ class PostgresLogStore:
                     except self._pg.Error:
                         # An unlock that did not complete may leave the
                         # session holding the lock: drop the session so the
-                        # lock goes with it.
-                        self._reconnect()
+                        # lock goes with it. The section's own outcome (a
+                        # commit that landed, or its exception) stands.
+                        self._abandon()
+        finally:
+            self._lock.release()
 
     def all_entries(self) -> list[TransparencyLogEntry]:
         with self._lock:

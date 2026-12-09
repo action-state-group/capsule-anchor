@@ -1111,3 +1111,421 @@ def test_entries_after_honors_the_limit_on_every_store(tmp_path):
         assert [e.log_index for e in store.entries_after(4, limit=10)] == [4, 5]
         assert [e.log_index for e in store.entries_after(1)] == [1, 2, 3, 4, 5]
         assert store.entries_after(6, limit=3) == []
+
+
+# --- capsule-anchor#167: a refused or dropped connection is retried, never a 500 ---
+#
+# On 2026-12-09 a Cloud SQL maintenance refused connections for 2 to 3 minutes,
+# so the one reconnect the store made failed too and the services answered 500.
+# A refusal before the write is retried with a fresh connection; a drop inside
+# the writer section is never replayed (its COMMIT may have landed).
+
+
+class _PgRefusing:
+    """The psycopg module with ``connect`` refusing: the first ``refusals``
+    calls (``None``: every call) raise ``OperationalError``, as a database in
+    maintenance does. ``calls`` counts the attempts."""
+
+    def __init__(self, real, refusals=None):
+        self._real, self.refusals, self.calls = real, refusals, 0
+
+    def connect(self, *args, **kwargs):
+        self.calls += 1
+        if self.refusals is None or self.calls <= self.refusals:
+            raise self._real.OperationalError("connection to server failed: Connection refused")
+        return self._real.connect(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+@pytest.fixture
+def fast_backoff(monkeypatch):
+    from capsule_anchor.anchoring import store as store_mod
+
+    monkeypatch.setattr(store_mod, "_RECONNECT_BACKOFF_START_S", 0.01)
+    monkeypatch.setattr(store_mod, "_RECONNECT_BACKOFF_MAX_S", 0.05)
+    monkeypatch.setattr(store_mod, "RECONNECT_BUDGET_S", 0.5)
+
+
+def _kill_session(victim, other) -> None:
+    """The server closes ``victim``'s session, as maintenance does."""
+    pid = victim._conn.execute("SELECT pg_backend_pid()").fetchone()[0]  # noqa: SLF001
+    other._conn.execute("SELECT pg_terminate_backend(%s)", (pid,))  # noqa: SLF001
+
+
+@_pg_required
+def test_pg_a_read_survives_refused_reconnects(fast_backoff):
+    one, two = _pg_pair()
+    _kill_session(one, two)
+    one._pg = _PgRefusing(one._pg, refusals=3)  # noqa: SLF001
+    assert one.size() == 0
+    assert one._pg.calls == 4, "three refusals, then the fourth connect lands"  # noqa: SLF001
+
+
+@_pg_required
+def test_pg_a_sustained_refusal_ends_in_store_unavailable_then_recovers(fast_backoff):
+    import time as _time
+
+    from capsule_anchor.anchoring.store import StoreUnavailable
+
+    one, two = _pg_pair()
+    _kill_session(one, two)
+    real_pg = one._pg  # noqa: SLF001
+    one._pg = _PgRefusing(real_pg)  # noqa: SLF001
+    start = _time.monotonic()
+    with pytest.raises(StoreUnavailable):
+        one.size()
+    assert _time.monotonic() - start < 1.5, "bounded by the reconnect budget"
+    one._pg = real_pg  # noqa: SLF001  (the database is back)
+    assert one.size() == 0
+
+
+@_pg_required
+def test_pg_concurrent_readers_each_get_a_bounded_answer_during_a_refusal(fast_backoff):
+    import time as _time
+
+    from capsule_anchor.anchoring.store import StoreUnavailable
+
+    one, two = _pg_pair()
+    _kill_session(one, two)
+    one._pg = _PgRefusing(one._pg)  # noqa: SLF001
+    outcomes = []
+
+    def _read():
+        try:
+            one.size()
+            outcomes.append("ok")
+        except StoreUnavailable:
+            outcomes.append("unavailable")
+
+    start = _time.monotonic()
+    threads = [threading.Thread(target=_read) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+    assert outcomes == ["unavailable"] * 4
+    assert _time.monotonic() - start < 4 * 1.5, (
+        "the store lock serializes the budgets, none is unbounded"
+    )
+
+
+@_pg_required
+def test_health_answers_200_after_a_short_refusal_and_503_during_a_long_one(fast_backoff):
+    from capsule_anchor.anchoring import router
+    from capsule_anchor.app import create_app
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app())
+    store = router.get_service()._store  # noqa: SLF001
+    _, other = _pg_pair()
+    assert client.get("/health").status_code == 200
+
+    # The server closes the session and refuses the first reconnects: the
+    # service answers all the same.
+    _kill_session(store, other)
+    real_pg = store._pg  # noqa: SLF001
+    store._pg = _PgRefusing(real_pg, refusals=2)  # noqa: SLF001
+    resp = client.get("/health")
+    assert resp.status_code == 200, resp.text
+
+    # A refusal that outlasts the budget is 503 + Retry-After, not a 500.
+    _kill_session(store, other)
+    store._pg = _PgRefusing(real_pg)  # noqa: SLF001
+    resp = client.get("/health")
+    assert resp.status_code == 503, resp.text
+    assert resp.headers["retry-after"] == "2"
+    assert resp.json()["detail"]["code"] == "store_unavailable"
+
+    store._pg = real_pg  # noqa: SLF001
+    assert client.get("/health").status_code == 200
+
+
+@_pg_required
+def test_pg_a_refusal_before_the_write_is_retried_and_the_section_runs_once(fast_backoff):
+    """The transient refusal: the session died while idle and the first
+    reconnects are refused. Nothing was held or written, so taking the lock is
+    retried on a fresh connection and the section's body runs exactly once."""
+    one, two = _pg_pair()
+    svc = AnchorerService(attestor=AttestorService(), store=one)
+    svc.register_signed_statement_full(_digest("before"))
+    _kill_session(one, two)
+    one._pg = _PgRefusing(one._pg, refusals=2)  # noqa: SLF001
+    runs = []
+    with one.writer_lock():
+        runs.append(1)
+    assert runs == [1]
+    assert two.size() == 1
+    with two.writer_lock(timeout_s=2.0):
+        pass
+
+
+@_pg_required
+def test_pg_a_refusal_longer_than_the_writer_deadline_is_429_within_it(fast_backoff):
+    import time as _time
+
+    one, two = _pg_pair()
+    _kill_session(one, two)
+    one._pg = _PgRefusing(one._pg)  # noqa: SLF001
+    start = _time.monotonic()
+    with pytest.raises(WriterBusy), one.writer_lock(timeout_s=0.3):
+        pytest.fail("the section must not start without the lock")
+    assert _time.monotonic() - start < 1.0
+
+
+@_pg_required
+def test_pg_a_writer_queued_behind_a_backing_off_reader_stays_within_its_deadline(
+    fast_backoff, monkeypatch
+):
+    import time as _time
+
+    from capsule_anchor.anchoring import store as store_mod
+
+    one, two = _pg_pair()
+    monkeypatch.setattr(
+        store_mod, "RECONNECT_BUDGET_S", 3.0
+    )  # the reader holds the store lock for seconds
+    _kill_session(one, two)
+    one._pg = _PgRefusing(one._pg)  # noqa: SLF001
+    reader = threading.Thread(target=lambda: _swallow(one.size))
+    reader.start()
+    _time.sleep(0.2)  # the reader now holds the store lock, backing off
+    start = _time.monotonic()
+    with pytest.raises(WriterBusy), one.writer_lock(timeout_s=0.4):
+        pytest.fail("the section must not start")
+    assert _time.monotonic() - start < 1.0
+    reader.join(timeout=20)
+
+
+def _swallow(fn):
+    from capsule_anchor.anchoring.store import StoreUnavailable
+
+    try:
+        fn()
+    except StoreUnavailable:
+        pass
+
+
+class _CountingConn:
+    """A connection wrapper that counts the log-entry inserts it runs."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.inserts = 0
+
+    def execute(self, sql, *args, **kwargs):
+        if sql.lstrip().startswith("INSERT INTO log_entries"):
+            self.inserts += 1
+        return self._conn.execute(sql, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+@_pg_required
+def test_pg_a_mid_write_drop_is_never_replayed_even_while_the_database_refuses(fast_backoff):
+    """The mid-write disconnect: the session dies inside the section while the
+    database also refuses new connections. The request is refused at once
+    (429, no wait for a reconnect), the write is not replayed, nothing is
+    half-written and the advisory lock went with the session."""
+    import time as _time
+
+    one, two = _pg_pair()
+    svc = AnchorerService(attestor=AttestorService(), store=one)
+    svc.register_signed_statement_full(_digest("base"))
+    counting = _CountingConn(one._conn)  # noqa: SLF001
+    one._conn = counting  # noqa: SLF001
+    real_pg = one._pg  # noqa: SLF001
+
+    entry = two.get_entry(0)
+    start = _time.monotonic()
+    with pytest.raises(WriterBusy):
+        with one.writer_lock():
+            one.append_entry(entry.model_copy(update={"log_index": 1}))
+            _kill_session(one, two)
+            refusing = one._pg = _PgRefusing(real_pg)  # noqa: SLF001
+            one.append_entry(entry.model_copy(update={"log_index": 2}))
+    assert _time.monotonic() - start < 1.0, "refused at once, no backoff"
+    assert refusing.calls == 0, "no reconnect, so no replay over a new session"
+    assert counting.inserts == 1, "only the insert made before the drop ran"
+    assert two.size() == 1, "the section's first insert rolled back with the session"
+    with two.writer_lock(timeout_s=2.0):
+        pass
+    one._pg = real_pg  # noqa: SLF001
+    assert one.size() == 1, "the store reconnects on its next use"
+
+
+@_pg_required
+def test_pg_a_read_after_a_drop_inside_the_section_ends_the_section(fast_backoff):
+    """A read that finds the session gone must not carry on over a new
+    session: the section would report success without its commit."""
+    one, two = _pg_pair()
+    AnchorerService(attestor=AttestorService(), store=one).register_signed_statement_full(
+        _digest("base")
+    )
+    with pytest.raises(WriterBusy):
+        with one.writer_lock():
+            _kill_session(one, two)
+            one.get_entry(0)
+            pytest.fail("the section must end at the read")
+    with two.writer_lock(timeout_s=2.0):
+        pass
+
+
+@_pg_required
+@pytest.mark.parametrize("section_raises", [False, True])
+def test_pg_a_failed_unlock_drops_the_session_and_keeps_the_sections_outcome(fast_backoff, section_raises):
+    """The unlock fails while the session still holds the lock, and the
+    database also refuses new connections. The cleanup closes the session (the
+    lock goes with it) and does not mask the section's own result or error."""
+    one, two = _pg_pair()
+    real, real_pg = one._conn, one._pg  # noqa: SLF001
+
+    class _UnlockFails:
+        def execute(self, sql, *args, **kwargs):
+            if "pg_advisory_unlock" in sql:
+                raise real_pg.OperationalError("server closed the connection")
+            return real.execute(sql, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    one._conn = _UnlockFails()  # noqa: SLF001
+    one._pg = _PgRefusing(real_pg)  # noqa: SLF001
+    if section_raises:
+        with pytest.raises(KeyError), one.writer_lock():
+            raise KeyError("the section's own error")
+    else:
+        with one.writer_lock():
+            pass  # no exception: the section's own outcome stands
+    with two.writer_lock(timeout_s=2.0):
+        pass  # the lock went with the dropped session
+
+
+class _CommitAckLost:
+    """A connection whose outermost transaction COMMITs and then reports the
+    drop: the write landed but the caller never learns it. Armed once an
+    INSERT has run, so the lock-taking transaction is untouched."""
+
+    def __init__(self, conn, pg):
+        self._conn, self._pg = conn, pg
+        self.inserts, self.armed, self.depth = 0, True, 0
+
+    def execute(self, sql, *args, **kwargs):
+        if sql.lstrip().startswith("INSERT INTO"):
+            self.inserts += 1
+        return self._conn.execute(sql, *args, **kwargs)
+
+    def transaction(self, *args, **kwargs):
+        tx = self._conn.transaction(*args, **kwargs)
+        outer = self
+
+        class _Tx:
+            def __enter__(self):
+                outer.depth += 1
+                return tx.__enter__()
+
+            def __exit__(self, et, ev, tb):
+                result = tx.__exit__(et, ev, tb)  # the COMMIT lands...
+                outer.depth -= 1
+                if et is None and outer.inserts and outer.armed and outer.depth == 0:
+                    outer.armed = False
+                    raise outer._pg.OperationalError("server closed the connection")  # ...the answer is lost
+                return result
+
+        return _Tx()
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+@_pg_required
+def test_pg_a_lost_commit_ack_is_not_replayed_and_the_retry_gets_the_receipt(fast_backoff):
+    """The unknown-commit outcome: the section's COMMIT lands but the answer
+    is lost. The request is refused (429) and the write is not replayed; the
+    client's retry finds the committed entry and gets its receipt."""
+    one, two = _pg_pair()
+    svc = AnchorerService(attestor=AttestorService(), store=one)
+    wrapped = _CommitAckLost(one._conn, one._pg)  # noqa: SLF001
+    one._conn = wrapped  # noqa: SLF001
+    with pytest.raises(WriterBusy):
+        svc.register_signed_statement_full(_digest("ack-lost"))
+    assert two.size() == 1, "the commit had landed"
+    committed = two.get_entry(0)
+    stored_receipt = two.get_statement(committed.payload_hash)[0]
+    retry = svc.register_signed_statement_full(_digest("ack-lost"))
+    assert retry.receipt == stored_receipt
+    assert (retry.leaf_index, retry.tree_size) == (0, 1)
+    assert retry.entry_hash == committed.payload_hash, "the receipt of the committed entry"
+    assert two.size() == 1, "the retry added no second leaf"
+
+
+def _checkpoint_fixture(name):
+    from capsule_anchor.attestation.service import AttestorService as _Attestor
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from .test_checkpoint_continuity import _Log
+
+    key, log = Ed25519PrivateKey.generate(), _Log(name)
+    size = log.grow_leaves(1)
+    return _Attestor(), _cp(key, log, size, 0, "2026-12-09T00:00:00Z"), size
+
+
+@_pg_required
+def test_pg_post_checkpoints_refused_before_the_write_is_retried_once(fast_backoff):
+    """The transient refusal on the checkpoint path: the session died while
+    idle and the first reconnects are refused. The checkpoint is witnessed once."""
+    one, two = _pg_pair()
+    attestor, cp, size = _checkpoint_fixture("refused-first")
+    svc = AnchorerService(attestor=attestor, store=one)
+    _kill_session(one, two)
+    one._pg = _PgRefusing(one._pg, refusals=2)  # noqa: SLF001
+    svc.witness_checkpoint(cp)
+    assert two.get_checkpoint_witness("refused-first")["mmr_size"] == size
+    assert two.get_checkpoint_record("refused-first", size) is not None
+
+
+@_pg_required
+def test_pg_post_checkpoints_with_a_lost_commit_ack_is_refused_then_retried_to_the_same_receipt(fast_backoff):
+    """The mid-write disconnect on the checkpoint path, COMMIT landed and the
+    answer lost: 429 (WriterBusy), no replay by the server, and the client's
+    retry gets the receipt of the one stored record."""
+    one, two = _pg_pair()
+    attestor, cp, size = _checkpoint_fixture("ack-lost-cp")
+    svc = AnchorerService(attestor=attestor, store=one)
+    wrapped = _CommitAckLost(one._conn, one._pg)  # noqa: SLF001
+    one._conn = wrapped  # noqa: SLF001
+    with pytest.raises(WriterBusy):
+        svc.witness_checkpoint(cp)
+    leaves = two.size()
+    assert leaves == 1 and two.get_checkpoint_witness("ack-lost-cp")["mmr_size"] == size, "the commit had landed"
+    record = two.get_checkpoint_record("ack-lost-cp", size)
+    assert record is not None
+    committed = two.get_entry(0)
+    retry = svc.witness_checkpoint(cp)  # the client's retry: no refusal, no new write
+    assert retry.entry_hash == committed.payload_hash
+    assert retry.receipt == record["receipt"], "the receipt stored by the committed write"
+    assert two.size() == leaves, "the retry added no entry"
+    assert two.get_checkpoint_record("ack-lost-cp", size) == record
+
+
+def test_health_is_503_when_the_database_goes_away_between_its_two_reads(monkeypatch):
+    """/health reads the size, then the tree head: a refusal that outlasts the
+    budget at the second read is 503, not a healthy-looking 200."""
+    from capsule_anchor.anchoring import router
+    from capsule_anchor.anchoring.store import StoreUnavailable
+    from capsule_anchor.app import create_app
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app())
+    svc = router.get_service()
+    svc.register_signed_statement_full(_digest("health-two-reads"))
+
+    def _gone(*_a, **_k):
+        raise StoreUnavailable("the database refused every connection attempt")
+
+    monkeypatch.setattr(svc, "get_sth", _gone)
+    resp = client.get("/health")
+    assert resp.status_code == 503, resp.text
+    assert resp.headers["retry-after"] == "2"

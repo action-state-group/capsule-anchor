@@ -13,7 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from capsule_anchor.anchoring.store import WriterBusy
+from capsule_anchor.anchoring.store import StoreUnavailable, WriterBusy
 
 #: Seconds a client waits before retrying a write refused for log contention.
 _WRITER_BUSY_RETRY_AFTER_S = 2
@@ -105,6 +105,19 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=429,
             content={"detail": {"error": f"the log is busy: {exc}; retry", "code": "log_busy"}},
+            headers={"Retry-After": str(_WRITER_BUSY_RETRY_AFTER_S)},
+        )
+
+    # capsule-anchor#167: the database refused or dropped every connection
+    # attempt within the reconnect budget (a Cloud SQL maintenance): 503 with
+    # Retry-After on every route, /health included -- never a bare 500. The
+    # failure is at a read or at the first connection of a write; a write
+    # inside the writer section is never replayed (WriterBusy, 429).
+    @app.exception_handler(StoreUnavailable)
+    async def _store_unavailable(_request: Request, exc: StoreUnavailable) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": {"error": "the log database is unavailable; retry", "code": "store_unavailable"}},
             headers={"Retry-After": str(_WRITER_BUSY_RETRY_AFTER_S)},
         )
 
@@ -412,6 +425,8 @@ def create_app() -> FastAPI:
                 sth = svc.get_sth()
                 result["latest_sth_timestamp"] = sth.timestamp.isoformat()
                 result["latest_root_hash"] = sth.root_hash
+            except StoreUnavailable:
+                raise  # the database went away between the two reads: 503, not a healthy answer
             except Exception:  # noqa: BLE001, S110
                 pass
         # [capsule-anchor-rekor-rail] step 4: surfaced only when the rail is
