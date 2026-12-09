@@ -148,7 +148,9 @@ class InMemoryLogStore:
     def writer_lock(self, timeout_s: float = 0.0) -> Iterator[None]:  # noqa: ARG002
         """One process holds this store and the service lock serializes. The
         section is atomic as on the durable stores: when it raises, every
-        write it made is undone."""
+        write it made is undone. A volatile, single-process store: the
+        snapshot copies the state once per section, and a concurrent read
+        can see a section's writes before they are undone."""
         if self._writer_depth:
             self._writer_depth += 1
             try:
@@ -801,11 +803,11 @@ class SqliteLogStore:
             self._writer_depth = 1
             try:
                 yield
+                self._conn.commit()
             except BaseException:
+                # A failed COMMIT leaves the transaction open: end it too.
                 self._conn.rollback()
                 raise
-            else:
-                self._conn.commit()
             finally:
                 self._writer_depth = 0
 

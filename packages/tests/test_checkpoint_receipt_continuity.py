@@ -572,3 +572,28 @@ def test_a_log_that_did_not_grow_needs_the_peak_count_of_its_size(client, key):
     )
     status, body = _post_checkpoint(client, forged)
     assert status == 400, body
+
+
+def test_a_sqlite_commit_that_fails_leaves_no_open_transaction(tmp_path):
+    from capsule_anchor.anchoring.store import SqliteLogStore
+
+    store = SqliteLogStore(str(tmp_path / "commit.db"))
+
+    class _FailingCommit:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def commit(self):
+            raise RuntimeError("commit failed")
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    real = store._conn  # noqa: SLF001
+    store._conn = _FailingCommit(real)  # noqa: SLF001
+    with pytest.raises(RuntimeError), store.writer_lock():
+        store.put_checkpoint_registration("k", b"r", 0, 1, "sid", "log", "sd", "eh", None)
+    store._conn = real  # noqa: SLF001
+    assert not real.in_transaction
+    with store.writer_lock():  # a new section can begin
+        pass
