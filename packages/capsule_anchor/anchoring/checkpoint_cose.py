@@ -72,6 +72,11 @@ _LOG_SUBJECT_SUFFIX = re.compile(r"/logs/[0-9]+")
 _SUB_LOG_KEY = re.compile(r"(.+)/logs/[0-9]+")
 
 
+def is_sub_log_id(log_id: str) -> bool:
+    """Whether ``log_id`` has the CLL -04 ``<issuer>/logs/<N>`` shape."""
+    return _SUB_LOG_KEY.fullmatch(log_id) is not None
+
+
 def _peek_unauthenticated_issuer(protected: dict) -> str | None:
     """Structurally read the CWT ``iss`` claim out of an ALREADY-DECODED
     protected header, without any signature check.

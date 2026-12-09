@@ -2248,6 +2248,7 @@ class AnchorerService:
                     "prev_size": cp["prev_size"],
                     "prev_root": cp["prev_root"],
                     "key_id": cp["key_id"],
+                    "key_alg": cp.get("key_alg"),
                     "timestamp": cp["timestamp"],
                     "grade": result.receipt_grade,
                     "entry_hash": result.entry_hash,

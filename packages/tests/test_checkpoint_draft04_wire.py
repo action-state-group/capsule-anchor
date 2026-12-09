@@ -556,3 +556,38 @@ def test_a_float_leaf_count_and_a_null_prev_commitment_are_refused_not_a_500(pro
         parse_and_verify_checkpoint_cose(_resign(producer, {**claims, "leaf_count": 7.0}))
     with pytest.raises(NotACheckpointError):
         parse_and_verify_checkpoint_cose(_resign(producer, {**claims, "prev_commitment": None}))
+
+
+def test_a_sub_log_record_is_read_under_the_key_that_signed_it_after_a_pin_rotation(client, key):  # noqa: F811
+    """A proof-less checkpoint under ``warn`` replaces the record and leaves the bound
+    tip on the retired key, which must not read what its replacement signed."""
+    from .signed_read import signed_read_headers
+
+    log = "https://p.example/logs/1"
+    new = Ed25519PrivateKey.generate()
+
+    def enroll(k):
+        _enroll(
+            client,
+            log_id="https://p.example",
+            pubkey=k.public_key().public_bytes_raw(),
+            accumulator=ACCUMULATOR_NATIVE_MMR,
+        )
+
+    peaks_a = [_node("r-0")]
+    older = {**_first(1), "commitment": cbor2.dumps(peaks_a, canonical=True)}
+    enroll(key)
+    assert _post_checkpoint(client, _stmt(key, older, sub=log, content_type=_CLL_CONTENT_TYPE))[0] == 200
+    enroll(new)
+    grown = {
+        **_first(3),
+        "commitment": cbor2.dumps([_node("r-1")], canonical=True),
+        "prev_size": 1,
+        "prev_commitment": cbor2.dumps(peaks_a, canonical=True),
+        "issued_at": "2026-10-13T01:00:00Z",
+    }
+    status, body = _post_checkpoint(client, _stmt(new, grown, sub=log, content_type=_CLL_CONTENT_TYPE))
+    assert status == 200 and body["continuity_grade"] == "registered", body
+    got = client.get(f"/checkpoints/{log}", headers=signed_read_headers(new, log))
+    assert got.status_code == 200 and got.json()["mmr_size"] == 3
+    assert client.get(f"/checkpoints/{log}", headers=signed_read_headers(key, log)).status_code == 403
