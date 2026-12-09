@@ -694,6 +694,9 @@ def parse_and_verify_checkpoint_cose(
         raise NotACheckpointError("CWT issuer must not contain U+001F")
     if not isinstance(subject, str) or not subject:
         raise NotACheckpointError("statement carries no CWT subject (log identity)")
+    # Postgres text holds no NUL; both claims reach the log key.
+    if "\x00" in issuer or "\x00" in subject:
+        raise NotACheckpointError("CWT issuer and subject must not contain U+0000 (NUL)")
     log_id = issuer
     if subject in (issuer, f"{issuer}#{mmr_size}"):
         # A legacy log key must not be the key of another issuer's /logs/<N> log.
