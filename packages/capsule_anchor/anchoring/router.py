@@ -1259,7 +1259,13 @@ def get_router() -> APIRouter:
         # the key that signed that record.
         entry = get_submitters().get(log_id)
         owner = svc.checkpoint_owner_key(log_id)
-        if is_sub_log_id(log_id) and record["grade"] is not None:
+        # Only when the two differ: a record written before key_alg was stored
+        # has none, and the tip of the same key has it.
+        if (
+            is_sub_log_id(log_id)
+            and record["grade"] is not None
+            and (owner is None or owner[0] != record["key_id"])
+        ):
             owner = (record["key_id"], record["key_alg"])
         key_headers = request.headers.getlist(KEY_HEADER)
         key, key_alg = _read_key(entry, owner, key_headers)
