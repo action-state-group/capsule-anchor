@@ -792,7 +792,7 @@ def get_router() -> APIRouter:
 
         400 for a statement not yet registered whose CWT ``sub``, or whose
         ``mmr-checkpoint`` payload ``log_id``, is over 1024 bytes of UTF-8 or contains
-        U+0000 (NUL).
+        U+0000 (NUL), and for an ``mmr-checkpoint`` ``key_id`` or ``timestamp`` that does.
 
         A statement whose payload self-declares ``artifact_type: mmr-checkpoint``
         additionally goes through the checkpoint witness surface: 400 if the
@@ -850,6 +850,8 @@ def get_router() -> APIRouter:
         was ever registered under (a legitimate, non-error answer -- this
         witness holds an open index, not a lookup table with required keys).
         """
+        if "\x00" in subject:
+            raise HTTPException(status_code=400, detail="subject must not contain U+0000 (NUL)")
         svc = get_service()
         rows = svc.get_statements_by_subject(subject)
         return WitnessSubjectResponse(
@@ -1257,6 +1259,13 @@ def get_router() -> APIRouter:
         registers or mutates anything.
         """
         response.headers["Cache-Control"] = "no-store"
+        for name, value in (("log_id", log_id), ("sub", sub)):
+            if value is not None and "\x00" in value:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{name} must not contain U+0000 (NUL)",
+                    headers={"Cache-Control": "no-store"},
+                )
         if sub is not None:
             log_id = log_key(log_id, sub)
         svc = get_service()

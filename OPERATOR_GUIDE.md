@@ -52,8 +52,9 @@ that publication for the checkpoint paths.
    `iss#<log_size>` names a log of its own, whose state is kept per log, while enrollment and the
    rate limit stay with `iss`. An empty log (`log_size` 0, zero-length commitments, no proof) is
    accepted. Refused on purpose: `iss#<M>` with `M` other than `log_size` (it is not constant);
-   no `sub` or an empty one; U+001F in `iss`; U+0000 (NUL) in `iss` or `sub`, which Postgres text
-   cannot hold, so every store refuses it; for a `sub` outside `iss`, `iss#<log_size>` and
+   no `sub` or an empty one; U+001F in `iss`; U+0000 (NUL) in `iss`, `sub` or the `issued_at` claim,
+   which Postgres text cannot hold, so every store refuses it; in the JSON wire form, U+0000 (NUL)
+   or a lone surrogate in `log_id`, `key_id` or `timestamp`; for a `sub` outside `iss`, `iss#<log_size>` and
    `iss/logs/<N>`, a control character in `iss` or `sub`, a `sub` over 256 bytes of UTF-8,
    or one that is not a CBOR text string; an empty log of an enrolled foreign accumulator; `log_size` 0 in
    the JSON wire form. Whatever the `sub` of a COSE checkpoint, a `log_id` over 1024 bytes of UTF-8 is refused: it is
@@ -132,8 +133,10 @@ another key took it first, start a new `log_id` or enroll.
 
 **Limits on `/transparency/register-statement`.** A statement not yet registered is refused
 (400), with nothing written, when its CWT `sub` is over 1024 bytes of UTF-8 or contains U+0000
-(NUL), or when it is an `mmr-checkpoint` statement whose `log_id` is over that limit or contains
-U+0000 (NUL). One accepted before these limits still returns its receipt when resubmitted. `/transparency/registration-policy` publishes the length limits under
+(NUL), or when it is an `mmr-checkpoint` statement whose `log_id` is over that limit, or whose `log_id`,
+`key_id` or `timestamp` contains U+0000 (NUL). One accepted before these limits still returns its receipt when resubmitted. That route's lookup,
+`GET /transparency/statements?subject=`, also refuses (400) a `subject` that contains U+0000 (NUL).
+`/transparency/registration-policy` publishes the length limits under
 `acceptance_limits`: `statement_cwt_sub_max_utf8_bytes` (1024), `checkpoint_log_id_max_utf8_bytes`
 (1024) and `checkpoint_constant_sub_max_utf8_bytes` (256, for a checkpoint `sub` other than `iss`,
 `iss#<log_size>` and `iss/logs/<N>`).
@@ -172,7 +175,7 @@ The canonical witness surface exposes two routes at the top level (no prefix):
 | Method | Path | What it does |
 |--------|------|-------------|
 | `POST` | `/checkpoints` | Register a CLL checkpoint (`draft-mih-scitt-checkpointed-local-log`). The default path for any `capsule-emit` client. Returns a `CheckpointStampResponse` with `receipt_b64`, `entry_hash`, and `continuity_grade` (`first-seen` / `registered` / `continuity-witnessed`). Verifies the submitter's Ed25519 or ML-DSA signature before signing (see Registration Policy); refuses non-checkpoint bodies with a named 400, and refuses a `consistency_proof`-bearing checkpoint that fails either continuity check with a named 409. Once it holds a checkpoint for an unenrolled log id, refuses that log id's checkpoint signed by any other key with 403 `log_key_mismatch`, naming no size, root or time: an unenrolled log cannot change its key, so a log with a new key starts a new log id or enrolls. |
-| `GET`  | `/checkpoints/{log_id}` | Any equivocations detected for `log_id`, to anyone. The last checkpoint witnessed for it (size, root, time, receipt) only to a read signed with the log's own key; a wrongly signed read gets 403. 200 if witnessed at least once, 404 if never. See README, "Reading a log's checkpoint back". |
+| `GET`  | `/checkpoints/{log_id}` | Any equivocations detected for `log_id`, to anyone. The last checkpoint witnessed for it (size, root, time, receipt) only to a read signed with the log's own key; a wrongly signed read gets 403. 200 if witnessed at least once, 404 if never; 400 if `log_id` or `sub` contains U+0000 (NUL). See README, "Reading a log's checkpoint back". |
 | `POST` | `/register` | Explicit opt-in, plain-SCITT-interop digest registration. Accepts `{"capsule_id": "<64-hex SHA-256>"}`. Returns a full COSE Receipt. A default `capsule-emit` client never calls this. |
 
 Additional routes available for monitors and legacy callers:

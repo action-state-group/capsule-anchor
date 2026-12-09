@@ -14,6 +14,14 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   answer the same for a digest that reads as such a statement). On Postgres these answered
   500. (A checkpoint with a constant `sub` already refused it, as a control character.) A statement already registered on `/transparency/register-statement` still returns its
   receipt.
+- **A NUL in the other stored or queried inputs is refused with a 400** (capsule-anchor#183):
+  `key_id` or `timestamp` in an `mmr-checkpoint` statement; the `issued_at` claim of a COSE
+  checkpoint; `log_id`, `key_id` or `timestamp` of a JSON checkpoint; `subject` on
+  `GET /transparency/statements`; and `log_id` or `?sub=` on `GET /checkpoints/{log_id}`. On
+  Postgres these answered 500. A statement already registered on
+  `/transparency/register-statement` still returns its receipt.
+- **A lone surrogate in a JSON checkpoint is refused with a 400** (capsule-anchor#183): in
+  `log_id`, `key_id` or `timestamp`. On Postgres it answered 500.
 - **Over-long identifiers are refused with a 400** (capsule-anchor#176, #179). A checkpoint
   `log_id` over 1024 bytes of UTF-8, on `POST /checkpoints` in any `sub` form or in an
   `mmr-checkpoint` statement, and a statement's CWT `sub` over 1024 bytes on
