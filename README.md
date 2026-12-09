@@ -236,6 +236,8 @@ Refused, each on purpose (400):
   witness does not accept one.
 - No `sub`, or an empty one.
 - U+001F in `iss`, which joins the two parts of a `log_id`.
+- U+0000 (NUL) in `iss` or `sub`, in any row of the table: Postgres text cannot hold it, so every store
+  refuses it.
 - A `log_id` over 1024 bytes of UTF-8, in any row of the table. This is an acceptance limit of
   this witness, not of the draft: the `log_id` is a database index key.
 - For a `sub` of the last row: a control character in `iss` or `sub`; a `sub` longer than 256
@@ -386,9 +388,10 @@ unchanged behavior. `entry_hash` doubles as the CT leaf preimage hex
 whichever scheme minted that entry — historical leaves keep the scheme they were minted
 with; only new registrations of a parseable COSE_Sign1 move to `sig_structure`.
 
-**Length limit on `sub`.** A statement whose CWT `sub` is over 1024 bytes of UTF-8 is refused
-(400) and nothing is written: the `sub` is indexed for `GET /transparency/statements?subject=`.
-A statement registered before this limit still returns its receipt when resubmitted.
+**Limits on `sub`.** A statement whose CWT `sub` is over 1024 bytes of UTF-8, or contains U+0000
+(NUL), is refused (400) and nothing is written: the `sub` is indexed for
+`GET /transparency/statements?subject=`. A statement registered before these limits still
+returns its receipt when resubmitted.
 
 **Dual-lookup window.** Resubmitting bytes that were registered before this migration
 (under the legacy full-envelope scheme) still returns the original receipt: on a
@@ -431,8 +434,8 @@ Payload shape (JSON, embedded as the COSE_Sign1's payload):
 Checks performed, in order:
 
 1. **Self-consistency** (400 on failure): `prev_size` strictly less than `mmr_size`,
-   `mmr_root` is 64-hex, `log_id`/`key_id`/`timestamp` are non-empty strings, `log_id` of at most 1024 bytes of UTF-8 (a
-   statement registered before that limit still returns its receipt).
+   `mmr_root` is 64-hex, `log_id`/`key_id`/`timestamp` are non-empty strings, `log_id` of at most 1024 bytes of UTF-8 and
+   without U+0000 (NUL) (a statement registered before these limits still returns its receipt).
 2. **Witness consistency** (409 on failure, response `detail` explains why): unknown
    `log_id` → accepted and graded `"first-seen"` — honestly, since there is nothing yet to
    be consistent with, no continuity is implied. A `log_id` this service already holds is

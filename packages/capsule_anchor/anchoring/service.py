@@ -362,6 +362,10 @@ def _peek_unauthenticated_subject(protected: dict) -> str | None:
     return sub if isinstance(sub, str) else None
 
 
+def _has_nul(value: str) -> bool:
+    return "\x00" in value
+
+
 def _legacy_entry_hash(statement_bytes: bytes) -> str:
     return hashlib.sha256(statement_bytes).hexdigest()
 
@@ -424,8 +428,8 @@ MAX_LOG_KEY_BYTES = 1024
 MAX_STATEMENT_SUB_BYTES = 1024
 
 
-class SubjectTooLongError(ValueError):
-    """A Signed Statement's CWT ``sub`` is too long to index (400)."""
+class SubjectRefusedError(ValueError):
+    """A Signed Statement's CWT ``sub`` cannot be indexed (400)."""
 
 
 class CheckpointPayloadError(ValueError):
@@ -1756,14 +1760,19 @@ class AnchorerService:
             # Not cached: a genuinely new signing act. If it's a checkpoint,
             # validate it against the log's last witnessed state BEFORE any
             # append/countersignature -- never co-sign a rollback or fork.
-            # The length bounds come after the lookup, so a statement accepted
-            # before them still gets its receipt, and before any write.
+            # The length bounds and the NUL refusals come after the lookup, so a
+            # statement accepted before them still gets its receipt, and before
+            # any write. Postgres text holds no NUL.
+            if checkpoint_continuity is None and subject is not None and _has_nul(subject):
+                raise SubjectRefusedError("CWT sub must not contain U+0000 (NUL)")
+            if checkpoint_fields is not None and _has_nul(checkpoint_fields["log_id"]):
+                raise CheckpointPayloadError("log_id must not contain U+0000 (NUL)")
             if (
                 checkpoint_continuity is None
                 and subject is not None
                 and len(subject.encode("utf-8")) > MAX_STATEMENT_SUB_BYTES
             ):
-                raise SubjectTooLongError(
+                raise SubjectRefusedError(
                     f"CWT subject is longer than {MAX_STATEMENT_SUB_BYTES} bytes of UTF-8"
                 )
             if (

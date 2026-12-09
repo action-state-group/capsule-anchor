@@ -16,6 +16,7 @@ from capsule_anchor.anchoring import router, service
 from capsule_anchor.app import create_app
 from fastapi.testclient import TestClient
 
+from .pg_isolation import TEST_DATABASE_URL
 from .test_checkpoint_continuity import _post_checkpoint
 from .test_checkpoint_draft04_wire import _first, _stmt
 from .test_checkpoint_witness import _build_statement, _checkpoint
@@ -131,3 +132,69 @@ def test_the_registration_policy_lists_the_bounds(client):
         "checkpoint_constant_sub_max_utf8_bytes": 256,
         "checkpoint_constant_sub": "a sub other than iss, iss#<log_size> and iss/logs/<N>",
     }
+
+# capsule-anchor#180: Postgres text holds no NUL, so one in an identifier is
+# refused with a 400 that says so. Each COSE form keeps its own (iss, sub) shape.
+_NUL_FORMS = {
+    "iss": lambda: ("a\x00b", "a\x00b"),
+    "iss#size": lambda: ("a\x00b", "a\x00b#4"),
+    "logs": lambda: ("a\x00b", "a\x00b/logs/1"),
+    "constant-sub-in-iss": lambda: ("a\x00b", "log7"),
+    "constant-sub-in-sub": lambda: ("a", "log\x007"),
+}
+
+
+def _grown_log(client, key) -> int:  # noqa: F811
+    status, body = _register(client, _stmt(key, {"n": 0}, iss="a", sub="first"))
+    assert status == 200, body
+    return _tree_size(client)
+
+
+@pytest.mark.parametrize("form", _NUL_FORMS)
+def test_a_checkpoint_with_a_nul_is_refused_in_every_form(client, key, form):  # noqa: F811
+    iss, sub = _NUL_FORMS[form]()
+    before = _grown_log(client, key)
+    status, body = _post_checkpoint(client, _stmt(key, _first(4), iss=iss, sub=sub))
+    assert status == 400 and "NUL" in body["detail"], body
+    assert _tree_size(client) == before
+
+
+def test_a_checkpoint_without_a_sub_is_still_refused(client, key):  # noqa: F811
+    status, body = _post_checkpoint(client, _stmt(key, _first(4), iss="a", sub=None))
+    assert status == 400 and "subject" in body["detail"], body
+
+
+@pytest.mark.parametrize("what", ["sub", "log_id"])
+def test_a_statement_with_a_nul_is_refused(client, key, what):  # noqa: F811
+    if what == "sub":
+        statement = _stmt(key, {"n": 1}, iss="a", sub="a\x00b")
+    else:
+        statement = _build_statement(_checkpoint("a\x00b", mmr_size=10, prev_size=0), key)
+    before = _grown_log(client, key)
+    status, body = _register(client, statement)
+    assert status == 400 and "NUL" in body["detail"], body
+    assert what in body["detail"], body
+    assert _tree_size(client) == before
+
+
+@pytest.mark.skipif(TEST_DATABASE_URL is not None, reason="Postgres never held a NUL")
+@pytest.mark.parametrize("what", ["sub", "log_id"])
+def test_a_statement_accepted_with_a_nul_still_gets_its_receipt(client, key, monkeypatch, what):  # noqa: F811
+    if what == "sub":
+        statement = _stmt(key, {"n": 1}, iss="a", sub="a\x00b")
+    else:
+        statement = _build_statement(_checkpoint("a\x00b", mmr_size=10, prev_size=0), key)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(service, "_has_nul", lambda value: False)
+        status, first = _register(client, statement)
+    assert status == 200, first
+    status, again = _register(client, statement)
+    assert status == 200, again
+    assert again["receipt_b64"] == first["receipt_b64"]
+
+
+def test_a_digest_that_reads_as_a_statement_with_a_nul_sub_is_refused(client):
+    # COSE_Sign1 in exactly 32 bytes: {15: {2: "\x00"}} protected, empty payload.
+    digest = bytes.fromhex("d28446a10fa1026100a04054" + "00" * 20)
+    resp = client.post("/register", json={"capsule_id": digest.hex()})
+    assert resp.status_code == 400 and "NUL" in resp.json()["detail"], resp.text
