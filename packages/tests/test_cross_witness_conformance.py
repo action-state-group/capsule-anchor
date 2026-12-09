@@ -29,6 +29,7 @@ import json
 
 import cbor2
 import pytest
+from cll.checkpoint.core import peaks as mmr_peaks
 from capsule_anchor.anchoring.submitters import (
     ACCUMULATOR_FOREIGN,
     ACCUMULATOR_NATIVE_MMR,
@@ -77,6 +78,15 @@ def _peaks_for(seed: str, n: int = 1) -> list[bytes]:
     return [hashlib.sha256(f"{seed}-{i}".encode()).digest() for i in range(n)]
 
 
+def _padded(peaks: list[bytes], size: int) -> list[bytes]:
+    """``peaks`` extended to the peak count of a log of ``size`` nodes, which a
+    native checkpoint's commitment must have (capsule-anchor#171)."""
+    want = len(mmr_peaks(size))
+    if len(peaks) >= want:
+        return list(peaks)
+    return list(peaks) + _peaks_for(f"pad-{peaks[0].hex()[:8]}", want - len(peaks))
+
+
 def _pem(key: Ed25519PrivateKey) -> bytes:
     return key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
 
@@ -98,6 +108,9 @@ def _checkpoint_cose(
     if new_peaks is None:
         new_peaks = _peaks_for(f"{log_id}-{mmr_size}")
     if claims is None:
+        new_peaks = _padded(new_peaks, mmr_size)
+        if prev_size > 0 and prev_peaks is not None:
+            prev_peaks = _padded(prev_peaks, prev_size)
         claims = {
             "kind": _WIRE_KIND,
             "log_size": mmr_size,
@@ -508,11 +521,11 @@ def test_chain_continuity_passes_for_a_correctly_chained_pair(enrolled_key):
     allowlist = _allowlist(pubkey=enrolled_key.public_key().public_bytes_raw())
     peaks1 = _peaks_for("chain-100")
     cp1 = check_checkpoint_wire(
-        _checkpoint_cose(enrolled_key, mmr_size=100, new_peaks=peaks1), allowlist=allowlist
+        _checkpoint_cose(enrolled_key, mmr_size=98, new_peaks=peaks1), allowlist=allowlist
     ).claims
     cp2 = check_checkpoint_wire(
         _checkpoint_cose(
-            enrolled_key, mmr_size=150, prev_size=100, new_peaks=_peaks_for("chain-150"), prev_peaks=peaks1
+            enrolled_key, mmr_size=150, prev_size=98, new_peaks=_peaks_for("chain-150"), prev_peaks=peaks1
         ),
         allowlist=allowlist,
     ).claims
@@ -527,12 +540,12 @@ def test_chain_continuity_flags_fresh_chain_regression(enrolled_key):
     first's log_size/commitment (they look like ANOTHER first checkpoint)."""
     allowlist = _allowlist(pubkey=enrolled_key.public_key().public_bytes_raw())
     cp1 = check_checkpoint_wire(
-        _checkpoint_cose(enrolled_key, mmr_size=100, new_peaks=_peaks_for("chain-100")), allowlist=allowlist
+        _checkpoint_cose(enrolled_key, mmr_size=98, new_peaks=_peaks_for("chain-100")), allowlist=allowlist
     ).claims
     # A "second" checkpoint that is really a fresh chain start (prev_size=0),
     # 15 minutes later, log_size larger but NOT chained from cp1.
     cp2 = check_checkpoint_wire(
-        _checkpoint_cose(enrolled_key, mmr_size=5, prev_size=0, new_peaks=_peaks_for("fresh-chain-5")),
+        _checkpoint_cose(enrolled_key, mmr_size=4, prev_size=0, new_peaks=_peaks_for("fresh-chain-5")),
         allowlist=allowlist,
     ).claims
     report = check_chain_continuity(cp1, cp2)
@@ -543,9 +556,9 @@ def test_chain_continuity_flags_fresh_chain_regression(enrolled_key):
 
 def test_chain_continuity_fails_on_non_increasing_log_size(enrolled_key):
     allowlist = _allowlist(pubkey=enrolled_key.public_key().public_bytes_raw())
-    cp1 = check_checkpoint_wire(_checkpoint_cose(enrolled_key, mmr_size=100), allowlist=allowlist).claims
+    cp1 = check_checkpoint_wire(_checkpoint_cose(enrolled_key, mmr_size=98), allowlist=allowlist).claims
     cp2 = check_checkpoint_wire(
-        _checkpoint_cose(enrolled_key, mmr_size=100, new_peaks=_peaks_for("dup-100")), allowlist=allowlist
+        _checkpoint_cose(enrolled_key, mmr_size=98, new_peaks=_peaks_for("dup-100")), allowlist=allowlist
     ).claims
     report = check_chain_continuity(cp1, cp2)
     assert report.has_failure
@@ -580,7 +593,7 @@ def test_full_pipeline_tie_back_fails_for_an_unregistered_checkpoint(client, enr
     """Negative case: a checkpoint that wire-verifies but was NEVER posted to
     this witness must FAIL the tie-back, not silently pass."""
     cose = _checkpoint_cose(
-        enrolled_key, log_id=_PIPELINE_TEST_LOG_ID, mmr_size=99, new_peaks=_peaks_for("never-posted-99")
+        enrolled_key, log_id=_PIPELINE_TEST_LOG_ID, mmr_size=97, new_peaks=_peaks_for("never-posted-99")
     )
     wire = check_checkpoint_wire(cose, expected_log_id=_PIPELINE_TEST_LOG_ID, expected_grade=None)
     assert not wire.has_failure

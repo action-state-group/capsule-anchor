@@ -43,7 +43,19 @@ that publication for the checkpoint paths.
 **`POST /checkpoints`.** A checkpoint is registered only if all of these hold:
 
 1. **Shape.** The body is a CLL checkpoint (a `CheckpointRecord`, in its JSON or COSE
-   form). Anything else is refused (400).
+   form). Anything else is refused (400). A COSE checkpoint is read in the wire form of
+   `draft-mih-scitt-checkpointed-local-log-04` (no `content_type`, `sub` of the form
+   `iss/logs/<N>`, `commitment` and `prev_commitment` as concatenated peaks, a bstr
+   `consistency_proof`) or in the form of earlier revisions (`content_type`
+   `application/cll-checkpoint+cbor`, `sub` equal to `iss` or `iss#<log_size>`, CBOR peak
+   arrays, a CBOR-map proof). A `/logs/<N>` subject names a log of its own: its state is kept
+   per log, while enrollment and the rate limit stay with `iss`. For a log that is not an
+   enrolled foreign accumulator, both sizes must be complete MMR sizes and `commitment` and
+   `prev_commitment` must have the number of peaks of `log_size` and `prev_size`
+   (capsule-anchor#171). A checkpoint in the -04 encoding must carry a proof exactly when
+   `0 < prev_size < log_size`, and the proof must take `prev_commitment` to `commitment`
+   (checks 6 to 8), whether or not this witness knows the log; a `leaf_count` claim must be the
+   entry count of `log_size` (check 5).
 2. **Signature.** An Ed25519 signature (COSE `-8` or `-19`) verifies under the
    checkpoint's own `key_id`. An ML-DSA-65 or ML-DSA-87 signature (`-49`, `-50`, COSE form
    only) verifies under the public key sent in the `Checkpoint-Key` request header (unpadded
@@ -56,7 +68,8 @@ that publication for the checkpoint paths.
    `consistency_proof` must (a) name, as `prev_size`/`prev_root`, exactly the size and root
    of the last checkpoint this witness accepted for that `log_id`, and (b) carry a proof
    that verifies as extending that state. If either fails it is refused (409): nothing is
-   appended and nothing is signed.
+   appended and nothing is signed. A checkpoint in the -04 encoding is always held to (a),
+   with or without a proof, because the log it names must have moved on from that state.
 4. **Proof required (native logs).** For a native CLL log (see the table below), every
    checkpoint after the first one this witness accepted for its `log_id` must carry a
    `consistency_proof`, except one whose log did not grow (`prev_size` equal to `log_size`),

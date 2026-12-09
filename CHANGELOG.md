@@ -8,6 +8,17 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Added
 
+- **`POST /checkpoints` accepts the CLL -04 checkpoint wire form** (capsule-anchor#170). The
+  protected `content_type` may be absent; the CWT `sub` may be `iss/logs/<N>`, which names a log of
+  its own (state, deduplication and `GET /checkpoints/{log_id}` are per `(iss, sub)`; enrollment and
+  the rate limit stay per `iss`); `commitment` and `prev_commitment` may be the concatenated peaks;
+  `consistency_proof` may be the bstr `[prev_size, log_size, paths, right-peaks]`. A checkpoint in
+  that encoding must carry a proof when its log grew from a non-empty state, the proof is verified
+  from the checkpoint alone (also for a log the service has not seen), and it must extend the state
+  exactly: a proof-less checkpoint of a known log is no longer registered under the `warn` policy.
+  The JSON form and the COSE form accepted before are unchanged. The shared vectors of
+  checkpointed-local-log (`receipt-continuity-vectors`, `service` cases) run unchanged through the
+  endpoint in `packages/tests/test_checkpoint_draft04_wire.py`.
 - **`POST /checkpoints` accepts ML-DSA-65 and ML-DSA-87 checkpoints** (COSE `-49`, `-50`),
   and Ed25519 under `-19`. An unenrolled ML-DSA log sends its public key in the
   `Checkpoint-Key` header; its SHA-256 thumbprint must be the `kid`. Enrolled entries may
@@ -39,6 +50,14 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Changed
 
+- **A native checkpoint's `commitment` and `prev_commitment` must have the peak count of their size**
+  (capsule-anchor#171; CLL -04 checks 3 and 4). A checkpoint whose log did not grow was already
+  held to it. A size that is not a complete MMR size, a commitment with another number of peaks
+  (for example one peak holding the fold of the peaks of a size that has two) and a `prev_commitment`
+  that is empty for a non-empty `prev_size` are refused with 400, on every checkpoint of a native
+  log. Enrolled foreign accumulators and the JSON form are not checked, as before. A tip stored
+  before this change is compared by its folded root only, and keeps whatever commitment it was
+  accepted with.
 - **Checkpoint Receipts carry `cll-continuity` and `iat` as checkpointed-local-log draft -04
   requires.** For a COSE checkpoint, the protected header holds `cll-continuity = [status,
   SHA-256 of the checkpoint's Sig_structure]` under the private-use label -65538 (the

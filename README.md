@@ -212,6 +212,22 @@ above is accepted only with `Content-Type: application/cll-checkpoint+json`, and
 only for a `log_id` enrolled with the JSON wire form (see the enrolled submitters
 above); any other `Content-Type` is parsed as COSE.
 
+A COSE checkpoint is read in the wire form of `draft-mih-scitt-checkpointed-local-log-04` or in the
+form earlier revisions used. The protected `content_type` may be absent or
+`application/cll-checkpoint+cbor`; any other value is refused. The CWT `sub` is `iss`,
+`iss#<log_size>` or `iss/logs/<N>`; in the last form the whole subject is the log's key
+(`log_id`): state, deduplication and `GET /checkpoints/{log_id}` are per log, while enrollment,
+key pinning and the per-submitter rate limit stay with `iss`. A `/logs/<N>` log is read back under the key that signed the checkpoint returned (an unenrolled one under the key it is bound to); only an exact enrolled `log_id` reads under its pin. `commitment` and `prev_commitment`
+are the peaks concatenated, tallest first (or, as before, a CBOR array of them), and
+`consistency_proof` is the bstr `[prev_size, log_size, paths, right-peaks]` (or, as before, a CBOR
+map). A checkpoint in the -04 encoding is held to checks 5 to 8 (an optional `leaf_count` is the entry count of its size; a zero-length `prev_commitment` byte string for a first checkpoint): a log that grew from a non-empty
+state carries a proof that takes `prev_commitment` to `commitment`, verified from the checkpoint
+alone and also for a log this witness has not seen, and any other checkpoint carries none; and
+it is never let through on a missing proof: its `prev_size`/`prev_root` must equal this witness's
+state for the log. For every log that is not an enrolled foreign accumulator, `commitment` and
+`prev_commitment` must have the number of peaks a log of `log_size`, respectively `prev_size`,
+has, and both sizes must be complete MMR sizes; anything else is refused with 400.
+
 Accepts a CLL (Checkpointed Local Log, `draft-mih-scitt-checkpointed-local-log`)
 `CheckpointRecord` verbatim — nothing else. Any other shape is refused with a **named
 400** (`NotACheckpointError`) before any signature check or log write; a checkpoint whose

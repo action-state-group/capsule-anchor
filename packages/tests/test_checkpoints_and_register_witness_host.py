@@ -54,6 +54,7 @@ import time
 
 import cbor2
 import pytest
+from cll.checkpoint.core import peaks as mmr_peaks
 from capsule_anchor.anchoring.service import _COSE_GRADE_LABEL, _CWT_IAT
 from capsule_anchor.app import create_app
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -96,6 +97,27 @@ def _peaks_for(seed: str, n: int = 1) -> list[bytes]:
     these tests never run a real MMR, they only need SOME peak list whose
     fold (:func:`_root_from_peaks`) the server can independently reproduce."""
     return [hashlib.sha256(f"{seed}-{i}".encode()).digest() for i in range(n)]
+
+
+def _peak_count(size: int) -> int:
+    """The number of peaks a log of ``size`` nodes has: the count a native
+    checkpoint's commitment must carry (capsule-anchor#171)."""
+    return len(mmr_peaks(size))
+
+
+def _padded(peaks: list[bytes], size: int) -> list[bytes]:
+    """``peaks`` extended to the count a log of ``size`` nodes has. Most tests
+    need SOME peak list and pass a single synthetic peak whatever the size;
+    a native checkpoint's commitment must have the right count
+    (capsule-anchor#171), so the helper pads it. A test of the count itself
+    passes ``claims=`` and gets exactly what it wrote."""
+    try:
+        want = _peak_count(size)
+    except Exception:  # noqa: BLE001 -- a foreign accumulator's size need not be an MMR size
+        return list(peaks)
+    if len(peaks) >= want:
+        return list(peaks)
+    return list(peaks) + _peaks_for(f"pad-{peaks[0].hex()[:8]}", want - len(peaks))
 
 
 def _pem(key: Ed25519PrivateKey) -> bytes:
@@ -145,6 +167,12 @@ def _checkpoint_cose(
     if new_peaks is None:
         new_peaks = _peaks_for(f"{log_id}-{mmr_size}")
     if claims is None:
+        new_peaks = _padded(new_peaks, mmr_size)
+        if prev_size > 0:
+            prev_peaks = _padded(
+                prev_peaks if prev_peaks is not None else _peaks_for(f"{log_id}-{prev_size}"),
+                prev_size,
+            )
         claims = _checkpoint_claims(
             mmr_size=mmr_size,
             new_peaks=new_peaks,
@@ -255,10 +283,10 @@ def _receipt_protected_header(receipt_b64: str) -> dict:
 
 
 def test_checkpoint_accepted_returns_stamp(client, key):
-    new_peaks = _peaks_for("log-A-100")
-    cose = _checkpoint_cose(key, log_id="log-A", mmr_size=100, new_peaks=new_peaks)
+    new_peaks = _peaks_for("log-A-100", _peak_count(98))
+    cose = _checkpoint_cose(key, log_id="log-A", mmr_size=98, new_peaks=new_peaks)
     expected = _expected_record(
-        log_id="log-A", mmr_size=100, new_peaks=new_peaks, key_id=key.public_key().public_bytes_raw().hex()
+        log_id="log-A", mmr_size=98, new_peaks=new_peaks, key_id=key.public_key().public_bytes_raw().hex()
     )
     status, body = _post_checkpoint(client, cose)
     assert status == 200, body
@@ -404,18 +432,23 @@ def test_malformed_commitment_refused_400(client, key):
 
 def test_prev_size_not_less_than_mmr_size_refused_400(client, key):
     claims = _checkpoint_claims(
-        mmr_size=10, new_peaks=_peaks_for("log-F-10"), prev_size=10, prev_peaks=_peaks_for("log-F-prev")
+        mmr_size=10,
+        new_peaks=_peaks_for("log-F-10", 2),
+        prev_size=10,
+        prev_peaks=_peaks_for("log-F-prev", 2),
     )
     cose = _checkpoint_cose(key, log_id="log-F", mmr_size=10, claims=claims)
     status, body = _post_checkpoint(client, cose)
     assert status == 400
+    # Not the peak count: a log that did not grow must repeat its commitment.
+    assert "must repeat its prev_commitment" in body["detail"]
 
 
 # --- signature verification ---------------------------------------------------
 
 
 def test_invalid_signature_refused_401_and_never_countersigned(client, key):
-    cose = _checkpoint_cose(key, log_id="log-G", mmr_size=100, new_peaks=_peaks_for("log-G-100"))
+    cose = _checkpoint_cose(key, log_id="log-G", mmr_size=98, new_peaks=_peaks_for("log-G-100"))
     tampered = _tamper_payload(
         cose, _checkpoint_claims(mmr_size=999, new_peaks=_peaks_for("log-G-999"))  # tamper after signing
     )
@@ -462,7 +495,7 @@ def test_stateless_no_rollback_check_across_same_log_id(client, key):
     unmodified. This is NOT "no per-log_id state exists" (it does -- see
     checkpoint_witnesses); it is "the state is never consulted to REFUSE a
     proof-less write"."""
-    cose1 = _checkpoint_cose(key, log_id="log-J", mmr_size=100, new_peaks=_peaks_for("log-J-100"))
+    cose1 = _checkpoint_cose(key, log_id="log-J", mmr_size=98, new_peaks=_peaks_for("log-J-100"))
     s1, b1 = _post_checkpoint(client, cose1)
     assert s1 == 200, b1
 
@@ -481,7 +514,7 @@ def test_two_valid_checkpoints_get_distinct_leaves(client, key):
     peaks_10 = _peaks_for("log-K-10")
     cose1 = _checkpoint_cose(key, log_id="log-K", mmr_size=10, new_peaks=peaks_10)
     cose2 = _checkpoint_cose(
-        key, log_id="log-K", mmr_size=20, new_peaks=_peaks_for("log-K-20"),
+        key, log_id="log-K", mmr_size=19, new_peaks=_peaks_for("log-K-20"),
         prev_size=10, prev_peaks=peaks_10, issued_at="2026-08-26T00:10:00Z",
     )
     s1, b1 = _post_checkpoint(client, cose1)
@@ -730,7 +763,7 @@ def test_tampered_signature_under_enrolled_iss_rejects_with_signature_error(clie
     gets checked, not merely "was this well-formed"."""
     _enroll(client, log_id=_TRACE_REGISTRY_LOG_ID, pubkey=agentrust_key.public_key().public_bytes_raw())
     cose = _checkpoint_cose(
-        agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=100,
+        agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=98,
         new_peaks=_peaks_for(f"{_TRACE_REGISTRY_LOG_ID}-100"),
     )
     tampered = _tamper_payload(
@@ -790,7 +823,7 @@ def test_per_submitter_rate_limit_429_independent_of_global_limiter(client, agen
         agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=1, new_peaks=_peaks_for("rl-1"),
     )
     cose2 = _checkpoint_cose(
-        agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=2, new_peaks=_peaks_for("rl-2"),
+        agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=3, new_peaks=_peaks_for("rl-2"),
         prev_size=1, prev_peaks=_peaks_for("rl-1"),
     )
     s1, b1 = _post_checkpoint(client, cose1)
@@ -815,7 +848,7 @@ def test_readback_unknown_log_id_404(client):
 
 
 def test_readback_returns_last_checkpoint_claims_and_receipt(client, key):
-    new_peaks = _peaks_for("log-RB-10")
+    new_peaks = _peaks_for("log-RB-10", _peak_count(10))
     cose = _checkpoint_cose(key, log_id="log-RB", mmr_size=10, new_peaks=new_peaks)
     post_status, post_body = _post_checkpoint(client, cose)
     assert post_status == 200, post_body
@@ -840,7 +873,7 @@ def test_readback_reflects_enrolled_submitters_grade(client, agentrust_key):
     queryable later too (deliverable 1: bytes/claims AND grade)."""
     _enroll(client, log_id=_TRACE_REGISTRY_LOG_ID, pubkey=agentrust_key.public_key().public_bytes_raw())
     cose = _checkpoint_cose(
-        agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=5,
+        agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=4,
         new_peaks=_peaks_for(f"{_TRACE_REGISTRY_LOG_ID}-rb-5"),
     )
     post_status, post_body = _post_checkpoint(client, cose)
@@ -859,14 +892,14 @@ def test_readback_tracks_the_most_recently_witnessed_position(client, key):
     peaks_10 = _peaks_for("log-RB2-10")
     cose1 = _checkpoint_cose(key, log_id="log-RB2", mmr_size=10, new_peaks=peaks_10)
     cose2 = _checkpoint_cose(
-        key, log_id="log-RB2", mmr_size=20, new_peaks=_peaks_for("log-RB2-20"),
+        key, log_id="log-RB2", mmr_size=19, new_peaks=_peaks_for("log-RB2-20"),
         prev_size=10, prev_peaks=peaks_10, issued_at="2026-08-26T00:10:00Z",
     )
     assert _post_checkpoint(client, cose1)[0] == 200
     assert _post_checkpoint(client, cose2)[0] == 200
 
     body = client.get("/checkpoints/log-RB2", headers=signed_read_headers(key, "log-RB2")).json()
-    assert body["mmr_size"] == 20
+    assert body["mmr_size"] == 19
     assert body["equivocations"] == []
 
 
@@ -876,11 +909,11 @@ def test_two_checkpoints_same_position_different_root_flag_equivocation(client, 
     write boundary is a stage-2 follow-up, not this task (see module
     docstring's scope line) -- but the read surface must surface the fork
     loudly, which is the launch claim's proof."""
-    peaks_a = _peaks_for("log-EQ-100-a")
-    peaks_b = _peaks_for("log-EQ-100-b")
-    cose_a = _checkpoint_cose(key, log_id="log-EQ", mmr_size=100, new_peaks=peaks_a)
+    peaks_a = _peaks_for("log-EQ-100-a", _peak_count(98))
+    peaks_b = _peaks_for("log-EQ-100-b", _peak_count(98))
+    cose_a = _checkpoint_cose(key, log_id="log-EQ", mmr_size=98, new_peaks=peaks_a)
     cose_b = _checkpoint_cose(
-        key, log_id="log-EQ", mmr_size=100, new_peaks=peaks_b, issued_at="2026-08-26T00:05:00Z",
+        key, log_id="log-EQ", mmr_size=98, new_peaks=peaks_b, issued_at="2026-08-26T00:05:00Z",
     )
     status_a, body_a = _post_checkpoint(client, cose_a)
     status_b, body_b = _post_checkpoint(client, cose_b)
@@ -894,7 +927,7 @@ def test_two_checkpoints_same_position_different_root_flag_equivocation(client, 
     assert body["root"] == _root_from_peaks(peaks_a).hex()
     assert len(body["equivocations"]) == 1
     eq = body["equivocations"][0]
-    assert eq["mmr_size"] == 100
+    assert eq["mmr_size"] == 98
     assert eq["first"]["root"] == _root_from_peaks(peaks_a).hex()
     assert eq["conflicting"]["root"] == _root_from_peaks(peaks_b).hex()
     assert eq["first"]["entry_hash"] == body_a["entry_hash"]
@@ -905,7 +938,7 @@ def test_resubmitting_the_same_checkpoint_does_not_flag_equivocation(client, key
     """Idempotent resubmission (identical bytes, identical root) at the SAME
     position is NOT a fork -- must stay clean (this is the "single ->
     clean" acceptance case, exercised via the idempotent-resubmit path)."""
-    cose = _checkpoint_cose(key, log_id="log-EQ2", mmr_size=30, new_peaks=_peaks_for("log-EQ2-30"))
+    cose = _checkpoint_cose(key, log_id="log-EQ2", mmr_size=31, new_peaks=_peaks_for("log-EQ2-30"))
     assert _post_checkpoint(client, cose)[0] == 200
     assert _post_checkpoint(client, cose)[0] == 200
 
@@ -925,7 +958,7 @@ def test_equivocation_at_an_older_position_does_not_shadow_the_latest_checkpoint
         key, log_id="log-EQ3", mmr_size=10, new_peaks=peaks_10b, issued_at="2026-08-26T00:05:00Z",
     )
     cose_20 = _checkpoint_cose(
-        key, log_id="log-EQ3", mmr_size=20, new_peaks=_peaks_for("log-EQ3-20"),
+        key, log_id="log-EQ3", mmr_size=19, new_peaks=_peaks_for("log-EQ3-20"),
         prev_size=10, prev_peaks=peaks_10a, issued_at="2026-08-26T00:10:00Z",
     )
     assert _post_checkpoint(client, cose_10a)[0] == 200
@@ -933,7 +966,7 @@ def test_equivocation_at_an_older_position_does_not_shadow_the_latest_checkpoint
     assert _post_checkpoint(client, cose_20)[0] == 200
 
     body = client.get("/checkpoints/log-EQ3", headers=signed_read_headers(key, "log-EQ3")).json()
-    assert body["mmr_size"] == 20
+    assert body["mmr_size"] == 19
     assert len(body["equivocations"]) == 1
     assert body["equivocations"][0]["mmr_size"] == 10
 
@@ -1234,7 +1267,7 @@ def test_cached_receipt_without_a_grade_is_not_reported_with_one(client, agentru
     with a grade it does not sign."""
     _enroll(client, log_id=_TRACE_REGISTRY_LOG_ID, pubkey=agentrust_key.public_key().public_bytes_raw())
     cose = _checkpoint_cose(
-        agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=5, new_peaks=_peaks_for("rename-reg-5"),
+        agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=4, new_peaks=_peaks_for("rename-reg-5"),
     )
     cp = parse_and_verify_checkpoint_cose(cose, allowlist=get_submitters())
     first = client.post("/register", json={"capsule_id": _checkpoint_digest(cp)})

@@ -647,6 +647,10 @@ class SqliteLogStore:
                 self._conn.execute(
                     "ALTER TABLE checkpoint_records ADD COLUMN continuity_grade TEXT"
                 )
+            # The ML-DSA code point of the record's key_id; NULL for Ed25519,
+            # as in every older row.
+            if "key_alg" not in existing_cp_cols:
+                self._conn.execute("ALTER TABLE checkpoint_records ADD COLUMN key_alg INTEGER")
             # Registered checkpoint Signed Statements (see
             # InMemoryLogStore.put_checkpoint_registration). Not pruned with
             # submitted_statements.
@@ -1011,14 +1015,14 @@ class SqliteLogStore:
                 self._conn.execute(
                     "INSERT INTO checkpoint_records (log_id, mmr_size, root, prev_size, "
                     "prev_root, key_id, timestamp, grade, entry_hash, entry_hash_scheme, "
-                    "leaf_index, tree_size, receipt, continuity_grade) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "leaf_index, tree_size, receipt, continuity_grade, key_alg) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         log_id, mmr_size, record["root"], int(record["prev_size"]),
                         record["prev_root"], record["key_id"], record["timestamp"],
                         record.get("grade"), record["entry_hash"], record["entry_hash_scheme"],
                         int(record["leaf_index"]), int(record["tree_size"]), record["receipt"],
-                        record.get("continuity_grade"),
+                        record.get("continuity_grade"), record.get("key_alg"),
                     ),
                 )
                 return False
@@ -1037,7 +1041,7 @@ class SqliteLogStore:
 
     _CHECKPOINT_RECORD_SELECT = (
         "SELECT mmr_size, root, prev_size, prev_root, key_id, timestamp, grade, "
-        "entry_hash, entry_hash_scheme, leaf_index, tree_size, receipt, continuity_grade "
+        "entry_hash, entry_hash_scheme, leaf_index, tree_size, receipt, continuity_grade, key_alg "
         "FROM checkpoint_records"
     )
 
@@ -1049,6 +1053,7 @@ class SqliteLogStore:
             "grade": row[6], "entry_hash": str(row[7]), "entry_hash_scheme": str(row[8]),
             "leaf_index": int(row[9]), "tree_size": int(row[10]), "receipt": bytes(row[11]),
             "continuity_grade": row[12],
+            "key_alg": None if row[13] is None else int(row[13]),
         }
 
     def get_checkpoint_record(self, log_id: str, mmr_size: int) -> dict | None:
@@ -1591,6 +1596,9 @@ class PostgresLogStore:
             self._conn.execute(
                 "ALTER TABLE checkpoint_records ADD COLUMN IF NOT EXISTS continuity_grade TEXT"
             )
+            self._conn.execute(
+                "ALTER TABLE checkpoint_records ADD COLUMN IF NOT EXISTS key_alg INTEGER"
+            )
             self._conn.execute("""
                 CREATE TABLE IF NOT EXISTS checkpoint_statements (
                     statement_id     TEXT PRIMARY KEY,
@@ -2018,15 +2026,15 @@ class PostgresLogStore:
             cur = self._conn.execute(
                 "INSERT INTO checkpoint_records (log_id, mmr_size, root, prev_size, "
                 "prev_root, key_id, timestamp, grade, entry_hash, entry_hash_scheme, "
-                "leaf_index, tree_size, receipt, continuity_grade) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                "leaf_index, tree_size, receipt, continuity_grade, key_alg) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                 "ON CONFLICT (log_id, mmr_size) DO NOTHING",
                 (
                     log_id, mmr_size, record["root"], int(record["prev_size"]),
                     record["prev_root"], record["key_id"], record["timestamp"],
                     record.get("grade"), record["entry_hash"], record["entry_hash_scheme"],
                     int(record["leaf_index"]), int(record["tree_size"]), record["receipt"],
-                    record.get("continuity_grade"),
+                    record.get("continuity_grade"), record.get("key_alg"),
                 ),
             )
             if cur.rowcount:
@@ -2058,7 +2066,7 @@ class PostgresLogStore:
 
     _CHECKPOINT_RECORD_SELECT = (
         "SELECT mmr_size, root, prev_size, prev_root, key_id, timestamp, grade, "
-        "entry_hash, entry_hash_scheme, leaf_index, tree_size, receipt, continuity_grade "
+        "entry_hash, entry_hash_scheme, leaf_index, tree_size, receipt, continuity_grade, key_alg "
         "FROM checkpoint_records"
     )
 
@@ -2070,6 +2078,7 @@ class PostgresLogStore:
             "grade": row[6], "entry_hash": str(row[7]), "entry_hash_scheme": str(row[8]),
             "leaf_index": int(row[9]), "tree_size": int(row[10]), "receipt": bytes(row[11]),
             "continuity_grade": row[12],
+            "key_alg": None if row[13] is None else int(row[13]),
         }
 
     def get_checkpoint_record(self, log_id: str, mmr_size: int) -> dict | None:
