@@ -191,3 +191,10 @@ def test_a_statement_accepted_with_a_nul_still_gets_its_receipt(client, key, mon
     status, again = _register(client, statement)
     assert status == 200, again
     assert again["receipt_b64"] == first["receipt_b64"]
+
+
+def test_a_digest_that_reads_as_a_statement_with_a_nul_sub_is_refused(client):
+    # COSE_Sign1 in exactly 32 bytes: {15: {2: "\x00"}} protected, empty payload.
+    digest = bytes.fromhex("d28446a10fa1026100a04054" + "00" * 20)
+    resp = client.post("/register", json={"capsule_id": digest.hex()})
+    assert resp.status_code == 400 and "NUL" in resp.json()["detail"], resp.text

@@ -11,7 +11,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 - **A NUL in an identifier is refused with a 400** (capsule-anchor#180): U+0000 in a COSE
   checkpoint's CWT `iss` or `sub`, in an `mmr-checkpoint` statement's `log_id`, or in a
   statement's CWT `sub` on `POST /transparency/register-statement`. On Postgres these answered
-  500. A statement already registered on `/transparency/register-statement` still returns its
+  500 (a constant checkpoint `sub` was already refused as a control character). A statement already registered on `/transparency/register-statement` still returns its
   receipt.
 - **Over-long identifiers are refused with a 400** (capsule-anchor#176, #179). A checkpoint
   `log_id` over 1024 bytes of UTF-8, on `POST /checkpoints` in any `sub` form or in an

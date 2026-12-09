@@ -885,7 +885,11 @@ def get_router() -> APIRouter:
             )
         statement_bytes = bytes.fromhex(cid)
         svc = get_service()
-        result = svc.register_signed_statement_full(statement_bytes)
+        try:
+            result = svc.register_signed_statement_full(statement_bytes)
+        except SubjectRefusedError as exc:
+            # 32 bytes can be spelled to read as a statement with a ``sub``.
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return RegisterStatementResponse(
             receipt_b64=base64.b64encode(result.receipt).decode("ascii"),
             entry_hash=result.entry_hash,
