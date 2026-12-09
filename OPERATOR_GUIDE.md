@@ -53,8 +53,8 @@ that publication for the checkpoint paths.
    rate limit stay with `iss`. An empty log (`log_size` 0, zero-length commitments, no proof) is
    accepted. Refused on purpose: `iss#<M>` with `M` other than `log_size` (it is not constant);
    no `sub` or an empty one; U+001F in `iss`; U+0000 (NUL) in `iss`, `sub` or the `issued_at` claim,
-   or in the JSON wire form's `log_id`, `key_id` or `timestamp`, which Postgres text cannot hold,
-   so every store refuses it; a lone surrogate in those three JSON fields; for a `sub` outside `iss`, `iss#<log_size>` and
+   which Postgres text cannot hold, so every store refuses it; in the JSON wire form, U+0000 (NUL)
+   or a lone surrogate in `log_id`, `key_id` or `timestamp`; for a `sub` outside `iss`, `iss#<log_size>` and
    `iss/logs/<N>`, a control character in `iss` or `sub`, a `sub` over 256 bytes of UTF-8,
    or one that is not a CBOR text string; an empty log of an enrolled foreign accumulator; `log_size` 0 in
    the JSON wire form. Whatever the `sub` of a COSE checkpoint, a `log_id` over 1024 bytes of UTF-8 is refused: it is
@@ -131,12 +131,12 @@ its key: a log with a new key starts a new `log_id` or enrolls. Ownership is fir
 keep a `log_id` to yourself, or enroll it, until its first checkpoint is accepted; if
 another key took it first, start a new `log_id` or enroll.
 
-`GET /transparency/statements?subject=` refuses (400) a `subject` that contains U+0000 (NUL).
-
 **Limits on `/transparency/register-statement`.** A statement not yet registered is refused
 (400), with nothing written, when its CWT `sub` is over 1024 bytes of UTF-8 or contains U+0000
 (NUL), or when it is an `mmr-checkpoint` statement whose `log_id` is over that limit, or whose `log_id`,
-`key_id` or `timestamp` contains U+0000 (NUL). One accepted before these limits still returns its receipt when resubmitted. `/transparency/registration-policy` publishes the length limits under
+`key_id` or `timestamp` contains U+0000 (NUL). One accepted before these limits still returns its receipt when resubmitted. That route's lookup,
+`GET /transparency/statements?subject=`, also refuses (400) a `subject` that contains U+0000 (NUL).
+`/transparency/registration-policy` publishes the length limits under
 `acceptance_limits`: `statement_cwt_sub_max_utf8_bytes` (1024), `checkpoint_log_id_max_utf8_bytes`
 (1024) and `checkpoint_constant_sub_max_utf8_bytes` (256, for a checkpoint `sub` other than `iss`,
 `iss#<log_size>` and `iss/logs/<N>`).

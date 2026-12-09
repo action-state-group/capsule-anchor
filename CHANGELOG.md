@@ -17,7 +17,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 - **A NUL in the other stored or queried inputs is refused with a 400** (capsule-anchor#183):
   `key_id` or `timestamp` in an `mmr-checkpoint` statement; the `issued_at` claim of a COSE
   checkpoint; `log_id`, `key_id` or `timestamp` of a JSON checkpoint; `subject` on
-  `GET /transparency/statements`; and `log_id` or `sub` on `GET /checkpoints/{log_id}`. On
+  `GET /transparency/statements`; and `log_id` or `?sub=` on `GET /checkpoints/{log_id}`. On
   Postgres these answered 500. A statement already registered on
   `/transparency/register-statement` still returns its receipt.
 - **A lone surrogate in a JSON checkpoint is refused with a 400** (capsule-anchor#183): in
