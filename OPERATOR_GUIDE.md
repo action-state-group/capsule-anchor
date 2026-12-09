@@ -55,9 +55,10 @@ that publication for the checkpoint paths.
    no `sub` or an empty one; U+001F in `iss`; for a `sub` outside `iss`, `iss#<log_size>` and
    `iss/logs/<N>`, a control character in `iss` or `sub`, a `sub` over 256 bytes of UTF-8,
    or one that is not a CBOR text string; an empty log of an enrolled foreign accumulator; `log_size` 0 in
-   the JSON wire form. Whatever the `sub`, a `log_id` over 1024 bytes of UTF-8 is refused: it is
+   the JSON wire form. Whatever the `sub` of a COSE checkpoint, a `log_id` over 1024 bytes of UTF-8 is refused: it is
    a database index key, and this is an acceptance limit of this witness, not of the draft. A log
-   already held under a longer `log_id` takes no new checkpoint; its stored rows and read-back are
+   already held under a longer `log_id` takes no new COSE checkpoint (the JSON wire form, whose
+   `log_id` you set at enrollment, is unchanged); its stored rows and read-back are
    unchanged. There is no cap on the number of distinct `sub`s per `iss`: an unenrolled
    `iss` costs nothing to make, so such a cap would bound nothing. Stored logs grow with the
    checkpoints accepted, which the rate limits slow but do not cap. For a log that is not an

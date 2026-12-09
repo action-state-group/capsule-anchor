@@ -487,7 +487,7 @@ def create_app() -> FastAPI:
             "acceptance_limits": {
                 "statement_cwt_sub_max_utf8_bytes": MAX_STATEMENT_SUB_BYTES,
                 "checkpoint_log_id_max_utf8_bytes": MAX_LOG_KEY_BYTES,
-                "checkpoint_constant_sub_max_utf8_bytes": MAX_SUB_BYTES,
+                "checkpoint_sub_joined_with_iss_max_utf8_bytes": MAX_SUB_BYTES,
             },
             "signed_statements": {
                 "signature_verified_at_registration": False,

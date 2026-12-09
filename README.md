@@ -431,7 +431,8 @@ Payload shape (JSON, embedded as the COSE_Sign1's payload):
 Checks performed, in order:
 
 1. **Self-consistency** (400 on failure): `prev_size` strictly less than `mmr_size`,
-   `mmr_root` is 64-hex, `log_id`/`key_id`/`timestamp` are non-empty strings.
+   `mmr_root` is 64-hex, `log_id`/`key_id`/`timestamp` are non-empty strings, `log_id` of at most 1024 bytes of UTF-8 (a
+   statement registered before that limit still returns its receipt).
 2. **Witness consistency** (409 on failure, response `detail` explains why): unknown
    `log_id` → accepted and graded `"first-seen"` — honestly, since there is nothing yet to
    be consistent with, no continuity is implied. A `log_id` this service already holds is
@@ -505,8 +506,8 @@ equivocations; the tree heads; public-log receipts and failures; and a subject
 index for Signed Statements.
 
 **A Signed Statement's embedded payload is stored detached by default.**
-`/transparency/register-statement` accepts any COSE_Sign1 up to 64 KB and does
-not verify its signature. When the statement's protected header carries a CWT
+`/transparency/register-statement` accepts any COSE_Sign1 up to 64 KB, within the
+length limits above, and does not verify its signature. When the statement's protected header carries a CWT
 `sub`, the service indexes it under that subject and keeps, of its payload
 (`anchoring/payload_policy.py`):
 

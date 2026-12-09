@@ -128,5 +128,5 @@ def test_the_registration_policy_lists_the_bounds(client):
     assert client.get("/transparency/registration-policy").json()["acceptance_limits"] == {
         "statement_cwt_sub_max_utf8_bytes": 1024,
         "checkpoint_log_id_max_utf8_bytes": 1024,
-        "checkpoint_constant_sub_max_utf8_bytes": 256,
+        "checkpoint_sub_joined_with_iss_max_utf8_bytes": 256,
     }
