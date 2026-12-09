@@ -39,6 +39,18 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Changed
 
+- **Checkpoint Receipts carry `cll-continuity` and `iat` as checkpointed-local-log draft -04
+  requires.** For a COSE checkpoint, the protected header holds `cll-continuity = [status,
+  SHA-256 of the checkpoint's Sig_structure]` under the private-use label -65538 (the
+  placeholder for the label IANA is to assign), replacing the earlier map: status 0 for a
+  log's first checkpoint, status 1 once continuity is checked, and nothing otherwise. `iat`
+  is required in every Receipt. A checkpoint whose log did not grow (`prev_size` equal to
+  `log_size`) is accepted and checked against the state alone. A byte-for-byte resubmission is
+  answered with the earlier Receipt before any check; the same checkpoint signed again, while
+  it still equals the state, is registered with a new `iat` and no `cll-continuity`, and is
+  refused with no Receipt once the state has advanced. New table `checkpoint_statements`
+  (created on start). Accepting the -04 checkpoint wire form, so the draft's vectors run
+  unchanged, is #170 (#168).
 - **The `opentelemetry-api<1.46` bound is now `!=1.46.0`, and the fastapi floor is 0.165.2.**
   opentelemetry-api 1.46.1 restored the positional `get_logger` call that 1.46.0 broke, and
   fastapi 0.165.2 fixed its OpenTelemetry 1.46 compatibility, so only 1.46.0 stays excluded
