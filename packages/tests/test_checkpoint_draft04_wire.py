@@ -506,3 +506,71 @@ def test_a_null_proof_is_not_an_absent_one(producer):
     claims = {**_vector_claims("cp1"), "consistency_proof": None}
     with pytest.raises(NotACheckpointError, match="null"):
         parse_and_verify_checkpoint_cose(_resign(producer, claims))
+
+
+@pytest.mark.parametrize("prev", ["missing", None, cbor2.dumps([]), b"\x00"])
+def test_the_first_checkpoint_of_a_log_has_a_zero_length_prev_commitment_byte_string(prev):
+    key_ = Ed25519PrivateKey.generate()
+    claims = _first()
+    if prev == "missing":
+        del claims["prev_commitment"]
+    else:
+        claims["prev_commitment"] = prev
+    with pytest.raises(NotACheckpointError):
+        parse_and_verify_checkpoint_cose(_stmt(key_, claims))
+
+
+def test_leaf_count_is_checked_when_present(producer):
+    claims = _vector_claims("cp2")
+    assert claims["leaf_count"] == 7
+    parse_and_verify_checkpoint_cose(_resign(producer, claims))
+    for bad in (6, 8, True, "7"):
+        with pytest.raises(NotACheckpointError, match="leaf_count"):
+            parse_and_verify_checkpoint_cose(_resign(producer, {**claims, "leaf_count": bad}))
+
+
+def test_a_proof_followed_by_more_cbor_is_refused(producer):
+    claims = _vector_claims("cp2")
+    padded = {**claims, "consistency_proof": claims["consistency_proof"] + cbor2.dumps(0)}
+    with pytest.raises(NotACheckpointError, match="not valid CBOR"):
+        parse_and_verify_checkpoint_cose(_resign(producer, padded))
+
+
+def test_a_foreign_accumulator_needs_a_commitment_all_the_same(client, key):  # noqa: F811
+    _enroll(client, log_id="https://foreign.example", pubkey=key.public_key().public_bytes_raw())
+    status, body = _post_checkpoint(
+        client,
+        _stmt(
+            key,
+            _first(10, commitment=b""),
+            iss="https://foreign.example",
+            sub="https://foreign.example",
+        ),
+    )
+    assert status == 400 and "empty" in body["detail"], body
+
+
+def test_a_nested_issuer_is_found_by_its_last_logs_suffix():
+    allow = SubmitterAllowlist.from_list([{"log_id": "https://p.example/logs/7", "pubkey_hex": "00" * 32}])
+    assert issuer_of_log_id("https://p.example/logs/7/logs/1", allow).log_id == "https://p.example/logs/7"
+    assert issuer_of_log_id("https://p.example/logs/7", allow).log_id == "https://p.example/logs/7"
+    assert issuer_of_log_id("https://p.example/logs/1", allow) is None
+
+
+def test_a_log_registered_before_its_issuer_was_enrolled_keeps_its_own_key(client, key):  # noqa: F811
+    """``p/logs/1`` is an unenrolled issuer's own log key (the legacy form); enrolling ``p``
+    afterwards must not move its reads to ``p``'s pin."""
+    from .signed_read import signed_read_headers
+
+    log = "https://p.example/logs/1"
+    owner = Ed25519PrivateKey.generate()
+    first = _stmt(owner, _first(), iss=log, sub=log, content_type=_CLL_CONTENT_TYPE)
+    assert _post_checkpoint(client, first)[0] == 200
+    _enroll(
+        client,
+        log_id="https://p.example",
+        pubkey=key.public_key().public_bytes_raw(),
+        accumulator=ACCUMULATOR_NATIVE_MMR,
+    )
+    assert client.get(f"/checkpoints/{log}", headers=signed_read_headers(owner, log)).status_code == 200
+    assert client.get(f"/checkpoints/{log}", headers=signed_read_headers(key, log)).status_code == 403

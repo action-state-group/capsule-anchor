@@ -26,10 +26,12 @@ independently-verified COSE_Sign1 envelope.
 from __future__ import annotations
 
 import hashlib
+import io
 import re
 
 import cbor2
 from cll.checkpoint.core import ConsistencyProof, InvalidArgumentError
+from cll.checkpoint.core import leaf_count as mmr_leaf_count
 from cll.checkpoint.core import peaks as mmr_peaks
 from cll.checkpoint.core import verify_consistency
 
@@ -65,6 +67,9 @@ _DIGEST_LEN = 32
 #: log. This witness accepts one such shape, ``<iss>/logs/<N>``, next to the
 #: older ``iss`` and ``iss#<log_size>`` forms; the whole subject is then the log key.
 _LOG_SUBJECT_SUFFIX = re.compile(r"/logs/[0-9]+")
+#: A key that ends in ``/logs/<N>``: the issuer it may belong to, and the suffix. Greedy, so
+#: it is the LAST such suffix of a nested key that is stripped.
+_SUB_LOG_KEY = re.compile(r"(.+)/logs/[0-9]+")
 
 
 def issuer_of_log_id(log_id: str, allowlist: SubmitterAllowlist | None):
@@ -77,10 +82,8 @@ def issuer_of_log_id(log_id: str, allowlist: SubmitterAllowlist | None):
     entry = allowlist.get(log_id)
     if entry is not None:
         return entry
-    m = _LOG_SUBJECT_SUFFIX.search(log_id)
-    if m is not None and m.end() == len(log_id):
-        return allowlist.get(log_id[: m.start()])
-    return None
+    m = _SUB_LOG_KEY.fullmatch(log_id)
+    return allowlist.get(m.group(1)) if m is not None else None
 
 
 def _peek_unauthenticated_issuer(protected: dict) -> str | None:
@@ -123,6 +126,15 @@ def _root_from_peaks(peak_hashes: list[bytes]) -> bytes:
     return hashes[0]
 
 
+def _loads_exact(raw: bytes):
+    """``cbor2.loads`` that refuses bytes after the first data item."""
+    stream = io.BytesIO(raw)
+    value = cbor2.CBORDecoder(stream).decode()
+    if stream.read(1):
+        raise ValueError("trailing bytes after the CBOR data item")
+    return value
+
+
 def _expected_peaks(size: int) -> int:
     """The number of peaks a log of ``size`` nodes has (0 for the empty log).
     ``NotACheckpointError`` for a size that is not a complete MMR size."""
@@ -132,7 +144,9 @@ def _expected_peaks(size: int) -> int:
         raise NotACheckpointError(f"size {size} is not a valid MMR size") from exc
 
 
-def _decode_commitment(raw, *, what: str, size: int, native: bool) -> tuple[list[bytes], bool]:
+def _decode_commitment(
+    raw, *, what: str, size: int, native: bool, may_be_empty: bool = True
+) -> tuple[list[bytes], bool]:
     """Decode a ``commitment`` or ``prev_commitment`` claim of a log of ``size``
     nodes into its peak hashes, and say whether it used the CLL -04 encoding.
 
@@ -147,6 +161,8 @@ def _decode_commitment(raw, *, what: str, size: int, native: bool) -> tuple[list
     expected = _expected_peaks(size) if native else None
     if not raw:
         peaks = []
+        if not may_be_empty:
+            raise NotACheckpointError(f"{what} is empty")
         if expected:
             raise NotACheckpointError(
                 f"{what} is empty; a log of size {size} has {expected} peaks"
@@ -195,7 +211,7 @@ def _decode_wire_proof(
     checkpoint's sizes, or one that does not take ``prev_commitment`` to
     ``commitment``."""
     try:
-        content = cbor2.loads(bytes(raw))
+        content = _loads_exact(bytes(raw))
     except Exception as exc:  # noqa: BLE001
         raise NotACheckpointError(f"consistency_proof is not valid CBOR: {exc}") from exc
 
@@ -545,7 +561,7 @@ def parse_and_verify_checkpoint_cose(
     # ones a log of its size has.
     native = entry is None or not is_observed_only(entry.grade)
     new_peak_hashes, new_is_04 = _decode_commitment(
-        commitment, what="commitment", size=mmr_size, native=native
+        commitment, what="commitment", size=mmr_size, native=native, may_be_empty=False
     )
     root = _root_from_peaks(new_peak_hashes).hex()
     if prev_commitment or (native and prev_size > 0):
@@ -564,6 +580,18 @@ def parse_and_verify_checkpoint_cose(
     draft04 = native and (
         new_is_04 or prev_is_04 or isinstance(raw_proof, (bytes, bytearray))
     )
+    if draft04 and prev_size == 0 and (
+        not isinstance(claims.get("prev_commitment"), (bytes, bytearray)) or claims["prev_commitment"]
+    ):
+        raise NotACheckpointError(
+            "the first checkpoint of a log (prev_size == 0) has a zero-length prev_commitment byte string"
+        )
+    if draft04 and "leaf_count" in claims:
+        if claims["leaf_count"] != mmr_leaf_count(mmr_size) or isinstance(claims["leaf_count"], bool):
+            raise NotACheckpointError(
+                f"leaf_count {claims['leaf_count']!r} is not the entry count of a log of size {mmr_size} "
+                "(check 5 of the checkpoint checks)"
+            )
     if draft04 and not (new_is_04 and (prev_is_04 or prev_size == 0)):
         # The service compares folds, which do not tell an encoding from
         # another; -04 has one, so a checkpoint is in it throughout or not at all.
@@ -637,16 +665,10 @@ def parse_and_verify_checkpoint_cose(
     log_id = issuer
     if subject in (issuer, f"{issuer}#{mmr_size}"):
         # A legacy log key must not be the key of another issuer's /logs/<N> log.
-        m = _LOG_SUBJECT_SUFFIX.search(issuer)
-        if (
-            allowlist is not None
-            and m is not None
-            and m.end() == len(issuer)
-            and allowlist.get(issuer[: m.start()]) is not None
-        ):
+        m = _SUB_LOG_KEY.fullmatch(issuer)
+        if allowlist is not None and m is not None and allowlist.get(m.group(1)) is not None:
             raise NotACheckpointError(
-                f"issuer {issuer!r} is a /logs/<N> log key of the enrolled submitter "
-                f"{issuer[: m.start()]!r}"
+                f"issuer {issuer!r} is a /logs/<N> log key of the enrolled submitter {m.group(1)!r}"
             )
     elif (
         isinstance(subject, str)

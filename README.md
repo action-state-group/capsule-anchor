@@ -220,7 +220,7 @@ form earlier revisions used. The protected `content_type` may be absent or
 key pinning and the per-submitter rate limit stay with `iss`. `commitment` and `prev_commitment`
 are the peaks concatenated, tallest first (or, as before, a CBOR array of them), and
 `consistency_proof` is the bstr `[prev_size, log_size, paths, right-peaks]` (or, as before, a CBOR
-map). A checkpoint in the -04 encoding is held to checks 6 to 8: a log that grew from a non-empty
+map). A checkpoint in the -04 encoding is held to checks 5 to 8 (an optional `leaf_count` is the entry count of its size; a zero-length `prev_commitment` byte string for a first checkpoint): a log that grew from a non-empty
 state carries a proof that takes `prev_commitment` to `commitment`, verified from the checkpoint
 alone and also for a log this witness has not seen, and any other checkpoint carries none; and
 it is never let through on a missing proof: its `prev_size`/`prev_root` must equal this witness's

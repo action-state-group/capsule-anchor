@@ -54,7 +54,8 @@ that publication for the checkpoint paths.
    `prev_commitment` must have the number of peaks of `log_size` and `prev_size`
    (capsule-anchor#171). A checkpoint in the -04 encoding must carry a proof exactly when
    `0 < prev_size < log_size`, and the proof must take `prev_commitment` to `commitment`
-   (checks 6 to 8), whether or not this witness knows the log.
+   (checks 6 to 8), whether or not this witness knows the log; a `leaf_count` claim must be the
+   entry count of `log_size` (check 5).
 2. **Signature.** An Ed25519 signature (COSE `-8` or `-19`) verifies under the
    checkpoint's own `key_id`. An ML-DSA-65 or ML-DSA-87 signature (`-49`, `-50`, COSE form
    only) verifies under the public key sent in the `Checkpoint-Key` request header (unpadded

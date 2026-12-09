@@ -432,11 +432,16 @@ def test_malformed_commitment_refused_400(client, key):
 
 def test_prev_size_not_less_than_mmr_size_refused_400(client, key):
     claims = _checkpoint_claims(
-        mmr_size=10, new_peaks=_peaks_for("log-F-10"), prev_size=10, prev_peaks=_peaks_for("log-F-prev")
+        mmr_size=10,
+        new_peaks=_peaks_for("log-F-10", 2),
+        prev_size=10,
+        prev_peaks=_peaks_for("log-F-prev", 2),
     )
     cose = _checkpoint_cose(key, log_id="log-F", mmr_size=10, claims=claims)
     status, body = _post_checkpoint(client, cose)
     assert status == 400
+    # Not the peak count: a log that did not grow must repeat its commitment.
+    assert "must repeat its prev_commitment" in body["detail"]
 
 
 # --- signature verification ---------------------------------------------------

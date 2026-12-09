@@ -1253,6 +1253,11 @@ def get_router() -> APIRouter:
                 headers={"Cache-Control": "no-store"},
             )
         entry = issuer_of_log_id(log_id, get_submitters())
+        if entry is not None and entry.log_id != log_id and record.get("grade") is None:
+            # A /logs/<N> key reads under the enrolled issuer's pin only if the log was
+            # registered as that issuer's (its record carries the grade); one registered
+            # before the issuer was enrolled belongs to the key it is bound to.
+            entry = None
         key_headers = request.headers.getlist(KEY_HEADER)
         key, key_alg = _read_key(entry, svc.checkpoint_owner_key(log_id), key_headers)
         try:
