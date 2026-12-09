@@ -1453,7 +1453,9 @@ def test_pg_a_lost_commit_ack_is_not_replayed_and_the_retry_gets_the_receipt(fas
         svc.register_signed_statement_full(_digest("ack-lost"))
     assert two.size() == 1, "the commit had landed"
     committed = two.get_entry(0)
+    stored_receipt = two.get_statement(committed.payload_hash)[0]
     retry = svc.register_signed_statement_full(_digest("ack-lost"))
+    assert retry.receipt == stored_receipt
     assert (retry.leaf_index, retry.tree_size) == (0, 1)
     assert retry.entry_hash == committed.payload_hash, "the receipt of the committed entry"
     assert two.size() == 1, "the retry added no second leaf"
@@ -1502,7 +1504,8 @@ def test_pg_post_checkpoints_with_a_lost_commit_ack_is_refused_then_retried_to_t
     assert record is not None
     committed = two.get_entry(0)
     retry = svc.witness_checkpoint(cp)  # the client's retry: no refusal, no new write
-    assert retry.entry_hash == committed.payload_hash, "the receipt of the committed entry"
+    assert retry.entry_hash == committed.payload_hash
+    assert retry.receipt == record["receipt"], "the receipt stored by the committed write"
     assert two.size() == leaves, "the retry added no entry"
     assert two.get_checkpoint_record("ack-lost-cp", size) == record
 

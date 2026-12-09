@@ -1182,18 +1182,20 @@ class PostgresLogStore:
         again. Inside a writer section the advisory lock went with the old
         session, so the section is marked lost (``_abandon``)."""
         self._abandon()
+        bounded = deadline is not None  # the caller's deadline binds the first attempt too
         if deadline is None:
             deadline = time.monotonic() + RECONNECT_BUDGET_S
         delay = _RECONNECT_BACKOFF_START_S
         first, last = True, None
         while True:
-            # Every attempt, the first aside, starts only while time is left.
+            # Every attempt starts only while time is left (the first of an
+            # unbounded read reconnect always starts).
             # psycopg raises a connect_timeout below 2 s to 2 s, so the first
             # attempt may overrun a nearly spent deadline by that much; a DSN
             # naming several hosts gives each the timeout (Cloud SQL's is one
             # unix socket).
             remaining = deadline - time.monotonic()
-            if not first and remaining <= 0:
+            if remaining <= 0 and (bounded or not first):
                 raise StoreUnavailable(f"the database refused every connection attempt: {last}") from last
             first = False
             try:
@@ -1531,9 +1533,6 @@ class PostgresLogStore:
                     # Nothing is held yet: a connection Cloud SQL closed
                     # while idle, or one refused for a moment, is replaced
                     # within the writer deadline, as every other call does.
-                    if time.monotonic() >= deadline:
-                        self._abandon()  # a lock this session took must not outlive the refusal
-                        raise WriterBusy("the writer deadline passed before the connection could be replaced") from exc
                     self._reconnect(deadline)
                     _take()
             except self._pg.errors.LockNotAvailable as exc:
