@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import time
+from datetime import UTC, datetime, timedelta
 
 import cbor2
 import pytest
@@ -210,7 +211,7 @@ def test_a_resubmission_whose_receipt_was_pruned_is_refused_as_a_duplicate(clien
     _register(client, chain.cp1)
     _register(client, chain.cp2)
     store = get_service()._store  # noqa: SLF001
-    store._statements.clear()  # noqa: SLF001 -- what the retention knob removes
+    store.prune_statements_older_than(datetime.now(UTC) + timedelta(days=1))  # what the retention knob removes
     status, body = _post_checkpoint(client, chain.cp1)
     assert status == 409 and body["detail"]["code"] == "duplicate_statement", body
     # Not log mutation, and the state is untouched: the chain goes on.
@@ -399,7 +400,7 @@ def test_a_pruned_receipt_is_not_replaced_by_a_plain_registration_of_the_digest(
     _register(client, chain.cp1)
     _register(client, chain.cp2)
     svc = get_service()
-    svc._store._statements.clear()  # noqa: SLF001 -- the retention sweep
+    svc._store.prune_statements_older_than(datetime.now(UTC) + timedelta(days=1))  # the retention sweep
     # A plain registration of the same 9-field digest fills the generic key.
     svc.register_signed_statement_full(bytes.fromhex(_checkpoint_digest(_parse(chain.cp1))))
     status, body = _post_checkpoint(client, chain.cp1)
