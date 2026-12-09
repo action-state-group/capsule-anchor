@@ -217,7 +217,7 @@ form earlier revisions used. The protected `content_type` may be absent or
 `application/cll-checkpoint+cbor`; any other value is refused. The CWT `sub` is `iss`,
 `iss#<log_size>` or `iss/logs/<N>`; in the last form the whole subject is the log's key
 (`log_id`): state, deduplication and `GET /checkpoints/{log_id}` are per log, while enrollment,
-key pinning and the per-submitter rate limit stay with `iss`. `commitment` and `prev_commitment`
+key pinning and the per-submitter rate limit stay with `iss`. A `/logs/<N>` log is read back under the key it is bound to (that of its latest checkpoint), like an unenrolled log; only an exact enrolled `log_id` reads under its pin. `commitment` and `prev_commitment`
 are the peaks concatenated, tallest first (or, as before, a CBOR array of them), and
 `consistency_proof` is the bstr `[prev_size, log_size, paths, right-peaks]` (or, as before, a CBOR
 map). A checkpoint in the -04 encoding is held to checks 5 to 8 (an optional `leaf_count` is the entry count of its size; a zero-length `prev_commitment` byte string for a first checkpoint): a log that grew from a non-empty

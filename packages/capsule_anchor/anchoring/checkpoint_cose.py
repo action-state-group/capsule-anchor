@@ -72,20 +72,6 @@ _LOG_SUBJECT_SUFFIX = re.compile(r"/logs/[0-9]+")
 _SUB_LOG_KEY = re.compile(r"(.+)/logs/[0-9]+")
 
 
-def issuer_of_log_id(log_id: str, allowlist: SubmitterAllowlist | None):
-    """The enrolled submitter a log key belongs to: the entry named by the key
-    itself, else the one named by the key without a trailing ``/logs/<N>``.
-    ``None`` when neither is enrolled. Whether a log really belongs to that
-    submitter is for the caller to check against the log's bound key."""
-    if allowlist is None:
-        return None
-    entry = allowlist.get(log_id)
-    if entry is not None:
-        return entry
-    m = _SUB_LOG_KEY.fullmatch(log_id)
-    return allowlist.get(m.group(1)) if m is not None else None
-
-
 def _peek_unauthenticated_issuer(protected: dict) -> str | None:
     """Structurally read the CWT ``iss`` claim out of an ALREADY-DECODED
     protected header, without any signature check.
@@ -539,6 +525,8 @@ def parse_and_verify_checkpoint_cose(
     prev_size = claims.get("prev_size")
     commitment = claims.get("commitment")
     prev_commitment = claims.get("prev_commitment", b"")
+    if prev_commitment is None:
+        prev_commitment = b""  # as before; a -04 first checkpoint is held to a byte string below
     issued_at = claims.get("issued_at")
 
     if not isinstance(mmr_size, int) or isinstance(mmr_size, bool) or mmr_size <= 0:
@@ -587,7 +575,7 @@ def parse_and_verify_checkpoint_cose(
             "the first checkpoint of a log (prev_size == 0) has a zero-length prev_commitment byte string"
         )
     if draft04 and "leaf_count" in claims:
-        if claims["leaf_count"] != mmr_leaf_count(mmr_size) or isinstance(claims["leaf_count"], bool):
+        if type(claims["leaf_count"]) is not int or claims["leaf_count"] != mmr_leaf_count(mmr_size):
             raise NotACheckpointError(
                 f"leaf_count {claims['leaf_count']!r} is not the entry count of a log of size {mmr_size} "
                 "(check 5 of the checkpoint checks)"

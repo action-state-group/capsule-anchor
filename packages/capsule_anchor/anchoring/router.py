@@ -116,7 +116,7 @@ from capsule_anchor.contracts.types import (
 
 from capsule_anchor.public_log import augment_receipt_with_public_log
 
-from .checkpoint_cose import issuer_of_log_id, parse_and_verify_checkpoint_cose
+from .checkpoint_cose import parse_and_verify_checkpoint_cose
 from .checkpoint_read import READ_SIGNATURE_HEADER, READ_TIME_HEADER, ReadRefused, verify_read
 from .checkpoint_json import CLL_CHECKPOINT_JSON_CONTENT_TYPE, parse_and_verify_checkpoint_json
 from .checkpoint_keys import KEY_HEADER, decode_key_header, ml_dsa_thumbprint
@@ -1252,12 +1252,9 @@ def get_router() -> APIRouter:
                 detail=f"log_id {log_id!r} has never been witnessed by POST /checkpoints",
                 headers={"Cache-Control": "no-store"},
             )
-        entry = issuer_of_log_id(log_id, get_submitters())
-        if entry is not None and entry.log_id != log_id and record.get("grade") is None:
-            # A /logs/<N> key reads under the enrolled issuer's pin only if the log was
-            # registered as that issuer's (its record carries the grade); one registered
-            # before the issuer was enrolled belongs to the key it is bound to.
-            entry = None
+        # A /logs/<N> log (CLL -04) is read under the key it is bound to, like an
+        # unenrolled log: only an exact enrolled log_id reads under its pin.
+        entry = get_submitters().get(log_id)
         key_headers = request.headers.getlist(KEY_HEADER)
         key, key_alg = _read_key(entry, svc.checkpoint_owner_key(log_id), key_headers)
         try:

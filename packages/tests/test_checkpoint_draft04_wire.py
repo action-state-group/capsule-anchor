@@ -24,7 +24,6 @@ import pytest
 from capsule_anchor.anchoring import router, service
 from capsule_anchor.anchoring.checkpoint_cose import (
     NotACheckpointError,
-    issuer_of_log_id,
     parse_and_verify_checkpoint_cose,
 )
 from capsule_anchor.anchoring.service import AnchorerService
@@ -267,10 +266,9 @@ def test_a_sub_log_key_that_is_itself_enrolled_is_refused(client, key):  # noqa:
     assert status == 400 and "enrolled submitter" in body["detail"], body
 
 
-def test_a_log_of_an_enrolled_issuer_is_read_under_the_issuers_current_pin(client, key):  # noqa: F811
+def test_a_sub_log_is_read_under_the_key_it_is_bound_to(client, key):  # noqa: F811
     from .signed_read import signed_read_headers
 
-    new = Ed25519PrivateKey.generate()
     log = "https://p.example/logs/1"
     _enroll(
         client,
@@ -281,26 +279,9 @@ def test_a_log_of_an_enrolled_issuer_is_read_under_the_issuers_current_pin(clien
     assert _post_checkpoint(client, _stmt(key, _first(), sub=log))[0] == 200
     full = client.get(f"/checkpoints/{log}", headers=signed_read_headers(key, log))
     assert full.status_code == 200 and "root" in full.json()
-    # Not signed by the issuer: the unsigned answer only.
     assert "root" not in client.get(f"/checkpoints/{log}").json()
-    # The issuer's pin rotates: the new key reads, the retired one no longer does.
-    _enroll(
-        client,
-        log_id="https://p.example",
-        pubkey=new.public_key().public_bytes_raw(),
-        accumulator=ACCUMULATOR_NATIVE_MMR,
-    )
-    assert client.get(f"/checkpoints/{log}", headers=signed_read_headers(new, log)).status_code == 200
-    assert client.get(f"/checkpoints/{log}", headers=signed_read_headers(key, log)).status_code == 403
-
-
-def test_issuer_of_log_id():
-    allow = SubmitterAllowlist.from_list([{"log_id": "https://p.example", "pubkey_hex": "00" * 32}])
-    assert issuer_of_log_id("https://p.example", allow).log_id == "https://p.example"
-    assert issuer_of_log_id("https://p.example/logs/9", allow).log_id == "https://p.example"
-    assert issuer_of_log_id("https://p.example/logs/x", allow) is None
-    assert issuer_of_log_id("https://q.example/logs/9", allow) is None
-    assert issuer_of_log_id("anything", None) is None
+    other = Ed25519PrivateKey.generate()
+    assert client.get(f"/checkpoints/{log}", headers=signed_read_headers(other, log)).status_code == 403
 
 
 # --- peak counts (capsule-anchor#171) -------------------------------------------
@@ -550,13 +531,6 @@ def test_a_foreign_accumulator_needs_a_commitment_all_the_same(client, key):  # 
     assert status == 400 and "empty" in body["detail"], body
 
 
-def test_a_nested_issuer_is_found_by_its_last_logs_suffix():
-    allow = SubmitterAllowlist.from_list([{"log_id": "https://p.example/logs/7", "pubkey_hex": "00" * 32}])
-    assert issuer_of_log_id("https://p.example/logs/7/logs/1", allow).log_id == "https://p.example/logs/7"
-    assert issuer_of_log_id("https://p.example/logs/7", allow).log_id == "https://p.example/logs/7"
-    assert issuer_of_log_id("https://p.example/logs/1", allow) is None
-
-
 def test_a_log_registered_before_its_issuer_was_enrolled_keeps_its_own_key(client, key):  # noqa: F811
     """``p/logs/1`` is an unenrolled issuer's own log key (the legacy form); enrolling ``p``
     afterwards must not move its reads to ``p``'s pin."""
@@ -574,3 +548,11 @@ def test_a_log_registered_before_its_issuer_was_enrolled_keeps_its_own_key(clien
     )
     assert client.get(f"/checkpoints/{log}", headers=signed_read_headers(owner, log)).status_code == 200
     assert client.get(f"/checkpoints/{log}", headers=signed_read_headers(key, log)).status_code == 403
+
+
+def test_a_float_leaf_count_and_a_null_prev_commitment_are_refused_not_a_500(producer):
+    claims = _vector_claims("cp2")
+    with pytest.raises(NotACheckpointError, match="leaf_count"):
+        parse_and_verify_checkpoint_cose(_resign(producer, {**claims, "leaf_count": 7.0}))
+    with pytest.raises(NotACheckpointError):
+        parse_and_verify_checkpoint_cose(_resign(producer, {**claims, "prev_commitment": None}))
