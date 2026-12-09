@@ -44,7 +44,7 @@ that publication for the checkpoint paths.
 
 1. **Shape.** The body is a CLL checkpoint (a `CheckpointRecord`, in its JSON or COSE
    form). Anything else is refused (400). A COSE checkpoint is read in the wire form of
-   `draft-mih-scitt-checkpointed-local-log-04` (no `content_type`, `commitment` and
+   `draft-mih-scitt-checkpointed-local-log-03` (no `content_type`, `commitment` and
    `prev_commitment` as concatenated peaks, a bstr `consistency_proof`) or in the form of earlier revisions (`content_type`
    `application/cll-checkpoint+cbor`, CBOR peak
    arrays, a CBOR-map proof). A log is (`iss`, `sub`) with `sub` constant
@@ -60,7 +60,7 @@ that publication for the checkpoint paths.
    checkpoints accepted, which the rate limits slow but do not cap. For a log that is not an
    enrolled foreign accumulator, both sizes must be complete MMR sizes and `commitment` and
    `prev_commitment` must have the number of peaks of `log_size` and `prev_size`
-   (capsule-anchor#171). A checkpoint in the -04 encoding must carry a proof exactly when
+   (capsule-anchor#171). A checkpoint in the -03 encoding must carry a proof exactly when
    `0 < prev_size < log_size`, and the proof must take `prev_commitment` to `commitment`
    (checks 6 to 8), whether or not this witness knows the log; a `leaf_count` claim must be the
    entry count of `log_size` (check 5).
@@ -76,12 +76,12 @@ that publication for the checkpoint paths.
    `consistency_proof` must (a) name, as `prev_size`/`prev_root`, exactly the size and root
    of the last checkpoint this witness accepted for that `log_id`, and (b) carry a proof
    that verifies as extending that state. If either fails it is refused (409): nothing is
-   appended and nothing is signed. A checkpoint in the -04 encoding is always held to (a),
+   appended and nothing is signed. A checkpoint in the -03 encoding is always held to (a),
    with or without a proof, because the log it names must have moved on from that state.
 4. **Proof required (native logs).** For a native CLL log (see the table below), every
    checkpoint after the first one this witness accepted for its `log_id` must carry a
    `consistency_proof`, except one whose log did not grow (`prev_size` equal to `log_size`) and
-   one that grows from the empty log (`prev_size` 0 in the -04 encoding), which have no proof to
+   one that grows from the empty log (`prev_size` 0 in the -03 encoding), which have no proof to
    carry and are checked against the state alone. Under `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce`, one that
    does not is refused (409, `code: consistency_proof_required`). A node that lost its local
    log state cannot prove it extends what this witness accepted, so it must start a new
@@ -229,7 +229,7 @@ is missing — never silently degraded.
 | `CAPSULE_ANCHOR_STH_REFRESH_INTERVAL` | No | Background STH refresh interval in seconds (default `60`). |
 | `CAPSULE_ANCHOR_ENTRY_RETENTION` | No | Entry-retention window: `unlimited` (default) or a positive integer number of seconds. See "Retention" in §4 "Operate". Defaults to today's behavior — unset changes nothing on upgrade. |
 | `CAPSULE_ANCHOR_ENTRY_RETENTION_SWEEP_INTERVAL` | No | Seconds between background retention sweeps (default `3600`). Only read — and only starts a thread — when `CAPSULE_ANCHOR_ENTRY_RETENTION` is set. |
-| `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF` | No | `off`, `warn` (default) or `enforce`. What `POST /checkpoints` does with a native CLL log's checkpoint that carries no `consistency_proof` when this witness already accepted a checkpoint for its `log_id`. `off` registers it; `warn` registers it and logs a `consistency_proof_required would-refuse` warning with a per-`log_id` count; `enforce` refuses it (409, `code: consistency_proof_required`). A checkpoint whose log did not grow (`prev_size` equal to `log_size`), or one in the -04 encoding that grows from the empty log, carries no proof and is never refused for its absence. An `mmr-checkpoint` statement on `/transparency/register-statement` for a `log_id` already held is refused under every policy. Foreign accumulators and the JSON wire form are never affected. Any other value fails startup. |
+| `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF` | No | `off`, `warn` (default) or `enforce`. What `POST /checkpoints` does with a native CLL log's checkpoint that carries no `consistency_proof` when this witness already accepted a checkpoint for its `log_id`. `off` registers it; `warn` registers it and logs a `consistency_proof_required would-refuse` warning with a per-`log_id` count; `enforce` refuses it (409, `code: consistency_proof_required`). A checkpoint whose log did not grow (`prev_size` equal to `log_size`), or one in the -03 encoding that grows from the empty log, carries no proof and is never refused for its absence. An `mmr-checkpoint` statement on `/transparency/register-statement` for a `log_id` already held is refused under every policy. Foreign accumulators and the JSON wire form are never affected. Any other value fails startup. |
 | `CAPSULE_ANCHOR_CHECKPOINT_SUBMITTERS_FILE` | No | Path to a JSON array of enrolled submitter entries. If absent, the in-package default is used; if empty, all `log_id`s use the open self-asserted-key behavior. |
 | `CAPSULE_ANCHOR_PUBLIC_LOG` | No | `rekor` or `none` (default `none`). Publishes this witness's own STHs to an external public log — see §6 "Plurality" and `docs/architecture/18-public-log-anchor.md`. Refuses to start with `rekor` if the signing key is ephemeral. |
 | `CAPSULE_ANCHOR_REKOR_URL` | No | Rekor instance base URL (default `https://rekor.sigstore.dev`). Only read when `CAPSULE_ANCHOR_PUBLIC_LOG=rekor`. |
