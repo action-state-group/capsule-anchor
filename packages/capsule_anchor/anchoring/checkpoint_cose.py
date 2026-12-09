@@ -75,6 +75,9 @@ _DIGEST_LEN = 32
 #: subject). Any other ``sub`` is keyed as ``iss + LOG_KEY_SEP + sub``.
 #: The longest ``sub``, in UTF-8 bytes, that makes a key of its own that way.
 MAX_SUB_BYTES = 256
+#: The longest such key as a whole (``iss``, the separator and ``sub``), in UTF-8
+#: bytes: it is a database index key, which Postgres bounds.
+MAX_SUB_LOG_KEY_BYTES = 1024
 _LOG_SUBJECT_SUFFIX = re.compile(r"/logs/[0-9]+")
 #: A key that ends in ``/logs/<N>``: the issuer it may belong to, and the suffix. Greedy, so
 #: it is the LAST such suffix of a nested key that is stripped.
@@ -105,17 +108,6 @@ def log_key(issuer: str, subject: str) -> str:
     if _is_logs_subject(issuer, subject):
         return subject
     return f"{issuer}{LOG_KEY_SEP}{subject}"
-
-
-def _require_text_claims(cose_bytes: bytes) -> None:
-    """Refuse a verified statement whose CWT ``iss`` or ``sub`` is not a CBOR text
-    string (``scitt_cose`` reads a byte string as text too)."""
-    from scitt_cose.cose_sign1 import strict_decode
-    from scitt_cose.statement import CWT_ISS, CWT_SUB, HDR_CWT_CLAIMS
-
-    claims = cbor2.loads(bytes(strict_decode(cose_bytes).value[0]))[HDR_CWT_CLAIMS]
-    if not isinstance(claims.get(CWT_ISS), str) or not isinstance(claims.get(CWT_SUB), str):
-        raise NotACheckpointError("CWT iss and subject must be CBOR text strings")
 
 
 def _peek_unauthenticated_issuer(protected: dict) -> str | None:
@@ -535,7 +527,7 @@ def parse_and_verify_checkpoint_cose(
     entry = allowlist.get(unauth_iss) if allowlist is not None and unauth_iss else None
     pubkey_pem, key_id, key_alg = _resolve_verify_key(alg, kid, entry, submitted_key)
 
-    from scitt_cose.statement import parse_signed_statement
+    from scitt_cose.statement import CWT_ISS, CWT_SUB, parse_signed_statement
 
     parsed = parse_signed_statement(cose_bytes, public_key_pem=pubkey_pem)
     if not parsed["signature_verified"]:
@@ -727,10 +719,17 @@ def parse_and_verify_checkpoint_cose(
             raise NotACheckpointError("CWT issuer and subject must not contain control characters")
         if len(subject.encode("utf-8")) > MAX_SUB_BYTES:
             raise NotACheckpointError(f"CWT subject is longer than {MAX_SUB_BYTES} bytes")
-        _require_text_claims(cose_bytes)
         log_id = log_key(issuer, subject)
-    if mmr_size == 0:
-        _require_text_claims(cose_bytes)
+        if len(log_id.encode("utf-8")) > MAX_SUB_LOG_KEY_BYTES:
+            raise NotACheckpointError(
+                f"CWT issuer and subject together are longer than {MAX_SUB_LOG_KEY_BYTES} bytes"
+            )
+    # The forms accepted only since #173 need text iss and sub (-03 check 1);
+    # ``scitt_cose`` reads a byte string as text too, so look at the signed claims.
+    if (mmr_size == 0 or LOG_KEY_SEP in log_id) and not all(
+        isinstance(parsed["claims"].get(label), str) for label in (CWT_ISS, CWT_SUB)
+    ):
+        raise NotACheckpointError("CWT iss and subject must be CBOR text strings")
 
     ids = checkpoint_statement_ids(cose_bytes)
     return {

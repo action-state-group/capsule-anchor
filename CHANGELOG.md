@@ -15,7 +15,10 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   `GET /checkpoints/{iss}?sub={sub}` behind the same signed read; those three forms keep their
   keys. Such a `sub` is a text string of at most 256 bytes without control characters. **Now
   refused:** a COSE `iss` containing U+001F (400), and an `mmr-checkpoint` statement whose
-  `log_id` contains it. README.md lists every refusal kept.
+  `log_id` contains it. README.md lists every refusal kept. **Before upgrading**, check that no
+  stored `log_id` contains U+001F (`SELECT log_id FROM checkpoint_witnesses WHERE log_id LIKE
+  '%' || chr(31) || '%'`; SQLite: `char(31)`): such a row was written under a literal issuer by
+  an earlier version and would be read as an `(iss, sub)` log, so delete it.
 
 - **`POST /checkpoints` accepts the CLL -04 checkpoint wire form** (capsule-anchor#170). The
   protected `content_type` may be absent; the CWT `sub` may be `iss/logs/<N>`, which names a log of

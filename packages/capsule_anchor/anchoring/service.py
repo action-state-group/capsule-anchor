@@ -1967,12 +1967,13 @@ class AnchorerService:
 
     @staticmethod
     def _extends(cp: dict, state: dict) -> bool:
-        """Whether ``cp``'s ``prev_size``/``prev_root`` are ``state``. At size 0
-        the size says it all: ``prev_root`` is then "" while the empty log's stored
-        root is 32 zero bytes."""
-        return cp["prev_size"] == state["mmr_size"] and (
-            cp["prev_size"] == 0 or cp["prev_root"] == state["mmr_root"]
-        )
+        """Whether ``cp``'s ``prev_size``/``prev_root`` are ``state``. A zero-length
+        ``prev_commitment`` at size 0 is parsed as ``prev_root`` "", while the
+        empty log's stored root is 32 zero bytes: those two are the same state.
+        Any other ``prev_root`` must equal the stored one."""
+        if cp["prev_size"] != state["mmr_size"]:
+            return False
+        return cp["prev_root"] == state["mmr_root"] or (cp["prev_size"] == 0 and cp["prev_root"] == "")
 
     def _require_prev_equals_state(self, cp: dict) -> None:
         """Refuse ``cp`` with ``ContinuityMismatchError`` when the state held

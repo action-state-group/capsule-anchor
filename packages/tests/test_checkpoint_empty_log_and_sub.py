@@ -14,6 +14,7 @@ import pytest
 from capsule_anchor.anchoring import router
 from capsule_anchor.anchoring.checkpoint_cose import (
     MAX_SUB_BYTES,
+    MAX_SUB_LOG_KEY_BYTES,
     NotACheckpointError,
     log_key,
     parse_and_verify_checkpoint_cose,
@@ -260,3 +261,21 @@ def test_the_mmr_checkpoint_statement_path_cannot_write_a_sub_log_key():
     )
     with pytest.raises(CheckpointPayloadError, match="U\\+001F"):
         parse_checkpoint_payload(payload)
+
+
+@pytest.mark.parametrize(
+    "prev_size,prev_root,extends",
+    [(0, "", True), (0, "00" * 32, True), (0, "ab" * 32, False), (4, "", False)],
+)
+def test_only_the_empty_root_extends_the_empty_log(prev_size, prev_root, extends):
+    state = {"mmr_size": 0, "mmr_root": "00" * 32}
+    assert AnchorerService._extends({"prev_size": prev_size, "prev_root": prev_root}, state) is extends
+
+
+def test_a_sub_log_key_is_bounded_as_a_whole(client, key):  # noqa: F811
+    iss = "i" * (MAX_SUB_LOG_KEY_BYTES - 10)
+    status, body = _post_checkpoint(client, _stmt(key, _first(4), iss=iss, sub="s" * 9))
+    assert status == 200, body
+    status, body = _post_checkpoint(client, _stmt(key, _first(4), iss=iss, sub="s" * 10))
+    assert status == 400 and "together" in body["detail"], body
+
