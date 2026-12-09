@@ -9,6 +9,8 @@ refusal it keeps, is exercised here.
 
 from __future__ import annotations
 
+import json
+
 import cbor2
 import pytest
 from capsule_anchor.anchoring import router
@@ -19,6 +21,7 @@ from capsule_anchor.anchoring.checkpoint_cose import (
     log_key,
     parse_and_verify_checkpoint_cose,
 )
+from capsule_anchor.anchoring.checkpoint_json import parse_and_verify_checkpoint_json
 from capsule_anchor.anchoring.service import (
     LOG_KEY_SEP,
     AnchorerService,
@@ -35,6 +38,7 @@ from scitt_cose.statement import CWT_ISS, CWT_SUB, HDR_CWT_CLAIMS
 from .signed_read import signed_read_headers
 from .test_checkpoint_continuity import _CLL_CONTENT_TYPE, _post_checkpoint, _receipt_protected_header
 from .test_checkpoint_draft04_wire import _concat, _first, _stmt
+from .test_checkpoint_json import _allowlist, _checkpoint
 from .test_checkpoints_and_register_witness_host import _enroll, _pem, key  # noqa: F401 -- fixture
 
 _ISS = "https://p.example"
@@ -279,3 +283,28 @@ def test_a_sub_log_key_is_bounded_as_a_whole(client, key):  # noqa: F811
     status, body = _post_checkpoint(client, _stmt(key, _first(4), iss=iss, sub="s" * 10))
     assert status == 400 and "together" in body["detail"], body
 
+
+
+# --- the forms that are not the CLL wire form keep refusing size 0 --------------
+
+
+def test_the_json_wire_form_refuses_an_empty_log():
+    key_ = Ed25519PrivateKey.generate()
+    allowlist = _allowlist(log_id="log-A", pubkey_hex=key_.public_key().public_bytes_raw().hex())
+    body = json.dumps(_checkpoint(key_, log_id="log-A", mmr_size=0)).encode()
+    with pytest.raises(NotACheckpointError, match="mmr_size must be a positive integer"):
+        parse_and_verify_checkpoint_json(body, allowlist=allowlist)
+
+
+def test_the_mmr_checkpoint_statement_refuses_an_empty_log():
+    payload = {
+        "artifact_type": "mmr-checkpoint",
+        "log_id": "log-A",
+        "key_id": "k",
+        "mmr_root": "0" * 64,
+        "mmr_size": 0,
+        "prev_size": 0,
+        "timestamp": "2026-10-13T00:00:00Z",
+    }
+    with pytest.raises(CheckpointPayloadError, match="mmr_size must be a positive integer"):
+        parse_checkpoint_payload(json.dumps(payload).encode())
