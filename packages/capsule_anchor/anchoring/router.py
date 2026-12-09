@@ -131,6 +131,7 @@ from .service import (
     LogKeyMismatchError,
     NotACheckpointError,
     RollbackError,
+    SubjectTooLongError,
 )
 from .submitters import SubmitterAllowlist
 
@@ -789,6 +790,9 @@ def get_router() -> APIRouter:
         Idempotent: submitting the same signing act twice (including a
         signature-malleated twin) returns the original receipt.
 
+        400 for a statement not yet registered whose CWT ``sub``, or whose
+        ``mmr-checkpoint`` payload ``log_id``, is over 1024 bytes of UTF-8.
+
         A statement whose payload self-declares ``artifact_type: mmr-checkpoint``
         additionally goes through the checkpoint witness surface: 400 if the
         checkpoint payload is malformed, 409 if this witness already holds a
@@ -814,7 +818,7 @@ def get_router() -> APIRouter:
         svc = get_service()
         try:
             result = svc.register_signed_statement_full(statement_bytes)
-        except CheckpointPayloadError as exc:
+        except (CheckpointPayloadError, SubjectTooLongError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RollbackError as exc:
             # A later mmr-checkpoint for a log_id this witness already holds:

@@ -16,7 +16,6 @@ import pytest
 from capsule_anchor.anchoring import router
 from capsule_anchor.anchoring.checkpoint_cose import (
     MAX_SUB_BYTES,
-    MAX_SUB_LOG_KEY_BYTES,
     NotACheckpointError,
     log_key,
     parse_and_verify_checkpoint_cose,
@@ -24,6 +23,7 @@ from capsule_anchor.anchoring.checkpoint_cose import (
 from capsule_anchor.anchoring.checkpoint_json import parse_and_verify_checkpoint_json
 from capsule_anchor.anchoring.service import (
     LOG_KEY_SEP,
+    MAX_LOG_KEY_BYTES,
     AnchorerService,
     CheckpointPayloadError,
     parse_checkpoint_payload,
@@ -277,12 +277,11 @@ def test_only_the_empty_root_extends_the_empty_log(prev_size, prev_root, extends
 
 
 def test_a_sub_log_key_is_bounded_as_a_whole(client, key):  # noqa: F811
-    iss = "i" * (MAX_SUB_LOG_KEY_BYTES - 10)
+    iss = "i" * (MAX_LOG_KEY_BYTES - 10)
     status, body = _post_checkpoint(client, _stmt(key, _first(4), iss=iss, sub="s" * 9))
     assert status == 200, body
     status, body = _post_checkpoint(client, _stmt(key, _first(4), iss=iss, sub="s" * 10))
-    assert status == 400 and "together" in body["detail"], body
-
+    assert status == 400 and str(MAX_LOG_KEY_BYTES) in body["detail"], body
 
 
 # --- the forms that are not the CLL wire form keep refusing size 0 --------------

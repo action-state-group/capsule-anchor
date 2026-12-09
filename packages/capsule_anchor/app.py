@@ -447,9 +447,12 @@ def create_app() -> FastAPI:
         checks a receipt with nothing but this response and the key it names
         (capsule-anchor#124). RFC 9943 Section 5.1.1 leaves the encoding of a
         registration policy to the operator; the vocabulary is RFC 9942's."""
+        from capsule_anchor.anchoring.checkpoint_cose import MAX_SUB_BYTES
         from capsule_anchor.anchoring.router import get_service
         from capsule_anchor.anchoring.service import (
+            MAX_LOG_KEY_BYTES,
             MAX_STATEMENT_BYTES,
+            MAX_STATEMENT_SUB_BYTES,
             consistency_proof_rules,
             receipt_rules,
             sth_rules,
@@ -481,6 +484,12 @@ def create_app() -> FastAPI:
             leaves.append("a countersignature, to the webhook a countersign request names")
         return {
             "statement_max_bytes": MAX_STATEMENT_BYTES,
+            "acceptance_limits": {
+                "statement_cwt_sub_max_utf8_bytes": MAX_STATEMENT_SUB_BYTES,
+                "checkpoint_log_id_max_utf8_bytes": MAX_LOG_KEY_BYTES,
+                "checkpoint_constant_sub_max_utf8_bytes": MAX_SUB_BYTES,
+                "checkpoint_constant_sub": "a sub other than iss, iss#<log_size> and iss/logs/<N>",
+            },
             "signed_statements": {
                 "signature_verified_at_registration": False,
                 "issuer_binding": "open: any issuer may register; a receipt attests inclusion, not issuer identity",

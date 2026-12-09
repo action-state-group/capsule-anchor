@@ -54,8 +54,12 @@ that publication for the checkpoint paths.
    accepted. Refused on purpose: `iss#<M>` with `M` other than `log_size` (it is not constant);
    no `sub` or an empty one; U+001F in `iss`; for a `sub` outside `iss`, `iss#<log_size>` and
    `iss/logs/<N>`, a control character in `iss` or `sub`, a `sub` over 256 bytes of UTF-8,
-   `iss` and `sub` over 1023 bytes together, or one that is not a CBOR text string; an empty log of an enrolled foreign accumulator; `log_size` 0 in
-   the JSON wire form. There is no cap on the number of distinct `sub`s per `iss`: an unenrolled
+   or one that is not a CBOR text string; an empty log of an enrolled foreign accumulator; `log_size` 0 in
+   the JSON wire form. Whatever the `sub` of a COSE checkpoint, a `log_id` over 1024 bytes of UTF-8 is refused: it is
+   a database index key, and this is an acceptance limit of this witness, not of the draft. A log
+   already held under a longer `log_id` takes no new COSE checkpoint (the JSON wire form, whose
+   `log_id` you set at enrollment, is unchanged); its stored rows and read-back are
+   unchanged. There is no cap on the number of distinct `sub`s per `iss`: an unenrolled
    `iss` costs nothing to make, so such a cap would bound nothing. Stored logs grow with the
    checkpoints accepted, which the rate limits slow but do not cap. For a log that is not an
    enrolled foreign accumulator, both sizes must be complete MMR sizes and `commitment` and
@@ -124,6 +128,14 @@ checkpoint for the `log_id` signed by any other key is refused (403,
 its key: a log with a new key starts a new `log_id` or enrolls. Ownership is first come, so
 keep a `log_id` to yourself, or enroll it, until its first checkpoint is accepted; if
 another key took it first, start a new `log_id` or enroll.
+
+**Length limits on `/transparency/register-statement`.** A statement not yet registered is
+refused (400), with nothing written, when its CWT `sub` is over 1024 bytes of UTF-8, or when it is
+an `mmr-checkpoint` statement whose `log_id` is. One accepted before these limits still returns
+its receipt when resubmitted. `/transparency/registration-policy` publishes the limits under
+`acceptance_limits`: `statement_cwt_sub_max_utf8_bytes` (1024), `checkpoint_log_id_max_utf8_bytes`
+(1024) and `checkpoint_constant_sub_max_utf8_bytes` (256, for a checkpoint `sub` other than `iss`,
+`iss#<log_size>` and `iss/logs/<N>`).
 
 **Signed Statements on `/transparency/register-statement`: embedded payloads.** A statement
 up to 64 KB is registered; its signature is not verified. When it names a CWT `sub`, it is

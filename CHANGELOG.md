@@ -6,6 +6,17 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Over-long identifiers are refused with a 400** (capsule-anchor#176, #179). A checkpoint
+  `log_id` over 1024 bytes of UTF-8, on `POST /checkpoints` in any `sub` form or in an
+  `mmr-checkpoint` statement, and a statement's CWT `sub` over 1024 bytes on
+  `POST /transparency/register-statement`. On Postgres a key too long to index used to answer 429
+  "the log is busy". A statement registered before the limits still returns its receipt; a log
+  held under a longer `log_id` takes no new checkpoint. The limits are in
+  `GET /transparency/registration-policy` (`acceptance_limits`). An `mmr-checkpoint` payload with
+  a lone surrogate in `log_id`, `key_id` or `timestamp` is a 400 as well.
+
 ### Added
 
 - **`POST /checkpoints` accepts an empty-log checkpoint and any constant CWT `sub`**

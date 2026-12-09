@@ -236,9 +236,10 @@ Refused, each on purpose (400):
   witness does not accept one.
 - No `sub`, or an empty one.
 - U+001F in `iss`, which joins the two parts of a `log_id`.
+- A `log_id` over 1024 bytes of UTF-8, in any row of the table. This is an acceptance limit of
+  this witness, not of the draft: the `log_id` is a database index key.
 - For a `sub` of the last row: a control character in `iss` or `sub`; a `sub` longer than 256
-  bytes of UTF-8, or `iss` and `sub` over 1023 bytes together (bounds on what each log stores
-  and indexes); `iss` or `sub` that is not a CBOR text string. The text-string rule applies to
+  bytes of UTF-8; `iss` or `sub` that is not a CBOR text string. The text-string rule applies to
   an empty-log checkpoint too.
 - An empty log of an enrolled foreign accumulator: this witness only observes its commitment, and
   it is not a CLL log with an empty state.
@@ -385,6 +386,10 @@ unchanged behavior. `entry_hash` doubles as the CT leaf preimage hex
 whichever scheme minted that entry — historical leaves keep the scheme they were minted
 with; only new registrations of a parseable COSE_Sign1 move to `sig_structure`.
 
+**Length limit on `sub`.** A statement whose CWT `sub` is over 1024 bytes of UTF-8 is refused
+(400) and nothing is written: the `sub` is indexed for `GET /transparency/statements?subject=`.
+A statement registered before this limit still returns its receipt when resubmitted.
+
 **Dual-lookup window.** Resubmitting bytes that were registered before this migration
 (under the legacy full-envelope scheme) still returns the original receipt: on a
 new-scheme cache miss, the service falls back to a legacy-scheme lookup before deciding a
@@ -426,7 +431,8 @@ Payload shape (JSON, embedded as the COSE_Sign1's payload):
 Checks performed, in order:
 
 1. **Self-consistency** (400 on failure): `prev_size` strictly less than `mmr_size`,
-   `mmr_root` is 64-hex, `log_id`/`key_id`/`timestamp` are non-empty strings.
+   `mmr_root` is 64-hex, `log_id`/`key_id`/`timestamp` are non-empty strings, `log_id` of at most 1024 bytes of UTF-8 (a
+   statement registered before that limit still returns its receipt).
 2. **Witness consistency** (409 on failure, response `detail` explains why): unknown
    `log_id` → accepted and graded `"first-seen"` — honestly, since there is nothing yet to
    be consistent with, no continuity is implied. A `log_id` this service already holds is
@@ -500,8 +506,8 @@ equivocations; the tree heads; public-log receipts and failures; and a subject
 index for Signed Statements.
 
 **A Signed Statement's embedded payload is stored detached by default.**
-`/transparency/register-statement` accepts any COSE_Sign1 up to 64 KB and does
-not verify its signature. When the statement's protected header carries a CWT
+`/transparency/register-statement` accepts any COSE_Sign1 up to 64 KB, within the
+length limits above, and does not verify its signature. When the statement's protected header carries a CWT
 `sub`, the service indexes it under that subject and keeps, of its payload
 (`anchoring/payload_policy.py`):
 
