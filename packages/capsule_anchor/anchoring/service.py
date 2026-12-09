@@ -414,6 +414,19 @@ _CHECKPOINT_REQUIRED_FIELDS = (
 #: path that can name a log by free text may contain it.
 LOG_KEY_SEP = "\x1f"
 
+#: The longest checkpoint log key (``log_id``), in UTF-8 bytes, whatever form
+#: it was named in. It is part of database index keys, which Postgres bounds.
+MAX_LOG_KEY_BYTES = 1024
+
+#: The longest CWT ``sub``, in UTF-8 bytes, of a Signed Statement: the subject
+#: index's primary key holds it. A ``POST /checkpoints`` statement is bounded by
+#: its log key instead, and its ``sub`` may be a few bytes longer than that.
+MAX_STATEMENT_SUB_BYTES = 1024
+
+
+class SubjectTooLongError(ValueError):
+    """A Signed Statement's CWT ``sub`` is too long to index (400)."""
+
 
 class CheckpointPayloadError(ValueError):
     """A statement self-declared ``artifact_type: mmr-checkpoint`` but its
@@ -566,6 +579,10 @@ def parse_checkpoint_payload(payload: bytes | None) -> dict | None:
         raise CheckpointPayloadError("log_id must be a non-empty string")
     if LOG_KEY_SEP in log_id:
         raise CheckpointPayloadError("log_id must not contain U+001F")
+    # JSON can spell a lone surrogate, which no store can hold.
+    for name, value in (("log_id", log_id), ("key_id", key_id), ("timestamp", timestamp)):
+        if isinstance(value, str) and any("\ud800" <= c <= "\udfff" for c in value):
+            raise CheckpointPayloadError(f"{name} must be valid Unicode text")
     if not isinstance(key_id, str) or not key_id:
         raise CheckpointPayloadError("key_id must be a non-empty string")
     if (
@@ -1739,6 +1756,23 @@ class AnchorerService:
             # Not cached: a genuinely new signing act. If it's a checkpoint,
             # validate it against the log's last witnessed state BEFORE any
             # append/countersignature -- never co-sign a rollback or fork.
+            # The length bounds come after the lookup, so a statement accepted
+            # before them still gets its receipt, and before any write.
+            if (
+                checkpoint_continuity is None
+                and subject is not None
+                and len(subject.encode("utf-8")) > MAX_STATEMENT_SUB_BYTES
+            ):
+                raise SubjectTooLongError(
+                    f"CWT subject is longer than {MAX_STATEMENT_SUB_BYTES} bytes of UTF-8"
+                )
+            if (
+                checkpoint_fields is not None
+                and len(checkpoint_fields["log_id"].encode("utf-8")) > MAX_LOG_KEY_BYTES
+            ):
+                raise CheckpointPayloadError(
+                    f"log_id is longer than {MAX_LOG_KEY_BYTES} bytes of UTF-8"
+                )
             witness_status: str | None = None
             if checkpoint_fields is not None:
                 witness_status = self._check_checkpoint_consistency(checkpoint_fields)

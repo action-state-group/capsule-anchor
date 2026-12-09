@@ -236,9 +236,10 @@ Refused, each on purpose (400):
   witness does not accept one.
 - No `sub`, or an empty one.
 - U+001F in `iss`, which joins the two parts of a `log_id`.
+- A `log_id` over 1024 bytes of UTF-8, in any row of the table. This is an acceptance limit of
+  this witness, not of the draft: the `log_id` is a database index key.
 - For a `sub` of the last row: a control character in `iss` or `sub`; a `sub` longer than 256
-  bytes of UTF-8, or `iss` and `sub` over 1023 bytes together (bounds on what each log stores
-  and indexes); `iss` or `sub` that is not a CBOR text string. The text-string rule applies to
+  bytes of UTF-8; `iss` or `sub` that is not a CBOR text string. The text-string rule applies to
   an empty-log checkpoint too.
 - An empty log of an enrolled foreign accumulator: this witness only observes its commitment, and
   it is not a CLL log with an empty state.
@@ -384,6 +385,10 @@ unchanged behavior. `entry_hash` doubles as the CT leaf preimage hex
 (`SHA256(0x00 || bytes.fromhex(entry_hash))` is the leaf a monitor recomputes) for
 whichever scheme minted that entry — historical leaves keep the scheme they were minted
 with; only new registrations of a parseable COSE_Sign1 move to `sig_structure`.
+
+**Length limit on `sub`.** A statement whose CWT `sub` is over 1024 bytes of UTF-8 is refused
+(400) and nothing is written: the `sub` is indexed for `GET /transparency/statements?subject=`.
+A statement registered before this limit still returns its receipt when resubmitted.
 
 **Dual-lookup window.** Resubmitting bytes that were registered before this migration
 (under the legacy full-envelope scheme) still returns the original receipt: on a

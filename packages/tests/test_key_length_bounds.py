@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: Apache-2.0
+"""capsule-anchor#176, #179: over-long log keys and statement subjects.
+
+Both are database index keys. Unbounded, Postgres refused the insert and the
+client was told 429 "the log is busy"; they are refused with a 400 that names
+the bound. Random text, so Postgres cannot compress an accepted key to fit.
+"""
+
+from __future__ import annotations
+
+import base64
+import secrets
+
+import pytest
+from capsule_anchor.anchoring import router, service
+from capsule_anchor.app import create_app
+from fastapi.testclient import TestClient
+
+from .test_checkpoint_continuity import _post_checkpoint
+from .test_checkpoint_draft04_wire import _first, _stmt
+from .test_checkpoint_witness import _build_statement, _checkpoint
+from .test_checkpoints_and_register_witness_host import key  # noqa: F401 -- fixture
+
+_BOUND = 1024
+
+
+@pytest.fixture()
+def client(monkeypatch) -> TestClient:
+    monkeypatch.setattr(router, "_POST_LIMITER", router._SlidingWindowLimiter(max_calls=1000, window_s=60.0))
+    return TestClient(create_app())
+
+
+def _text(n: int) -> str:
+    return secrets.token_urlsafe(n)[:n]
+
+
+def _register(client, statement: bytes) -> tuple[int, dict]:
+    resp = client.post(
+        "/transparency/register-statement",
+        json={"signed_statement_b64": base64.b64encode(statement).decode("ascii")},
+    )
+    return resp.status_code, resp.json()
+
+
+def _tree_size(client) -> int:
+    return client.get("/anchor/sth").json()["tree_size"]
+
+
+# Each form a COSE checkpoint names its log by, as (iss, sub) whose log_id is
+# ``n`` bytes long.
+_FORMS = {
+    "iss": lambda n: (iss := _text(n), iss),
+    "iss#size": lambda n: (iss := _text(n), f"{iss}#4"),
+    "logs": lambda n: (iss := _text(n - 7), f"{iss}/logs/1"),
+    "logs-digits": lambda n: ("a", "a/logs/" + "".join(secrets.choice("0123456789") for _ in range(n - 7))),
+    "constant-sub": lambda n: (_text(n - 5), "log7"),
+    "multibyte": lambda n: (iss := "é" * (n // 2) + "a" * (n % 2), iss),
+}
+
+
+@pytest.mark.parametrize("form", _FORMS)
+def test_a_checkpoint_log_id_is_bounded_in_every_form(client, key, form):  # noqa: F811
+    iss, sub = _FORMS[form](_BOUND)
+    status, body = _post_checkpoint(client, _stmt(key, _first(4), iss=iss, sub=sub))
+    assert status == 200, body
+    for n in (_BOUND + 1, 8000):
+        iss, sub = _FORMS[form](n)
+        before = _tree_size(client)
+        status, body = _post_checkpoint(client, _stmt(key, _first(4), iss=iss, sub=sub))
+        assert status == 400 and str(_BOUND) in body["detail"], body
+        assert _tree_size(client) == before
+
+
+def test_an_mmr_checkpoint_log_id_is_bounded(client, key):  # noqa: F811
+    def statement(log_id):
+        return _build_statement(_checkpoint(log_id, mmr_size=10, prev_size=0), key)
+
+    status, body = _register(client, statement(_text(_BOUND)))
+    assert status == 200, body
+    for log_id in (_text(_BOUND + 1), _text(8000), "é" * 512 + "a"):
+        before = _tree_size(client)
+        status, body = _register(client, statement(log_id))
+        assert status == 400 and str(_BOUND) in body["detail"], body
+        assert _tree_size(client) == before
+
+
+@pytest.mark.parametrize("field", ["log_id", "key_id", "timestamp"])
+def test_an_mmr_checkpoint_with_a_lone_surrogate_is_refused(client, key, field):  # noqa: F811
+    payload = _checkpoint("log-s", mmr_size=10, prev_size=0)
+    payload[field] = "\ud800"
+    status, body = _register(client, _build_statement(payload, key))
+    assert status == 400 and field in body["detail"], body
+
+
+def test_a_statement_sub_is_bounded(client, key):  # noqa: F811
+    def statement(sub):
+        return _stmt(key, {"n": 1}, iss="a", sub=sub)
+
+    status, body = _register(client, statement(_text(_BOUND)))
+    assert status == 200, body
+    for sub in (_text(_BOUND + 1), _text(8000), "é" * 512 + "a"):
+        before = _tree_size(client)
+        status, body = _register(client, statement(sub))
+        assert status == 400 and str(_BOUND) in body["detail"], body
+        assert _tree_size(client) == before
+        assert client.get("/transparency/statements", params={"subject": sub}).json()["entries"] == []
+
+
+@pytest.mark.parametrize("what", ["sub", "log_id"])
+def test_a_statement_accepted_before_the_bound_still_gets_its_receipt(client, key, monkeypatch, what):  # noqa: F811
+    long = _text(_BOUND + 100)
+    if what == "sub":
+        statement = _stmt(key, {"n": 1}, iss="a", sub=long)
+        bound = "MAX_STATEMENT_SUB_BYTES"
+    else:
+        statement = _build_statement(_checkpoint(long, mmr_size=10, prev_size=0), key)
+        bound = "MAX_LOG_KEY_BYTES"
+    with monkeypatch.context() as earlier:
+        earlier.setattr(service, bound, 2000)
+        status, first = _register(client, statement)
+    assert status == 200, first
+    status, again = _register(client, statement)
+    assert status == 200, again
+    assert again["receipt_b64"] == first["receipt_b64"]
+
+
+def test_the_registration_policy_lists_the_bounds(client):
+    assert client.get("/transparency/registration-policy").json()["acceptance_limits"] == {
+        "statement_cwt_sub_max_utf8_bytes": 1024,
+        "checkpoint_log_id_max_utf8_bytes": 1024,
+        "checkpoint_constant_sub_max_utf8_bytes": 256,
+    }

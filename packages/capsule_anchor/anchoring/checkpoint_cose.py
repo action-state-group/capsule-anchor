@@ -46,6 +46,7 @@ from .checkpoint_keys import (
 )
 from .service import (
     LOG_KEY_SEP,
+    MAX_LOG_KEY_BYTES,
     CheckpointSignatureError,
     NotACheckpointError,
     checkpoint_statement_ids,
@@ -75,9 +76,6 @@ _DIGEST_LEN = 32
 #: subject). Any other ``sub`` is keyed as ``iss + LOG_KEY_SEP + sub``.
 #: The longest ``sub``, in UTF-8 bytes, that makes a key of its own that way.
 MAX_SUB_BYTES = 256
-#: The longest such key as a whole (``iss``, the separator and ``sub``), in UTF-8
-#: bytes: it is a database index key, which Postgres bounds.
-MAX_SUB_LOG_KEY_BYTES = 1024
 _LOG_SUBJECT_SUFFIX = re.compile(r"/logs/[0-9]+")
 #: A key that ends in ``/logs/<N>``: the issuer it may belong to, and the suffix. Greedy, so
 #: it is the LAST such suffix of a nested key that is stripped.
@@ -720,10 +718,11 @@ def parse_and_verify_checkpoint_cose(
         if len(subject.encode("utf-8")) > MAX_SUB_BYTES:
             raise NotACheckpointError(f"CWT subject is longer than {MAX_SUB_BYTES} bytes")
         log_id = log_key(issuer, subject)
-        if len(log_id.encode("utf-8")) > MAX_SUB_LOG_KEY_BYTES:
-            raise NotACheckpointError(
-                f"CWT issuer and subject together are longer than {MAX_SUB_LOG_KEY_BYTES} bytes"
-            )
+    # Every form: the key is `iss`, the `/logs/<N>` sub, or both joined.
+    if len(log_id.encode("utf-8")) > MAX_LOG_KEY_BYTES:
+        raise NotACheckpointError(
+            f"the log_id that CWT iss and subject name is longer than {MAX_LOG_KEY_BYTES} bytes of UTF-8"
+        )
     # The forms accepted only since #173 need text iss and sub (-03 check 1);
     # ``scitt_cose`` reads a byte string as text too, so look at the signed claims.
     if (mmr_size == 0 or LOG_KEY_SEP in log_id) and not all(
