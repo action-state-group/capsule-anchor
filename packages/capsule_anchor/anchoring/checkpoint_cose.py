@@ -580,6 +580,8 @@ def parse_and_verify_checkpoint_cose(
         raise NotACheckpointError("prev_commitment must be a CBOR byte string or empty")
     if not isinstance(issued_at, str):
         raise NotACheckpointError("issued_at must be a string (ISO 8601)")
+    if "\x00" in issued_at:
+        raise NotACheckpointError("issued_at must not contain U+0000 (NUL)")
 
     # A foreign accumulator is only observed, never checked for internal
     # consistency; every other log is native and its commitments must be the

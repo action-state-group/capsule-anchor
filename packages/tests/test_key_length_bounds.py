@@ -14,11 +14,14 @@ import secrets
 import pytest
 from capsule_anchor.anchoring import router, service
 from capsule_anchor.app import create_app
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
 from .pg_isolation import TEST_DATABASE_URL
 from .test_checkpoint_continuity import _post_checkpoint
 from .test_checkpoint_draft04_wire import _first, _stmt
+from .test_checkpoint_json import _allowlist
+from .test_checkpoint_json import _checkpoint as _json_checkpoint
 from .test_checkpoint_witness import _build_statement, _checkpoint
 from .test_checkpoints_and_register_witness_host import key  # noqa: F401 -- fixture
 
@@ -178,19 +181,23 @@ def test_a_statement_with_a_nul_is_refused(client, key, what):  # noqa: F811
 
 
 @pytest.mark.skipif(TEST_DATABASE_URL is not None, reason="Postgres never held a NUL")
-@pytest.mark.parametrize("what", ["sub", "log_id"])
+@pytest.mark.parametrize("what", ["sub", "log_id", "key_id", "timestamp"])
 def test_a_statement_accepted_with_a_nul_still_gets_its_receipt(client, key, monkeypatch, what):  # noqa: F811
     if what == "sub":
         statement = _stmt(key, {"n": 1}, iss="a", sub="a\x00b")
     else:
-        statement = _build_statement(_checkpoint("a\x00b", mmr_size=10, prev_size=0), key)
+        payload = _checkpoint("log-n", mmr_size=10, prev_size=0)
+        payload[what] = "a\x00b"
+        statement = _build_statement(payload, key)
     with monkeypatch.context() as earlier:
         earlier.setattr(service, "_has_nul", lambda value: False)
         status, first = _register(client, statement)
     assert status == 200, first
+    before = _tree_size(client)
     status, again = _register(client, statement)
     assert status == 200, again
     assert again["receipt_b64"] == first["receipt_b64"]
+    assert _tree_size(client) == before
 
 
 def test_a_digest_that_reads_as_a_statement_with_a_nul_sub_is_refused(client):
@@ -198,3 +205,57 @@ def test_a_digest_that_reads_as_a_statement_with_a_nul_sub_is_refused(client):
     digest = bytes.fromhex("d28446a10fa1026100a04054" + "00" * 20)
     resp = client.post("/register", json={"capsule_id": digest.hex()})
     assert resp.status_code == 400 and "NUL" in resp.json()["detail"], resp.text
+
+
+# capsule-anchor#183: every other input that reaches Postgres text.
+
+
+def _assert_nul_refused(status: int, body: dict, field: str) -> None:
+    assert status == 400, body
+    assert field in body["detail"] and "U+0000 (NUL)" in body["detail"], body
+
+
+@pytest.mark.parametrize("field", ["key_id", "timestamp"])
+def test_an_mmr_checkpoint_with_a_nul_is_refused(client, key, field):  # noqa: F811
+    payload = _checkpoint("log-n", mmr_size=10, prev_size=0)
+    payload[field] = "a\x00b"
+    before = _grown_log(client, key)
+    _assert_nul_refused(*_register(client, _build_statement(payload, key)), field)
+    assert _tree_size(client) == before
+
+
+def test_a_cose_checkpoint_with_a_nul_issued_at_is_refused(client, key):  # noqa: F811
+    before = _grown_log(client, key)
+    claims = {**_first(4), "issued_at": "a\x00b"}
+    status, body = _post_checkpoint(client, _stmt(key, claims, iss="a", sub="a"))
+    _assert_nul_refused(status, body, "issued_at")
+    assert _tree_size(client) == before
+
+
+def test_a_statements_query_with_a_nul_subject_is_refused(client):
+    resp = client.get("/transparency/statements", params={"subject": "a\x00b"})
+    _assert_nul_refused(resp.status_code, resp.json(), "subject")
+
+
+@pytest.mark.parametrize(
+    "url, field",
+    [("/checkpoints/a%00b", "log_id"), ("/checkpoints/a%00b?sub=s", "log_id"), ("/checkpoints/a?sub=a%00b", "sub")],
+)
+def test_a_checkpoint_read_with_a_nul_is_refused(client, url, field):
+    resp = client.get(url)
+    _assert_nul_refused(resp.status_code, resp.json(), field)
+    assert resp.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.parametrize("field", ["log_id", "key_id", "timestamp"])
+def test_a_json_checkpoint_with_a_nul_is_refused(client, key, monkeypatch, field):  # noqa: F811
+    signer = Ed25519PrivateKey.generate()
+    log_id = "a\x00b" if field == "log_id" else "log-j"
+    allowlist = _allowlist(log_id=log_id, pubkey_hex=signer.public_key().public_bytes_raw().hex())
+    monkeypatch.setattr(router, "_SUBMITTERS", allowlist)
+    overrides = {} if field == "log_id" else {field: "a\x00b"}
+    cp = _json_checkpoint(signer, log_id=log_id, mmr_size=4, **overrides)
+    before = _grown_log(client, key)
+    resp = client.post("/checkpoints", json=cp, headers={"Content-Type": "application/cll-checkpoint+json"})
+    _assert_nul_refused(resp.status_code, resp.json(), field)
+    assert _tree_size(client) == before

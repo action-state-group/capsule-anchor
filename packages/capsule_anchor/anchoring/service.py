@@ -1765,8 +1765,10 @@ class AnchorerService:
             # any write. Postgres text holds no NUL.
             if checkpoint_continuity is None and subject is not None and _has_nul(subject):
                 raise SubjectRefusedError("CWT sub must not contain U+0000 (NUL)")
-            if checkpoint_fields is not None and _has_nul(checkpoint_fields["log_id"]):
-                raise CheckpointPayloadError("log_id must not contain U+0000 (NUL)")
+            if checkpoint_fields is not None:
+                for name in ("log_id", "key_id", "timestamp"):
+                    if _has_nul(checkpoint_fields[name]):
+                        raise CheckpointPayloadError(f"{name} must not contain U+0000 (NUL)")
             if (
                 checkpoint_continuity is None
                 and subject is not None

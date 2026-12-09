@@ -167,6 +167,10 @@ def parse_and_verify_checkpoint_json(json_bytes: bytes, *, allowlist: SubmitterA
         raise NotACheckpointError("timestamp must be a non-empty string")
     if not isinstance(signature, str) or not signature:
         raise NotACheckpointError("signature must be a non-empty string")
+    # Postgres text holds no NUL; these three are stored.
+    for name, value in (("log_id", log_id), ("key_id", key_id), ("timestamp", timestamp)):
+        if "\x00" in value:
+            raise NotACheckpointError(f"{name} must not contain U+0000 (NUL)")
     try:
         signature_bytes = bytes.fromhex(signature)
     except ValueError as exc:
