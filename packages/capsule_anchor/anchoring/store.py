@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import math
 import sqlite3
 import threading
 import time
@@ -1187,12 +1186,13 @@ class PostgresLogStore:
             deadline = time.monotonic() + RECONNECT_BUDGET_S
         delay = _RECONNECT_BACKOFF_START_S
         while True:
-            # psycopg raises a connect_timeout below 2 s to 2 s: one attempt
-            # may overrun a nearly spent deadline by that much.
+            # psycopg raises a connect_timeout below 2 s to 2 s: the first
+            # attempt may overrun a nearly spent deadline by that much; later
+            # attempts start only while time is left (the check below).
             remaining = deadline - time.monotonic()
             try:
                 self._conn = self._pg.connect(
-                    self._database_url, autocommit=True, connect_timeout=max(2, math.ceil(remaining))
+                    self._database_url, autocommit=True, connect_timeout=max(2, int(remaining))
                 )
                 return
             except self._pg.OperationalError as exc:
@@ -1524,6 +1524,8 @@ class PostgresLogStore:
                     # Nothing is held yet: a connection Cloud SQL closed
                     # while idle, or one refused for a moment, is replaced
                     # within the writer deadline, as every other call does.
+                    if time.monotonic() >= deadline:
+                        raise WriterBusy("the writer deadline passed before the connection could be replaced") from exc
                     self._reconnect(deadline)
                     _take()
             except self._pg.errors.LockNotAvailable as exc:

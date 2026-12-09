@@ -110,8 +110,9 @@ def create_app() -> FastAPI:
 
     # capsule-anchor#167: the database refused or dropped every connection
     # attempt within the reconnect budget (a Cloud SQL maintenance): 503 with
-    # Retry-After on every route, /health included -- never a bare 500. A
-    # request that reaches here wrote nothing (a write is never replayed).
+    # Retry-After on every route, /health included -- never a bare 500. The
+    # failure is at a read or at the first connection of a write; a write
+    # inside the writer section is never replayed (WriterBusy, 429).
     @app.exception_handler(StoreUnavailable)
     async def _store_unavailable(_request: Request, exc: StoreUnavailable) -> JSONResponse:
         return JSONResponse(
@@ -424,6 +425,8 @@ def create_app() -> FastAPI:
                 sth = svc.get_sth()
                 result["latest_sth_timestamp"] = sth.timestamp.isoformat()
                 result["latest_root_hash"] = sth.root_hash
+            except StoreUnavailable:
+                raise  # the database went away between the two reads: 503, not a healthy answer
             except Exception:  # noqa: BLE001, S110
                 pass
         # [capsule-anchor-rekor-rail] step 4: surfaced only when the rail is
