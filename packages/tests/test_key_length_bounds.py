@@ -9,6 +9,7 @@ the bound. Random text, so Postgres cannot compress an accepted key to fit.
 from __future__ import annotations
 
 import base64
+import json
 import secrets
 
 import pytest
@@ -258,4 +259,23 @@ def test_a_json_checkpoint_with_a_nul_is_refused(client, key, monkeypatch, field
     before = _grown_log(client, key)
     resp = client.post("/checkpoints", json=cp, headers={"Content-Type": "application/cll-checkpoint+json"})
     _assert_nul_refused(resp.status_code, resp.json(), field)
+    assert _tree_size(client) == before
+
+
+@pytest.mark.parametrize("field", ["log_id", "key_id", "timestamp"])
+def test_a_json_checkpoint_with_a_lone_surrogate_is_refused(client, key, monkeypatch, field):  # noqa: F811
+    signer = Ed25519PrivateKey.generate()
+    log_id = "a\ud800" if field == "log_id" else "log-j"
+    allowlist = _allowlist(log_id=log_id, pubkey_hex=signer.public_key().public_bytes_raw().hex())
+    monkeypatch.setattr(router, "_SUBMITTERS", allowlist)
+    overrides = {} if field == "log_id" else {field: "a\ud800"}
+    cp = _json_checkpoint(signer, log_id=log_id, mmr_size=4, **overrides)
+    before = _grown_log(client, key)
+    resp = client.post(
+        "/checkpoints",
+        content=json.dumps(cp).encode(),  # ASCII: the surrogate travels as an escape
+        headers={"Content-Type": "application/cll-checkpoint+json"},
+    )
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"] == f"{field} must be valid Unicode text"
     assert _tree_size(client) == before

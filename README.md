@@ -211,7 +211,8 @@ The body is a COSE_Sign1 checkpoint (the default wire form). The JSON form shown
 above is accepted only with `Content-Type: application/cll-checkpoint+json`, and
 only for a `log_id` enrolled with the JSON wire form (see the enrolled submitters
 above); any other `Content-Type` is parsed as COSE.
-In the JSON form, a `log_id`, `key_id` or `timestamp` that contains U+0000 (NUL) is refused (400).
+In the JSON form, a `log_id`, `key_id` or `timestamp` that contains U+0000 (NUL) or a
+lone surrogate is refused (400).
 
 A COSE checkpoint is read in the wire form of `draft-mih-scitt-checkpointed-local-log-03` or in the
 form earlier revisions used. The protected `content_type` may be absent or

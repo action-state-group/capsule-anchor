@@ -41,7 +41,13 @@ from __future__ import annotations
 
 import json
 
-from .service import CheckpointSignatureError, NotACheckpointError, _checkpoint_digest
+from .service import (
+    CheckpointSignatureError,
+    NotACheckpointError,
+    _checkpoint_digest,
+    _has_nul,
+    _has_surrogate,
+)
 from .submitters import (
     _JSON_CHECKPOINT_ALL_FIELDS,
     _JSON_CHECKPOINT_SIGNATURE_FIELD,
@@ -167,10 +173,13 @@ def parse_and_verify_checkpoint_json(json_bytes: bytes, *, allowlist: SubmitterA
         raise NotACheckpointError("timestamp must be a non-empty string")
     if not isinstance(signature, str) or not signature:
         raise NotACheckpointError("signature must be a non-empty string")
-    # Postgres text holds no NUL; these three are stored.
+    # These three are stored, and Postgres text holds neither a NUL nor a lone
+    # surrogate, which JSON can spell.
     for name, value in (("log_id", log_id), ("key_id", key_id), ("timestamp", timestamp)):
-        if "\x00" in value:
+        if _has_nul(value):
             raise NotACheckpointError(f"{name} must not contain U+0000 (NUL)")
+        if _has_surrogate(value):
+            raise NotACheckpointError(f"{name} must be valid Unicode text")
     try:
         signature_bytes = bytes.fromhex(signature)
     except ValueError as exc:

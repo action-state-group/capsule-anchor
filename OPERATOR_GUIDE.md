@@ -54,7 +54,7 @@ that publication for the checkpoint paths.
    accepted. Refused on purpose: `iss#<M>` with `M` other than `log_size` (it is not constant);
    no `sub` or an empty one; U+001F in `iss`; U+0000 (NUL) in `iss`, `sub` or the `issued_at` claim,
    or in the JSON wire form's `log_id`, `key_id` or `timestamp`, which Postgres text cannot hold,
-   so every store refuses it; for a `sub` outside `iss`, `iss#<log_size>` and
+   so every store refuses it; a lone surrogate in those three JSON fields; for a `sub` outside `iss`, `iss#<log_size>` and
    `iss/logs/<N>`, a control character in `iss` or `sub`, a `sub` over 256 bytes of UTF-8,
    or one that is not a CBOR text string; an empty log of an enrolled foreign accumulator; `log_size` 0 in
    the JSON wire form. Whatever the `sub` of a COSE checkpoint, a `log_id` over 1024 bytes of UTF-8 is refused: it is

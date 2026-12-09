@@ -366,6 +366,10 @@ def _has_nul(value: str) -> bool:
     return "\x00" in value
 
 
+def _has_surrogate(value: str) -> bool:
+    return any("\ud800" <= c <= "\udfff" for c in value)
+
+
 def _legacy_entry_hash(statement_bytes: bytes) -> str:
     return hashlib.sha256(statement_bytes).hexdigest()
 
@@ -585,7 +589,7 @@ def parse_checkpoint_payload(payload: bytes | None) -> dict | None:
         raise CheckpointPayloadError("log_id must not contain U+001F")
     # JSON can spell a lone surrogate, which no store can hold.
     for name, value in (("log_id", log_id), ("key_id", key_id), ("timestamp", timestamp)):
-        if isinstance(value, str) and any("\ud800" <= c <= "\udfff" for c in value):
+        if isinstance(value, str) and _has_surrogate(value):
             raise CheckpointPayloadError(f"{name} must be valid Unicode text")
     if not isinstance(key_id, str) or not key_id:
         raise CheckpointPayloadError("key_id must be a non-empty string")
