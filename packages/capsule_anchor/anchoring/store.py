@@ -1185,17 +1185,24 @@ class PostgresLogStore:
         if deadline is None:
             deadline = time.monotonic() + RECONNECT_BUDGET_S
         delay = _RECONNECT_BACKOFF_START_S
+        first, last = True, None
         while True:
-            # psycopg raises a connect_timeout below 2 s to 2 s: the first
-            # attempt may overrun a nearly spent deadline by that much; later
-            # attempts start only while time is left (the check below).
+            # Every attempt, the first aside, starts only while time is left.
+            # psycopg raises a connect_timeout below 2 s to 2 s, so the first
+            # attempt may overrun a nearly spent deadline by that much; a DSN
+            # naming several hosts gives each the timeout (Cloud SQL's is one
+            # unix socket).
             remaining = deadline - time.monotonic()
+            if not first and remaining <= 0:
+                raise StoreUnavailable(f"the database refused every connection attempt: {last}") from last
+            first = False
             try:
                 self._conn = self._pg.connect(
                     self._database_url, autocommit=True, connect_timeout=max(2, int(remaining))
                 )
                 return
             except self._pg.OperationalError as exc:
+                last = exc
                 if time.monotonic() + delay >= deadline:
                     raise StoreUnavailable(f"the database refused every connection attempt: {exc}") from exc
             time.sleep(delay)
@@ -1525,6 +1532,7 @@ class PostgresLogStore:
                     # while idle, or one refused for a moment, is replaced
                     # within the writer deadline, as every other call does.
                     if time.monotonic() >= deadline:
+                        self._abandon()  # a lock this session took must not outlive the refusal
                         raise WriterBusy("the writer deadline passed before the connection could be replaced") from exc
                     self._reconnect(deadline)
                     _take()

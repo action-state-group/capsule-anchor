@@ -1451,12 +1451,12 @@ def test_pg_a_lost_commit_ack_is_not_replayed_and_the_retry_gets_the_receipt(fas
     one._conn = wrapped  # noqa: SLF001
     with pytest.raises(WriterBusy):
         svc.register_signed_statement_full(_digest("ack-lost"))
-    inserts = wrapped.inserts
     assert two.size() == 1, "the commit had landed"
+    committed = two.get_entry(0)
     retry = svc.register_signed_statement_full(_digest("ack-lost"))
-    assert retry.leaf_index == 0
-    assert two.size() == 1, "the retry returned the existing receipt, no second leaf"
-    assert wrapped.inserts == inserts, "the retry wrote nothing"
+    assert (retry.leaf_index, retry.tree_size) == (0, 1)
+    assert retry.entry_hash == committed.payload_hash, "the receipt of the committed entry"
+    assert two.size() == 1, "the retry added no second leaf"
 
 
 def _checkpoint_fixture(name):
@@ -1496,13 +1496,14 @@ def test_pg_post_checkpoints_with_a_lost_commit_ack_is_refused_then_retried_to_t
     one._conn = wrapped  # noqa: SLF001
     with pytest.raises(WriterBusy):
         svc.witness_checkpoint(cp)
-    inserts, leaves = wrapped.inserts, two.size()
-    assert two.get_checkpoint_witness("ack-lost-cp")["mmr_size"] == size, "the commit had landed"
+    leaves = two.size()
+    assert leaves == 1 and two.get_checkpoint_witness("ack-lost-cp")["mmr_size"] == size, "the commit had landed"
     record = two.get_checkpoint_record("ack-lost-cp", size)
     assert record is not None
-    svc.witness_checkpoint(cp)  # the client's retry: no refusal, no new write
-    assert two.size() == leaves
-    assert wrapped.inserts == inserts
+    committed = two.get_entry(0)
+    retry = svc.witness_checkpoint(cp)  # the client's retry: no refusal, no new write
+    assert retry.entry_hash == committed.payload_hash, "the receipt of the committed entry"
+    assert two.size() == leaves, "the retry added no entry"
     assert two.get_checkpoint_record("ack-lost-cp", size) == record
 
 
