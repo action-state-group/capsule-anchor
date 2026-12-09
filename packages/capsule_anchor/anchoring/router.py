@@ -1252,21 +1252,9 @@ def get_router() -> APIRouter:
                 detail=f"log_id {log_id!r} has never been witnessed by POST /checkpoints",
                 headers={"Cache-Control": "no-store"},
             )
-        owner = svc.checkpoint_owner_key(log_id)
         entry = issuer_of_log_id(log_id, get_submitters())
-        if entry is not None and entry.log_id != log_id:
-            # A /logs/<N> log of an enrolled submitter is read under the
-            # submitter's key only while the log is bound to it: a log that was
-            # registered before the issuer was enrolled belongs to its own key.
-            pinned = (
-                entry.pubkey.hex()
-                if entry.alg is None
-                else ml_dsa_thumbprint(entry.alg, entry.pubkey).hex()
-            )
-            if owner is None or owner[0] != pinned:
-                entry = None
         key_headers = request.headers.getlist(KEY_HEADER)
-        key, key_alg = _read_key(entry, owner, key_headers)
+        key, key_alg = _read_key(entry, svc.checkpoint_owner_key(log_id), key_headers)
         try:
             signed = verify_read(
                 log_id,

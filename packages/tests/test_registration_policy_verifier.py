@@ -354,6 +354,46 @@ def test_a_checkpoint_entry_rebuilds_from_the_policy_alone(client):
     _verify_receipt(policy, pub, digest, reg)
 
 
+def test_a_draft_04_checkpoint_entry_rebuilds_from_the_policy_alone(client):
+    """The same, for the CLL -04 form: ``log_id`` is the ``/logs/<N>`` subject and the
+    commitment is the concatenated peaks."""
+    from .test_checkpoint_draft04_wire import _first, _post_checkpoint, _stmt
+
+    key = Ed25519PrivateKey.generate()
+    cose = _stmt(key, _first(4), sub="https://p.example/logs/1")
+    status, reg = _post_checkpoint(client, cose)
+    assert status == 200, reg
+    policy = client.get("/transparency/registration-policy").json()
+    rules = policy["receipts"]["entry"]["checkpoint_record"]
+    assert "/logs/" in rules["from_cose"] and "concatenated" in rules["fold"]
+
+    def fold(raw: bytes) -> str:
+        hashes = [raw[i : i + 32] for i in range(0, len(raw), 32)]  # 32 times the peak count of its size
+        while len(hashes) > 1:
+            right, left = hashes.pop(), hashes.pop()
+            hashes.append(hashlib.sha256(right + left).digest())
+        return hashes[0].hex()
+
+    protected_bstr, _unprotected, payload, _signature = cbor2.loads(cose).value
+    claims = cbor2.loads(payload)
+    cwt = cbor2.loads(protected_bstr)[15]
+    assert cwt[2] == f"{cwt[1]}/logs/1"
+    record = {
+        "v": 1,
+        "kind": "mmr_checkpoint",
+        "log_id": cwt[2],
+        "mmr_size": claims["log_size"],
+        "root": fold(claims["commitment"]),
+        "prev_size": claims["prev_size"],
+        "prev_root": "",
+        "key_id": key.public_key().public_bytes_raw().hex(),
+        "timestamp": claims["issued_at"],
+    }
+    encoded = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    digest = hashlib.sha256(encoded).digest()
+    assert _entry(policy, digest, reg["entry_hash_scheme"]).hex() == reg["entry_hash"]
+
+
 def test_an_encoded_empty_commitment_folds_to_zero_bytes(client):
     """``checkpoint_record.fold``: an encoded empty array gives 32 zero bytes, as the service's
     own decode and fold do."""

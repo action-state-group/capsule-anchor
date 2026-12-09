@@ -834,7 +834,7 @@ def receipt_rules() -> dict:
                 "U+FFFF), so the bytes are ASCII",
                 "from_cose": (
                     "the statement's payload is a CBOR claims map. v: 1; kind: \"mmr_checkpoint\"; log_id: the "
-                    "CWT iss; mmr_size: claims log_size; prev_size: claims prev_size; root: lowercase hex of the "
+                    "CWT sub when it is the CWT iss followed by /logs/ and digits (CLL -04), else the CWT iss; mmr_size: claims log_size; prev_size: claims prev_size; root: lowercase hex of the "
                     "fold of claims commitment; prev_root: the same over claims prev_commitment (see fold); key_id: for Ed25519 (alg -8, -19) lowercase hex of the raw 32-byte key the signature was "
                     "checked under (an enrolled log's pinned key, else the kid), and for ML-DSA (-49, -50) of the "
                     "kid, the SHA-256 thumbprint of the key (RFC 9679, RFC 9964), so key_id alone does not say which of "
@@ -845,7 +845,10 @@ def receipt_rules() -> dict:
                     "commitment and prev_commitment are CBOR byte strings whose content is itself a CBOR array "
                     "of 32-byte peak hashes: decode the byte string's content. While more than one peak remains, "
                     "pop the last (right) and the one before it (left) and push SHA-256(right || left); the one "
-                    "left is the root, and an encoded empty array gives 32 zero bytes. An absent or empty "
+                    "left is the root, and an encoded empty array gives 32 zero bytes. A byte string whose "
+                    "length is 32 times the number of peaks of its size (CLL -04) is instead the peaks "
+                    "concatenated, tallest first, with no length prefix: split it into 32-byte peaks and "
+                    "fold them the same way. An absent or empty "
                     "prev_commitment byte string gives prev_root \"\""
                 ),
                 "from_json": "the nine fields under the names the log's enrollment maps; root and prev_root "

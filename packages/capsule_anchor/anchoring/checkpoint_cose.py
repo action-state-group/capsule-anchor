@@ -564,6 +564,12 @@ def parse_and_verify_checkpoint_cose(
     draft04 = native and (
         new_is_04 or prev_is_04 or isinstance(raw_proof, (bytes, bytearray))
     )
+    if draft04 and not (new_is_04 and (prev_is_04 or prev_size == 0)):
+        # The service compares folds, which do not tell an encoding from
+        # another; -04 has one, so a checkpoint is in it throughout or not at all.
+        raise NotACheckpointError(
+            "a checkpoint in the CLL -04 form has both commitments as concatenated peaks"
+        )
 
     # CLL -04: a checkpoint whose log did not grow (prev_size == log_size)
     # commits to the state it extends and nothing else (check 7 of the
@@ -589,6 +595,8 @@ def parse_and_verify_checkpoint_cose(
     consistency_proof = None
     if draft04:
         grew = 0 < prev_size < mmr_size
+        if "consistency_proof" in claims and raw_proof is None:
+            raise NotACheckpointError("consistency_proof must be absent, not null, when there is no proof")
         if raw_proof is None and grew:
             raise NotACheckpointError(
                 "a checkpoint whose log grew from a non-empty state must carry a "

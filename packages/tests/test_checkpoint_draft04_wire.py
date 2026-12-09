@@ -67,7 +67,7 @@ def test_the_service_cases_of_the_receipt_continuity_vectors_run_unchanged(clien
     registered or not, the Receipt's ``iat`` and ``cll-continuity``, the leaf it
     sits at, and nothing appended by a resubmission or a refusal."""
     services = {name: AnchorerService() for name in ("ts-a", "ts-b")}
-    first_receipt: dict[tuple[str, str], str] = {}
+    first_receipt: dict[tuple, str] = {}
     for i, sub in enumerate(_VECTORS["service"]):
         svc = services[sub["service"]]
         monkeypatch.setattr(router, "_SERVICE", svc)
@@ -94,11 +94,15 @@ def test_the_service_cases_of_the_receipt_continuity_vectors_run_unchanged(clien
         assert body["leaf_index"] == want["leaf_index"], label
         # A registration adds exactly one entry; a resubmission none.
         assert svc.log_size() == before + (1 if sub["registered"] else 0), label
-        key_ = (sub["service"], sub["checkpoint"])
+        # A resubmission is the same protected, payload and signature byte strings (the vectors'
+        # README); the unprotected header, and so the vector's name for it, does not matter.
+        protected, _unprotected, payload, signature = cbor2.loads(_cose(sub["checkpoint"])).value
+        key_ = (sub["service"], protected, payload, signature)
         if sub["registered"]:
             first_receipt[key_] = body["receipt_b64"]
-        elif sub["case"] == "resubmission" and key_ in first_receipt:
-            # The original Receipt, byte for byte.
+        elif sub["case"] == "resubmission":
+            # The original Receipt, byte for byte: of the same signing act (same Sig_structure
+            # digest), whatever the unprotected header or the name the vectors give it.
             assert body["receipt_b64"] == first_receipt[key_], label
 
 
@@ -263,21 +267,31 @@ def test_a_sub_log_key_that_is_itself_enrolled_is_refused(client, key):  # noqa:
     assert status == 400 and "enrolled submitter" in body["detail"], body
 
 
-def test_a_log_is_read_under_the_enrolled_issuers_key_only_while_bound_to_it(client, key):  # noqa: F811
+def test_a_log_of_an_enrolled_issuer_is_read_under_the_issuers_current_pin(client, key):  # noqa: F811
     from .signed_read import signed_read_headers
 
+    new = Ed25519PrivateKey.generate()
+    log = "https://p.example/logs/1"
     _enroll(
         client,
         log_id="https://p.example",
         pubkey=key.public_key().public_bytes_raw(),
         accumulator=ACCUMULATOR_NATIVE_MMR,
     )
-    log = "https://p.example/logs/1"
     assert _post_checkpoint(client, _stmt(key, _first(), sub=log))[0] == 200
     full = client.get(f"/checkpoints/{log}", headers=signed_read_headers(key, log))
     assert full.status_code == 200 and "root" in full.json()
     # Not signed by the issuer: the unsigned answer only.
     assert "root" not in client.get(f"/checkpoints/{log}").json()
+    # The issuer's pin rotates: the new key reads, the retired one no longer does.
+    _enroll(
+        client,
+        log_id="https://p.example",
+        pubkey=new.public_key().public_bytes_raw(),
+        accumulator=ACCUMULATOR_NATIVE_MMR,
+    )
+    assert client.get(f"/checkpoints/{log}", headers=signed_read_headers(new, log)).status_code == 200
+    assert client.get(f"/checkpoints/{log}", headers=signed_read_headers(key, log)).status_code == 403
 
 
 def test_issuer_of_log_id():
@@ -447,3 +461,48 @@ def test_the_commitment_of_the_state_is_compared_not_a_fold_of_other_peaks(clien
     assert status == 409, body
     assert base64.b64decode  # the refusal carries no Receipt
     assert "receipt_b64" not in body
+
+
+def test_a_checkpoint_in_the_new_form_has_both_commitments_as_concatenated_peaks(producer):
+    """Folds do not tell an encoding from another, so the service would sign status 1
+    over a ``prev_commitment`` whose bytes are not the state's; the form is all or nothing."""
+    claims = _vector_claims("cp2")
+    peaks = [claims["prev_commitment"][i : i + 32] for i in range(0, 64, 32)]
+    as_array = {**claims, "prev_commitment": cbor2.dumps(peaks, canonical=True)}
+    with pytest.raises(NotACheckpointError, match="concatenated"):
+        parse_and_verify_checkpoint_cose(_resign(producer, as_array))
+    commitment = [claims["commitment"][i : i + 32] for i in range(0, 96, 32)]
+    as_array = {**claims, "commitment": cbor2.dumps(commitment, canonical=True)}
+    with pytest.raises(NotACheckpointError, match="concatenated"):
+        parse_and_verify_checkpoint_cose(_resign(producer, as_array))
+
+
+def test_the_older_form_with_a_cbor_array_proof_still_registers_without_one(client, key):  # noqa: F811
+    """A checkpoint wholly in the older form is held to the proof policy, not to check 8."""
+    peaks_a = [_node("o-0")]
+    first = _stmt(
+        key,
+        {**_first(1), "commitment": cbor2.dumps(peaks_a, canonical=True)},
+        sub="https://old.example",
+        iss="https://old.example",
+        content_type=_CLL_CONTENT_TYPE,
+    )
+    assert _post_checkpoint(client, first)[0] == 200
+    grown = {
+        **_first(3),
+        "commitment": cbor2.dumps([_node("o-1")], canonical=True),
+        "prev_size": 1,
+        "prev_commitment": cbor2.dumps(peaks_a, canonical=True),
+        "issued_at": "2026-10-13T01:00:00Z",
+    }
+    status, body = _post_checkpoint(
+        client,
+        _stmt(key, grown, sub="https://old.example", iss="https://old.example", content_type=_CLL_CONTENT_TYPE),
+    )
+    assert status == 200 and body["continuity_grade"] == "registered", body
+
+
+def test_a_null_proof_is_not_an_absent_one(producer):
+    claims = {**_vector_claims("cp1"), "consistency_proof": None}
+    with pytest.raises(NotACheckpointError, match="null"):
+        parse_and_verify_checkpoint_cose(_resign(producer, claims))
