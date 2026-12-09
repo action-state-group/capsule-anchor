@@ -1848,20 +1848,6 @@ class AnchorerService:
             # _check_checkpoint_continuity's docstring.
             if checkpoint_continuity is not None:
                 self._advance_tip(checkpoint_continuity, continuity_grade)
-                if checkpoint_continuity.get("statement_id") is not None:
-                    # Last, after the receipt and the tip: the identity of this
-                    # exact statement, kept when the Receipt cache is pruned
-                    # (see put_checkpoint_statement). A registration that fails
-                    # before here leaves no identity, so its retry finds the
-                    # stored receipt and completes the tip (capsule-anchor#120).
-                    self._store.put_checkpoint_statement(
-                        checkpoint_continuity["statement_id"],
-                        checkpoint_continuity["log_id"],
-                        checkpoint_continuity["sig_digest"],
-                        entry_hash,
-                        store_key,
-                        continuity_grade,
-                    )
 
         witness_info = (
             {**checkpoint_fields, "status": witness_status} if checkpoint_fields is not None else None
@@ -2167,16 +2153,29 @@ class AnchorerService:
                 prior = self._store.get_checkpoint_statement(statement_id)
                 if prior is not None:
                     return self._resubmission_result(prior)
-                # The same 9-field digest registered under this policy by
-                # another statement: it gets its own Receipt and leaf. It is
-                # the same checkpoint signed again when the Sig_structure is
-                # equal too (CLL -04). A digest registered before the policy
-                # recorded identities has no row here and keeps answering with
-                # its cached Receipt.
-                same_digest = self._store.get_checkpoint_statements_by_entry(entry_hash)
-                if same_digest:
+                # A checkpoint registered before this service recorded
+                # statement identities was cached under its 9-field digest and
+                # has a read-surface record for that digest: it keeps
+                # answering with that receipt. Every other COSE statement,
+                # one whose digest a plain `/register` already holds
+                # included, gets a Receipt and a cache key of its own, so
+                # neither can be replaced by the other when the cache is
+                # pruned.
+                record = self._store.get_checkpoint_record(cp["log_id"], cp["mmr_size"])
+                legacy = (
+                    record is not None
+                    and record["entry_hash"] == entry_hash
+                    and self._store.get_statement(entry_hash) is not None
+                    and not self._store.get_checkpoint_statements_by_entry(entry_hash)
+                )
+                if not legacy:
                     cache_key = f"checkpoint-statement:{statement_id}"
-                    signed_again = any(r["sig_digest"] == cp["sig_digest"] for r in same_digest)
+                    # The same checkpoint signed again: the same Sig_structure
+                    # already registered for this log under this policy (CLL
+                    # -04), whatever key signed it.
+                    signed_again = bool(
+                        self._store.get_checkpoint_statements_by_digest(cp["log_id"], cp["sig_digest"])
+                    )
             result = self.register_signed_statement_full(
                 bytes.fromhex(digest_hex),
                 grade=cp.get("grade"),
@@ -2185,6 +2184,20 @@ class AnchorerService:
                 signed_again=signed_again,
             )
             self._record_checkpoint_read_surface(cp, result)
+            if cache_key is not None:
+                # Last, after the receipt, the tip and the read-surface record:
+                # the identity of this exact statement, kept when the Receipt
+                # cache is pruned. A registration that fails before here leaves
+                # no identity, so its retry finds the stored receipt under its
+                # own key and completes what is missing (capsule-anchor#120).
+                self._store.put_checkpoint_statement(
+                    statement_id,
+                    cp["log_id"],
+                    cp["sig_digest"],
+                    entry_hash,
+                    cache_key,
+                    result.continuity_grade,
+                )
         return result
 
     def checkpoint_resubmission(self, cose_bytes: bytes) -> StatementRegistration | None:
@@ -2308,7 +2321,16 @@ class AnchorerService:
         registers on a miss). Backs the ``GET /v1/inclusion/{capsule_id}``
         resolve route so an unknown capsule_id yields a 404, not a new entry.
         """
-        return self._store.get_statement(entry_hash)
+        cached = self._store.get_statement(entry_hash)
+        if cached is not None:
+            return cached
+        # A COSE checkpoint's Receipt is cached under a key of its own
+        # (`witness_checkpoint`); the digest still resolves to it.
+        for row in self._store.get_checkpoint_statements_by_entry(entry_hash):
+            cached = self._store.get_statement(row["cache_key"])
+            if cached is not None:
+                return cached
+        return None
 
     def get_statements_by_subject(self, subject: str) -> list[dict]:
         """Discovery mechanism 2 (mesh-adjudication-witness-registration):

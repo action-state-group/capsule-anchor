@@ -49,7 +49,10 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   answered with the earlier Receipt before any check; the same checkpoint signed again, while
   it still equals the state, is registered with a new `iat` and no `cll-continuity`, and is
   refused with no Receipt once the state has advanced. New table `checkpoint_statements`
-  (created on start). Accepting the -04 checkpoint wire form, so the draft's vectors run
+  (created on start). A resubmission whose Receipt was pruned (`CAPSULE_ANCHOR_ENTRY_RETENTION`) is
+  refused as a duplicate (409, `code: duplicate_statement`); a checkpoint registered before this
+  change keeps answering with its cached Receipt, and a checkpoint whose digest was first
+  registered on `/register` now gets a Receipt of its own. Accepting the -04 checkpoint wire form, so the draft's vectors run
   unchanged, is #170 (#168).
 - **The `opentelemetry-api<1.46` bound is now `!=1.46.0`, and the fastapi floor is 0.165.2.**
   opentelemetry-api 1.46.1 restored the positional `get_logger` call that 1.46.0 broke, and

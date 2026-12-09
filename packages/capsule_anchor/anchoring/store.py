@@ -18,7 +18,8 @@ All backends implement the same interface:
   put_subject_index / get_by_subject
   put_checkpoint_witness / get_checkpoint_witness
   put_checkpoint_record / get_checkpoint_record / get_last_checkpoint_record
-  put_checkpoint_statement / get_checkpoint_statement / get_checkpoint_statements_by_entry
+  put_checkpoint_statement / get_checkpoint_statement / get_checkpoint_statements_by_entry /
+  get_checkpoint_statements_by_digest
   get_checkpoint_equivocations
   put_sth / get_latest_sth / get_sth_at
   prune_statements_older_than
@@ -310,6 +311,13 @@ class InMemoryLogStore:
 
     def get_checkpoint_statements_by_entry(self, entry_hash: str) -> list[dict]:
         return [dict(r) for r in self._checkpoint_statements.values() if r["entry_hash"] == entry_hash]
+
+    def get_checkpoint_statements_by_digest(self, log_id: str, sig_digest: str) -> list[dict]:
+        return [
+            dict(r)
+            for r in self._checkpoint_statements.values()
+            if r["log_id"] == log_id and r["sig_digest"] == sig_digest
+        ]
 
     def get_checkpoint_equivocations(self, log_id: str) -> list[dict]:
         return [dict(e) for e in self._checkpoint_equivocations.get(log_id, [])]
@@ -615,6 +623,10 @@ class SqliteLogStore:
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_checkpoint_statements_entry "
                 "ON checkpoint_statements(entry_hash)"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_checkpoint_statements_digest "
+                "ON checkpoint_statements(log_id, sig_digest)"
             )
             # Loud-surface evidence: appended whenever a NEW submission's
             # root conflicts with the root already recorded for the same
@@ -1028,6 +1040,15 @@ class SqliteLogStore:
         with self._lock:
             cur = self._conn.execute(
                 f"{self._CHECKPOINT_STATEMENT_SELECT} WHERE entry_hash = ?", (entry_hash,)
+            )
+            rows = cur.fetchall()
+        return [self._row_to_checkpoint_statement(r) for r in rows]
+
+    def get_checkpoint_statements_by_digest(self, log_id: str, sig_digest: str) -> list[dict]:
+        with self._lock:
+            cur = self._conn.execute(
+                f"{self._CHECKPOINT_STATEMENT_SELECT} WHERE log_id = ? AND sig_digest = ?",
+                (log_id, sig_digest),
             )
             rows = cur.fetchall()
         return [self._row_to_checkpoint_statement(r) for r in rows]
@@ -1500,6 +1521,10 @@ class PostgresLogStore:
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_checkpoint_statements_entry "
                 "ON checkpoint_statements(entry_hash)"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_checkpoint_statements_digest "
+                "ON checkpoint_statements(log_id, sig_digest)"
             )
             # Loud-surface evidence: appended whenever a NEW submission's
             # root conflicts with the root already recorded for the same
@@ -2018,6 +2043,15 @@ class PostgresLogStore:
         with self._lock:
             cur = self._read(
                 f"{self._CHECKPOINT_STATEMENT_SELECT} WHERE entry_hash = %s", (entry_hash,)
+            )
+            rows = cur.fetchall()
+        return [self._row_to_checkpoint_statement(r) for r in rows]
+
+    def get_checkpoint_statements_by_digest(self, log_id: str, sig_digest: str) -> list[dict]:
+        with self._lock:
+            cur = self._read(
+                f"{self._CHECKPOINT_STATEMENT_SELECT} WHERE log_id = %s AND sig_digest = %s",
+                (log_id, sig_digest),
             )
             rows = cur.fetchall()
         return [self._row_to_checkpoint_statement(r) for r in rows]

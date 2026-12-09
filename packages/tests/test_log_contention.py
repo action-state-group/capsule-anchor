@@ -818,11 +818,11 @@ def test_a_receipt_stored_before_its_tip_failed_is_completed_by_the_retry(tmp_pa
     assert svc._store.get_checkpoint_witness("partial-tip")["mmr_size"] == n1["mmr_size"]  # noqa: SLF001
 
 
-def test_a_checkpoint_preregistered_on_register_moves_the_tip_when_posted():
+def test_a_checkpoint_preregistered_on_register_gets_its_own_receipt_when_posted():
     """N's digest was registered as a plain statement first. Posting N on
-    /checkpoints answers that receipt; it must also move the tip to N, so N+1
-    is not refused. The plain receipt carries no continuity assertion, so the
-    answer claims no witnessed grade."""
+    /checkpoints registers N as a checkpoint: its own Receipt, with the
+    `cll-continuity` assertion a plain receipt lacks (CLL -04), and the tip
+    moves to N, so N+1 is not refused."""
     from capsule_anchor.anchoring.service import _checkpoint_digest
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -831,9 +831,10 @@ def test_a_checkpoint_preregistered_on_register_moves_the_tip_when_posted():
     svc.witness_checkpoint(first)
     plain = svc.register_signed_statement_full(bytes.fromhex(_checkpoint_digest(n)))
     posted = svc.witness_checkpoint(n)
-    assert (posted.receipt, posted.leaf_index) == (plain.receipt, plain.leaf_index)
-    assert _continuity_assertion(posted.receipt) is None
-    assert posted.continuity_grade is None  # never "witnessed" without the signed assertion
+    assert posted.receipt != plain.receipt and posted.leaf_index != plain.leaf_index
+    assert _continuity_assertion(plain.receipt) is None
+    assert _continuity_assertion(posted.receipt)[0] == 1
+    assert posted.continuity_grade == CONTINUITY_GRADE_WITNESSED
     assert svc._store.get_checkpoint_witness("prereg-tip")["mmr_size"] == n["mmr_size"]  # noqa: SLF001
     assert svc.witness_checkpoint(n1).continuity_grade == CONTINUITY_GRADE_WITNESSED
 
@@ -856,7 +857,11 @@ def test_a_record_left_without_a_grade_does_not_keep_the_tip_behind(tmp_path, db
 
     svc._sign_and_persist_sth = fails  # noqa: SLF001
     with pytest.raises(RuntimeError):
-        svc.witness_checkpoint(n)
+        # The acceptance as it was before statement identities: cached under
+        # the 9-field digest.
+        svc.register_signed_statement_full(
+            bytes.fromhex(_digest_hex(n)), grade=n.get("grade"), checkpoint_continuity=n
+        )
     svc._sign_and_persist_sth = sign_sth  # noqa: SLF001
     if db == "postgres":
         return  # one transaction: the failed acceptance left nothing to complete
@@ -914,7 +919,7 @@ def test_a_second_signing_of_one_position_moves_the_tip_with_its_own_receipt(tmp
     svc._record_checkpoint_read_surface(n_a, plain_a)  # noqa: SLF001 -- A's record, left with no grade
 
     got_b = svc.witness_checkpoint(n_b)
-    assert (got_b.receipt, got_b.continuity_grade) == (plain_b.receipt, None)
+    assert got_b.receipt != plain_b.receipt and got_b.continuity_grade == CONTINUITY_GRADE_WITNESSED
     assert svc._store.get_checkpoint_witness("two-signings")["mmr_size"] == s2  # noqa: SLF001
     assert svc.witness_checkpoint(after_b).continuity_grade == CONTINUITY_GRADE_WITNESSED
     got_a = svc.witness_checkpoint(n_a)
@@ -943,7 +948,7 @@ def test_another_signings_registered_record_does_not_hold_the_tip_back(tmp_path,
     assert svc.witness_checkpoint(n_a).continuity_grade == "registered"
     svc.register_signed_statement_full(bytes.fromhex(_digest_hex(n_b)))
     got_b = svc.witness_checkpoint(n_b)
-    assert got_b.continuity_grade is None  # its plain receipt proves no continuity
+    assert got_b.continuity_grade == CONTINUITY_GRADE_WITNESSED  # its own receipt, checked as a new checkpoint
     assert svc._store.get_checkpoint_witness("registered-other")["mmr_size"] == s2  # noqa: SLF001
     assert svc.witness_checkpoint(after_b).continuity_grade == CONTINUITY_GRADE_WITNESSED
 

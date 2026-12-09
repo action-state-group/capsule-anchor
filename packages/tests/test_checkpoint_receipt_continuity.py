@@ -380,3 +380,107 @@ def test_each_store_recognizes_a_resubmission_and_a_copy(tmp_path, db):
     assert svc.checkpoint_resubmission(first) is not None
     other, _ = _ml_dsa_copy_pair(log, s1, s1, "2026-10-13T05:00:00Z", sk, pk)
     assert svc.checkpoint_resubmission(other) is None
+
+
+# --- regressions found in review of the first commit ------------------------
+
+
+def _parse(cose: bytes, pk: bytes | None = None) -> dict:
+    from capsule_anchor.anchoring.checkpoint_cose import parse_and_verify_checkpoint_cose
+
+    return parse_and_verify_checkpoint_cose(cose, submitted_key=pk)
+
+
+def test_a_pruned_receipt_is_not_replaced_by_a_plain_registration_of_the_digest(client, key):
+    from capsule_anchor.anchoring.service import _checkpoint_digest
+
+    chain = _Chain(key, "rc-refill")
+    _register(client, chain.cp1)
+    _register(client, chain.cp2)
+    svc = get_service()
+    svc._store._statements.clear()  # noqa: SLF001 -- the retention sweep
+    # A plain registration of the same 9-field digest fills the generic key.
+    svc.register_signed_statement_full(bytes.fromhex(_checkpoint_digest(_parse(chain.cp1))))
+    status, body = _post_checkpoint(client, chain.cp1)
+    assert status == 409 and body["detail"]["code"] == "duplicate_statement", body
+
+
+def test_a_plain_registration_of_the_digest_does_not_shadow_the_assertion(client, key):
+    from capsule_anchor.anchoring.service import _checkpoint_digest
+
+    chain = _Chain(key, "rc-shadow")
+    get_service().register_signed_statement_full(bytes.fromhex(_checkpoint_digest(_parse(chain.cp1))))
+    assert _assertion(_register(client, chain.cp1)) == [0, _sig_digest(chain.cp1)]
+
+
+def test_a_copy_signed_again_under_a_rotated_key_is_found_by_its_sig_structure(tmp_path):
+    """The 9-field digest names the key, so a re-signature under a rotated
+    pin has another digest; the Sig_structure is what says it is a copy."""
+    sk = mldsa.MLDSA65PrivateKey.generate()
+    pk = sk.public_key().public_bytes_raw()
+    log = _Log("rc-rotated")
+    s1 = log.grow_leaves(2)
+    first, _ = _ml_dsa_copy_pair(log, s1, 0, "2026-10-13T00:00:00Z", sk, pk)
+    idle, idle_copy = _ml_dsa_copy_pair(log, s1, s1, "2026-10-13T02:00:00Z", sk, pk)
+    svc = _store_service(tmp_path, "memory")
+    svc.witness_checkpoint(_parse(first, pk))
+    original = svc.witness_checkpoint(_parse(idle, pk))
+    rotated = {**_parse(idle_copy, pk), "key_id": "ab" * 32, "grade": "mmr-verified"}
+    copy = svc.witness_checkpoint(rotated)
+    assert copy.leaf_index == original.leaf_index + 1
+    assert _assertion({"receipt_b64": base64.b64encode(copy.receipt).decode()}) is None
+
+
+@pytest.mark.parametrize("failing", ["put_checkpoint_statement", "_record_checkpoint_read_surface"])
+def test_a_registration_that_fails_before_its_identity_is_completed_by_the_retry(tmp_path, failing):
+    sk = mldsa.MLDSA65PrivateKey.generate()
+    pk = sk.public_key().public_bytes_raw()
+    log = _Log("rc-partial")
+    s1 = log.grow_leaves(2)
+    first, _ = _ml_dsa_copy_pair(log, s1, 0, "2026-10-13T00:00:00Z", sk, pk)
+    idle, idle_copy = _ml_dsa_copy_pair(log, s1, s1, "2026-10-13T02:00:00Z", sk, pk)
+    svc = _store_service(tmp_path, "sqlite")
+    svc.witness_checkpoint(_parse(first, pk))
+    cp = _parse(idle, pk)
+    target = svc._store if failing == "put_checkpoint_statement" else svc  # noqa: SLF001
+    real = getattr(target, failing)
+
+    def fail_once(*args, **kwargs):
+        setattr(target, failing, real)
+        raise RuntimeError("write failed")
+
+    setattr(target, failing, fail_once)
+    with pytest.raises(RuntimeError):
+        svc.witness_checkpoint(cp)
+    retry = svc.witness_checkpoint(cp)
+    assert _assertion({"receipt_b64": base64.b64encode(retry.receipt).decode()}) is not None
+    assert svc._store.get_checkpoint_statement(cp["statement_id"]) is not None  # noqa: SLF001
+    assert svc._store.get_checkpoint_record(cp["log_id"], cp["mmr_size"]) is not None  # noqa: SLF001
+    # Its identity now exists, so a copy signed again is recognized as one.
+    copy = svc.witness_checkpoint(_parse(idle_copy, pk))
+    assert _assertion({"receipt_b64": base64.b64encode(copy.receipt).decode()}) is None
+
+
+def test_a_log_that_did_not_grow_needs_the_peak_count_of_its_size(client, key):
+    log = _Log("rc-peaks")
+    size = log.grow_leaves(3)  # a node count with two peaks
+    assert len(log.peaks_at(size)) == 2
+    first = log.checkpoint_cose(key, size=size, prev_size=0, issued_at="2026-10-13T00:00:00Z")
+    _register(client, first)
+    folded = [log.root_at(size)]
+    claims = {
+        "kind": _WIRE_KIND,
+        "log_size": size,
+        "commitment": _commitment(folded),
+        "prev_size": size,
+        "prev_commitment": _commitment(folded),
+        "issued_at": "2026-10-13T01:00:00Z",
+    }
+    pem = key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+    forged = build_signed_statement(
+        cbor2.dumps(claims, canonical=True), alg="EdDSA", private_key_pem=pem, issuer=log.log_id,
+        subject=f"{log.log_id}#{size}", content_type=_CLL_CONTENT_TYPE,
+        kid=key.public_key().public_bytes_raw(),
+    )
+    status, body = _post_checkpoint(client, forged)
+    assert status == 400, body

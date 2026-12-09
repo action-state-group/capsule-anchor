@@ -26,7 +26,8 @@ from __future__ import annotations
 import hashlib
 
 import cbor2
-from cll.checkpoint.core import ConsistencyProof
+from cll.checkpoint.core import ConsistencyProof, InvalidArgumentError
+from cll.checkpoint.core import peaks as mmr_peaks
 
 from .checkpoint_keys import (
     ALG_ED25519,
@@ -413,13 +414,27 @@ def parse_and_verify_checkpoint_cose(
     # CLL -04: a checkpoint whose log did not grow (prev_size == log_size)
     # commits to the state it extends and nothing else (check 7 of the
     # checkpoint checks): same commitment, no consistency proof.
-    if prev_size == mmr_size and (
-        not prev_commitment or bytes(prev_commitment) != bytes(commitment) or "consistency_proof" in claims
-    ):
-        raise NotACheckpointError(
-            "a checkpoint whose log did not grow (prev_size == log_size) must repeat its "
-            "prev_commitment as its commitment and carry no consistency_proof"
-        )
+    if prev_size == mmr_size:
+        if (
+            not prev_commitment
+            or bytes(prev_commitment) != bytes(commitment)
+            or "consistency_proof" in claims
+        ):
+            raise NotACheckpointError(
+                "a checkpoint whose log did not grow (prev_size == log_size) must repeat its "
+                "prev_commitment as its commitment and carry no consistency_proof"
+            )
+        # The service compares roots, which fold the peaks: a commitment with
+        # the wrong number of peaks could fold to the root of the state it
+        # repeats. Its peak count must be the one a log of this size has.
+        try:
+            expected_peaks = len(mmr_peaks(mmr_size))
+        except InvalidArgumentError as exc:
+            raise NotACheckpointError(f"log_size {mmr_size} is not a valid MMR size") from exc
+        if len(new_peak_hashes) != expected_peaks:
+            raise NotACheckpointError(
+                f"commitment has {len(new_peak_hashes)} peaks; a log of size {mmr_size} has {expected_peaks}"
+            )
 
     consistency_proof = None
     raw_proof = claims.get("consistency_proof")
