@@ -132,8 +132,10 @@ another key took it first, start a new `log_id` or enroll.
 **Length limits on `/transparency/register-statement`.** A statement not yet registered is
 refused (400), with nothing written, when its CWT `sub` is over 1024 bytes of UTF-8, or when it is
 an `mmr-checkpoint` statement whose `log_id` is. One accepted before these limits still returns
-its receipt when resubmitted. All three limits are published at
-`/transparency/registration-policy` under `acceptance_limits`.
+its receipt when resubmitted. `/transparency/registration-policy` publishes the limits under
+`acceptance_limits`: `statement_cwt_sub_max_utf8_bytes` (1024), `checkpoint_log_id_max_utf8_bytes`
+(1024) and `checkpoint_constant_sub_max_utf8_bytes` (256, for a checkpoint `sub` other than `iss`,
+`iss#<log_size>` and `iss/logs/<N>`).
 
 **Signed Statements on `/transparency/register-statement`: embedded payloads.** A statement
 up to 64 KB is registered; its signature is not verified. When it names a CWT `sub`, it is
