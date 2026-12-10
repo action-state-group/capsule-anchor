@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "capsule-anchor"
-version = "0.1.0"
+version = "0.1.8"
 description = "Neutral public SCITT Transparency Service — submit digest → RFC9162 COSE Receipt"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -87,6 +87,9 @@ capsule-anchor = "capsule_anchor.app:main"
 
 [tool.setuptools.packages.find]
 where = ["packages"]
+# The test suite stays out of the wheel: a top-level `tests` package would land in
+# every installer's site-packages.
+include = ["capsule_anchor*"]
 
 [tool.setuptools.package-data]
 capsule_anchor = ["static/*.html", "config/*.json"]

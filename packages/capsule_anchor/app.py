@@ -6,6 +6,7 @@ import logging
 import os
 import threading
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -93,7 +94,8 @@ def create_app() -> FastAPI:
             "(COSE_Sign1 bytes, base64), receive an RFC9162 COSE Receipt with an "
             "RFC6962 CT-log inclusion proof. Ed25519 authority key; append-only log."
         ),
-        version="0.1.0",
+        # pyproject.toml is the only place the version is written.
+        version=version("capsule-anchor"),
     )
 
     # capsule-anchor#109: log contention (the cross-instance writer lock not
