@@ -115,8 +115,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   refused as a duplicate (409, `code: duplicate_statement`); every COSE checkpoint gets a Receipt of its own, one whose digest was first
   registered on `/register` included. A checkpoint registered before this change has no recorded
   identity, so posting it again is checked as a new submission (a growth checkpoint behind the
-  state is refused, 409) instead of answering with its old Receipt. Accepting the -04 checkpoint wire form, so the draft's vectors run
-  unchanged, is #170 (#168).
+  state is refused, 409) instead of answering with its old Receipt.
 - **The `opentelemetry-api<1.46` bound is now `!=1.46.0`, and the fastapi floor is 0.165.2.**
   opentelemetry-api 1.46.1 restored the positional `get_logger` call that 1.46.0 broke, and
   fastapi 0.165.2 fixed its OpenTelemetry 1.46 compatibility, so only 1.46.0 stays excluded
@@ -176,9 +175,9 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 - **A refused or dropped Postgres connection is retried within a bound** (capsule-anchor#167).
   A reconnect now backs off for up to 10 seconds, so a short database maintenance no longer
-  turns into 500s. Past the budget a request answers 503 with `Retry-After`; inside a write
-  nothing is replayed and the answer is 429 with `Retry-After`.
-
+  turns into 500s. Past the budget a request answers 503 with `Retry-After`, except that
+  a failure while taking the write lock, or inside a write, replays nothing and answers 429 with
+  `Retry-After`.
 - **Countersign accepts a withheld bundle that states `payloads_mode: "selected"`.** A
   withheld bundle with records may state `"none"` or `"selected"`; capsule-cli's
   digests-only `bundle` and `capsulectl deal report --withheld` write `"selected"`, which
@@ -193,7 +192,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   drops inside it also answers 429 and rolls the whole registration back, and one whose
   commit landed left its receipt, so a retry gets that receipt, not a second leaf. Closes
   the server-side half of #109.
-- **A retried checkpoint no longer leaves the log's tip behind its receipt.** On Postgres, a
+- **A retried checkpoint now records its missing read-back and can establish a missing tip.** On Postgres, a
   retry of a checkpoint on another instance waits for the first acceptance to commit (the
   #109 writer lock), and the checkpoint's read-back record now commits in the same
   transaction as its receipt and tip, so a concurrent retry no longer stores an empty
@@ -217,7 +216,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   `Checkpoint-Read-Signature` headers); an unsigned read gets only `log_id` and
   `equivocations`, and a wrongly signed one gets 403. Every answer is `Cache-Control:
   no-store`. Before, anyone who learned a log id could poll how often the log was stamped
-  (ruling u226). Closes #110.
+  Closes #110.
 - **An unenrolled log id is bound to its key.** Once the witness holds a checkpoint for an
   unenrolled log id, `POST /checkpoints` refuses a checkpoint for it signed by another key
   (403, `log_key_mismatch`) before any continuity check, so the refusal names no size, root
