@@ -8,6 +8,19 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [0.1.8] — 2026-12-10
 
+### Upgrading from 0.1.7
+
+Check these before upgrading; the details are in the entries below.
+
+- A stored `log_id` containing U+001F must be dealt with first (Added, CLL -04 empty log).
+- An unsigned `GET /checkpoints/{log_id}` returns only `log_id` and `equivocations`; watchers
+  must sign their reads (Security).
+- A log id is bound to its key (Security).
+- New receipts say `observed-only`, not `countersigned-observed` (Changed).
+- A proof-less checkpoint of a known log in the CLL -04 form is refused under `warn` (Added).
+- `GET /anchor/transparency-log` returns at most 1000 entries per response (Changed).
+- Resubmitting a checkpoint whose Receipt was pruned answers 409 (Changed).
+
 ### Added
 
 - **`POST /checkpoints` accepts an empty-log checkpoint and any constant CWT `sub`**
@@ -58,11 +71,11 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   `SSL_CERT_FILE` and the log path, and blocks the hosted witness's hostnames for the rest
   of the job. `ci/local-witness/check` prints the log and fails unless it answered a
   `POST /checkpoints`. CI jobs that test witnessing use it instead of posting to
-  `witness.agentactioncapsule.org` (#109, ask 1).
+  `witness.agentactioncapsule.org` (#109).
 - **A monitor for the hosted witness.** `.github/workflows/witness-monitor.yml` sends three
   `GET /health` to `witness.agentactioncapsule.org` every 15 minutes and fails when one gets
   no 200 or two take longer than 5 s; a failed scheduled run opens or comments on one
-  `ci-red` issue, so a person hears of it the same day. It only reads (#109, ask 3).
+  `ci-red` issue, so a person hears of it the same day. It only reads (#109).
 
 ### Changed
 
@@ -83,16 +96,16 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   `GET /transparency/statements`; and `log_id` or `?sub=` on `GET /checkpoints/{log_id}`. On
   Postgres these answered 500. A statement already registered on
   `/transparency/register-statement` still returns its receipt.
-- **A lone surrogate in a JSON checkpoint is refused with a 400** (capsule-anchor#183): in
-  `log_id`, `key_id` or `timestamp`. On Postgres it answered 500.
+- **A lone surrogate in a checkpoint identifier is refused with a 400** (capsule-anchor#183):
+  in `log_id`, `key_id` or `timestamp` of a JSON checkpoint, where Postgres answered 500, and
+  of an `mmr-checkpoint` payload.
 - **Over-long identifiers are refused with a 400** (capsule-anchor#176, #179). A checkpoint
   `log_id` over 1024 bytes of UTF-8, on `POST /checkpoints` in any `sub` form or in an
   `mmr-checkpoint` statement, and a statement's CWT `sub` over 1024 bytes on
   `POST /transparency/register-statement`. On Postgres a key too long to index used to answer 429
   "the log is busy". A statement registered before the limits still returns its receipt; a log
   held under a longer `log_id` takes no new checkpoint. The limits are in
-  `GET /transparency/registration-policy` (`acceptance_limits`). An `mmr-checkpoint` payload with
-  a lone surrogate in `log_id`, `key_id` or `timestamp` is a 400 as well.
+  `GET /transparency/registration-policy` (`acceptance_limits`).
 - **A native checkpoint's `commitment` and `prev_commitment` must have the peak count of their size**
   (capsule-anchor#171; CLL -04 checks 3 and 4). A checkpoint whose log did not grow was already
   held to it. A size that is not a complete MMR size, a commitment with another number of peaks
@@ -115,7 +128,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   refused as a duplicate (409, `code: duplicate_statement`); every COSE checkpoint gets a Receipt of its own, one whose digest was first
   registered on `/register` included. A checkpoint registered before this change has no recorded
   identity, so posting it again is checked as a new submission (a growth checkpoint behind the
-  state is refused, 409) instead of answering with its old Receipt.
+  state is refused, 409) instead of answering with its old Receipt. The -04 wire form itself is under Added (#170).
 - **The `opentelemetry-api<1.46` bound is now `!=1.46.0`, and the fastapi floor is 0.165.2.**
   opentelemetry-api 1.46.1 restored the positional `get_logger` call that 1.46.0 broke, and
   fastapi 0.165.2 fixed its OpenTelemetry 1.46 compatibility, so only 1.46.0 stays excluded
@@ -215,7 +228,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   read signed with the log's own checkpoint key (`Checkpoint-Read-Time` and
   `Checkpoint-Read-Signature` headers); an unsigned read gets only `log_id` and
   `equivocations`, and a wrongly signed one gets 403. Every answer is `Cache-Control:
-  no-store`. Before, anyone who learned a log id could poll how often the log was stamped
+  no-store`. Before, anyone who learned a log id could poll how often the log was stamped.
   Closes #110.
 - **An unenrolled log id is bound to its key.** Once the witness holds a checkpoint for an
   unenrolled log id, `POST /checkpoints` refuses a checkpoint for it signed by another key
