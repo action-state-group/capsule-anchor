@@ -199,13 +199,10 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   transaction as its receipt and tip, so a concurrent retry no longer stores an empty
   continuity grade over it. On every store, a JSON checkpoint whose receipt was stored but whose
   acceptance was never recorded (its digest registered on `/register` first, or an
-  acceptance that failed after storing the receipt) now moves the tip on its next
-  `POST /checkpoints` while it is ahead of the log's tip and extends it. The answer is the
-  stored receipt, graded `continuity-witnessed` only when that receipt carries the signed
-  continuity assertion for this checkpoint; otherwise it answers with no continuity grade,
-  though the tip moved. A proof-less checkpoint is still graded `registered` and leaves the
-  tip where it was, and one at or behind the tip still answers its stored receipt and moves
-  nothing (#120).
+  acceptance that failed after storing the receipt) now establishes the log's tip on its next
+  `POST /checkpoints` when the log has none, and answers with the stored receipt. A JSON
+  checkpoint carries no consistency proof, so for a log that already has a tip it is graded
+  `registered` and the tip stays where it was (#120).
 - **A registration no longer reads the whole log.** Each one read every log row two or
   three times and rehashed the whole tree. The service now keeps the tree per process,
   reads only new entries, and keeps the hashes of complete subtrees, so a receipt, a tree
