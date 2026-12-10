@@ -201,8 +201,9 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   acceptance was never recorded (its digest registered on `/register` first, or an
   acceptance that failed after storing the receipt) now establishes the log's tip on its next
   `POST /checkpoints` when the log has none, and answers with the stored receipt. A JSON
-  checkpoint carries no consistency proof, so for a log that already has a tip it is graded
-  `registered` and the tip stays where it was (#120).
+  checkpoint carries no consistency proof, so for a log that already has a tip the tip stays
+  where it was: one ahead of it is graded `registered`, and one at or behind it answers with
+  its stored receipt and no grade (#120).
 - **A registration no longer reads the whole log.** Each one read every log row two or
   three times and rehashed the whole tree. The service now keeps the tree per process,
   reads only new entries, and keeps the hashes of complete subtrees, so a receipt, a tree
