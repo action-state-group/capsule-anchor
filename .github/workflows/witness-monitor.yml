@@ -3,8 +3,10 @@
 # (witness.agentactioncapsule.org) stops answering or slows down (#109, ask 3).
 #
 # Every 15 minutes, ci/witness-monitor/probe.py sends three GET /health, 10 s
-# apart, 30 s each at most. The run fails when any gets no 200, or when two of
-# the three take longer than 5 s. A failed scheduled run opens or comments on
+# apart, 30 s each at most. A sample with no 200 is retested every 30 s for 5
+# minutes (--retest-for 300), so Cloud SQL maintenance of a few minutes reports
+# nothing; the run fails when no 200 came in that time, or when two of the
+# three take longer than 5 s (slow answers are never retested). A failed scheduled run opens or comments on
 # one issue labelled ci-red, which the coordinator's watchdog lists (its CI-RED
 # line). Close that issue once the witness answers again.
 #
@@ -45,7 +47,8 @@ concurrency:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Three samples (at most 110 s) plus the 5 minute retest window and its last sample.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,7 +58,7 @@ jobs:
           LIMIT: ${{ inputs.limit }}
         run: |
           set -o pipefail
-          python3 ci/witness-monitor/probe.py --limit "${LIMIT:-5}" --max-tree-size 1000000 | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 ci/witness-monitor/probe.py --limit "${LIMIT:-5}" --max-tree-size 1000000 --retest-for 300 | tee -a "$GITHUB_STEP_SUMMARY"
 
   report-failure:
     # A scheduled failure, or a by-hand run that set limit (the test alert).

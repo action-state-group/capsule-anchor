@@ -6,6 +6,14 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A short outage no longer pages anyone (#189).** The witness monitor
+  (`ci/witness-monitor/probe.py`) retests a sample that got no 200 every 30 s for 5
+  minutes before it reports; slow answers and the tree_size tripwire are not retested.
+  The uptime alert policies for the witness and anchor in `fluxxom` fire after 5
+  minutes of failure instead of 60 s (`deploy/DEPLOY.md`, Uptime monitoring).
+
 ## [0.1.8] — 2026-12-10
 
 ### Upgrading from 0.1.7
