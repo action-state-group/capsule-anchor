@@ -246,8 +246,9 @@ gcloud builds submit --config deploy/cloudbuild.yaml \
 
 ## Uptime monitoring
 
-Create a Cloud Monitoring uptime check on `/health` so any future DB-connectivity
-500 pages on-call immediately rather than going unnoticed:
+Create a Cloud Monitoring uptime check on `/health` so a lasting DB-connectivity
+failure pages on-call rather than going unnoticed (a failure of a few minutes, such
+as Cloud SQL maintenance, does not: see the alert duration below):
 
 ```bash
 # Create a public HTTPS uptime check on /health (pings every 1 min from global PoPs).
@@ -265,6 +266,34 @@ a Cloud Monitoring alert if an alerting policy is attached. Set one up in the
 Cloud Console: Monitoring → Alerting → Create policy → Uptime check policy →
 notify via email or PagerDuty.
 
+**Alert duration (2026-12-13, #189).** Cloud SQL maintenance makes the witness answer
+503 for about 90 s, and the witness's own 10 s reconnect budget answers 503 with
+Retry-After meanwhile (#169). The policies below fire only after the check has failed
+for 5 minutes (condition `duration` 300s), so a short maintenance pages nobody. The
+alignment period (60s) and the threshold (more than one failing region) are unchanged.
+
+| Policy | ID | Duration before | Now |
+| --- | --- | --- | --- |
+| `capsule-anchor /health down` | `14333391501138905410` | 60s | 300s |
+| `witness.aac /health (read) down` | `2801825438298172660` | 60s | 300s |
+| `witness.aac /checkpoints (submit) down` | `9313543259723556806` | 60s | 300s |
+| `countersign /health uptime failure` | `14592564315958224887` | 300s | unchanged |
+
+`gcloud monitoring policies update --fields` cannot set conditions, and a
+`--policy-from-file` update replaces the whole policy. Change a duration with the
+Monitoring REST API instead, one policy at a time: export the policy first (rollback
+copy), `PATCH https://monitoring.googleapis.com/v3/projects/fluxxom/alertPolicies/<ID>?updateMask=conditions`
+with the full current `conditions` list (condition names kept) and only `duration`
+changed, then read the policy back and diff it against the export (ignore
+`mutationRecord`, which Google updates itself): anything but `duration` that differs
+means restoring the export and stopping. The 60s alignment period above is the three
+rewritten policies'; the countersign policy's is 300s.
+
+The GitHub probe below applies the same 5 minutes to an outage: a sample with no 200
+is retested every 30 s for 300 s and the run reports only if none answered 200. Slow
+answers and the `tree_size` tripwire among the samples that did answer are alarms of
+their own and report at once.
+
 A policy is only as good as its channel: after creating or changing one, send
 the channel a test notification (Monitoring → Alerting → Edit notification
 channels → the channel → Send test notification) and confirm a named person got
@@ -272,7 +301,7 @@ it. An email channel nobody reads alerts nobody (#109).
 
 Independently of Cloud Monitoring, `.github/workflows/witness-monitor.yml`
 probes the hosted witness's `/health` every 15 minutes from GitHub Actions and
-opens a `ci-red` issue in this repository when it fails or is slow. It needs no
+opens a `ci-red` issue in this repository when it gets no 200 for 5 minutes or is slow. It needs no
 GCP access and sees only what an outside client sees, so the rate of 500s on
 `POST /checkpoints` stays with the Cloud Monitoring policies.
 

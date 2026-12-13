@@ -5,7 +5,10 @@ Sends ``--samples`` GETs to ``<url>/health``, ``--gap`` seconds apart, each boun
 ``--timeout`` seconds, and prints one line per sample. Exits 1 when any sample got no 200
 (an error status, a connection or TLS error, or a timeout), or when ``--slow-count`` or more
 samples took longer than ``--limit`` seconds, or when ``--max-tree-size`` is set and a sample's
-``tree_size`` has reached it; otherwise 0. ``/health`` reads the log size and
+``tree_size`` has reached it; otherwise 0. With ``--retest-for`` a run whose only failure is a
+sample with no 200 retests every ``--retest-gap`` seconds and exits 0 once one sample gets a 200,
+so a short outage (Cloud SQL maintenance, about 90 s) is not reported; it exits 1 when no 200
+came within ``--retest-for`` seconds. Slow answers and the tree_size tripwire are never retested. ``/health`` reads the log size and
 the signed tree head from the store (packages/capsule_anchor/app.py, ``health``), so a stalled
 database shows here too.
 
@@ -21,6 +24,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import math
 import sys
 import threading
 import time
@@ -125,6 +129,30 @@ def fetch(url: str, timeout: float, clock: Callable[[], float] = time.monotonic)
     return Sample(None, took, f"{type(got[0]).__name__}: {got[0]}")
 
 
+def _retest(url: str, a: argparse.Namespace, get: Callable[[str, float], Sample],
+            sleep: Callable[[float], None]) -> tuple[bool, str]:
+    """Retest after a sample got no 200: healthy as soon as one sample gets a 200, unhealthy when
+    none did within ``--retest-for`` seconds. Elapsed time is the sleeps plus the samples' own
+    durations, and each wait and request is cut to the time left, so a hanging witness cannot
+    stretch the window; the window bounds when a request may start, so the last one begins at its end
+    and a 200 that answers a moment later (at most its 1 s minimum timeout) still counts as the
+    witness answering. The 200 only ends the outage: one slow answer is below ``--slow-count``
+    and is not counted against the witness, but a ``tree_size`` over the tripwire still fails."""
+    elapsed, n = 0.0, 0
+    while elapsed < a.retest_for:
+        gap = min(a.retest_gap, a.retest_for - elapsed)
+        sleep(gap)
+        elapsed += gap
+        n += 1
+        s = get(url, max(min(a.timeout, a.retest_for - elapsed), 1.0))
+        elapsed += s.seconds
+        print(f"retest {n} (after {elapsed:.0f} s): " + s.line(n).split(": ", 1)[1], flush=True)
+        if s.status == 200:
+            ok, why = verdict([s], a.limit, a.slow_count, a.max_tree_size)
+            return ok, (f"answered 200 again {elapsed:.0f} s into the retest; " + why) if ok else why
+    return False, f"no 200 in {a.retest_for:g} s of retests after the first samples failed"
+
+
 def main(argv: list[str] | None = None, get: Callable[[str, float], Sample] = fetch,
          sleep: Callable[[float], None] = time.sleep) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -136,9 +164,14 @@ def main(argv: list[str] | None = None, get: Callable[[str, float], Sample] = fe
     p.add_argument("--slow-count", type=int, default=2, help="this many slow samples fail the run")
     p.add_argument("--max-tree-size", type=int, default=None,
                    help="fail once a sample's tree_size reaches this (a memory tripwire; off by default)")
+    p.add_argument("--retest-for", type=float, default=0.0,
+                   help="when a sample got no 200, keep retesting this many seconds before failing (off by default)")
+    p.add_argument("--retest-gap", type=float, default=30.0, help="seconds between retests")
     a = p.parse_args(argv)
     if a.samples < 1 or a.slow_count < 1:
         p.error("--samples and --slow-count must be at least 1")
+    if not (math.isfinite(a.retest_for) and math.isfinite(a.retest_gap)) or a.retest_for < 0 or a.retest_gap <= 0:
+        p.error("--retest-for must not be negative and --retest-gap must be positive")
     samples = []
     for n in range(1, a.samples + 1):
         if n > 1:
@@ -147,6 +180,15 @@ def main(argv: list[str] | None = None, get: Callable[[str, float], Sample] = fe
         samples.append(s)
         print(s.line(n), flush=True)
     ok, why = verdict(samples, a.limit, a.slow_count, a.max_tree_size)
+    if not ok and a.retest_for > 0 and any(s.status != 200 for s in samples):
+        # Retest only an outage. A slow answer or the tree_size tripwire among the samples that
+        # did answer is its own alarm: one fast 200 later must not hide it.
+        answered_ok, answered_why = verdict([s for s in samples if s.status == 200], a.limit,
+                                            a.slow_count, a.max_tree_size)
+        if not answered_ok:
+            ok, why = False, answered_why
+        else:
+            ok, why = _retest(f"{a.url.rstrip('/')}/health", a, get, sleep)
     print(("healthy: " if ok else "UNHEALTHY: ") + why)
     return 0 if ok else 1
 

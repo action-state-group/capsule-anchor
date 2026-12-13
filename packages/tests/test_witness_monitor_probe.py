@@ -209,3 +209,111 @@ def test_fetch_reads_no_tree_size_from_an_error_answer(server):
     _Handler.status, _Handler.body = 503, b'{"tree_size": 54011}'
     s = probe.fetch(_url(server), 5)
     assert s.status == 503 and s.tree_size is None
+
+
+def run_retest(samples, retests, capsys, *args):
+    """main() with --retest-for: the canned retests follow the first samples; returns (exit code, lines, gaps slept)."""
+    it, slept = iter([*samples, *retests]), []
+    code = probe.main(["--samples", str(len(samples)), *args], get=lambda url, t: next(it),
+                      sleep=slept.append)
+    return code, capsys.readouterr().out.splitlines(), slept
+
+
+DOWN = S(503, 0.2)
+
+
+def test_retest_is_off_by_default(capsys):
+    code, lines, _ = run([DOWN, DOWN, DOWN], capsys)
+    assert code == 1 and not any(line.startswith("retest") for line in lines)
+
+
+def test_a_short_outage_is_not_reported(capsys):
+    """About 90 s down: three failed samples, then three retests, the third answers 200."""
+    code, lines, slept = run_retest([DOWN] * 3, [DOWN, DOWN, S(200, 0.3)], capsys,
+                                    "--retest-for", "300")
+    assert code == 0
+    assert lines[-1].startswith("healthy: answered 200 again")
+    assert slept == [10.0, 10.0, 30.0, 30.0, 30.0]
+
+
+def test_a_lasting_outage_is_reported_after_the_retest_window(capsys):
+    retests = [DOWN] * 20
+    code, lines, slept = run_retest([DOWN] * 3, retests, capsys, "--retest-for", "300")
+    assert code == 1
+    assert lines[-1] == "UNHEALTHY: no 200 in 300 s of retests after the first samples failed"
+    assert sum(slept[2:]) + 0.2 * (len(slept) - 2) >= 300  # the window is spent before failing
+    assert len([line for line in lines if line.startswith("retest")]) == len(slept) - 2
+
+
+def test_a_hanging_witness_cannot_stretch_the_window(capsys):
+    """Each retest times out at 30 s: the window counts the sample time, not only the sleeps."""
+    hang = S(None, 30.0, "TimeoutError: timed out")
+    code, _, slept = run_retest([hang] * 3, [hang] * 20, capsys, "--retest-for", "300")
+    assert code == 1 and len(slept) - 2 == 5  # 5 retests of 30 s gap + 30 s sample = 300 s
+
+
+def test_slow_answers_are_never_retested(capsys):
+    """Two slow samples fail the run at once: retesting would hide a slow witness behind a later fast answer."""
+    code, lines, slept = run_retest([S(200, 9.0), S(200, 6.0), S(200, 0.1)], [S(200, 0.1)], capsys,
+                                    "--retest-for", "300")
+    assert code == 1 and slept == [10.0, 10.0]
+    assert not any(line.startswith("retest") for line in lines)
+
+
+def test_a_recovered_witness_past_the_tree_size_tripwire_still_fails(capsys):
+    code, lines, _ = run_retest([DOWN] * 3, [S(200, 0.1, tree_size=2_000_000)], capsys,
+                                "--retest-for", "300", "--max-tree-size", "1000000")
+    assert code == 1 and "tripwire" in lines[-1]
+
+
+def test_retest_arguments_are_checked():
+    with pytest.raises(SystemExit):
+        probe.main(["--retest-for", "-1"], get=lambda u, t: S(200, 0.1), sleep=lambda s: None)
+    with pytest.raises(SystemExit):
+        probe.main(["--retest-gap", "0"], get=lambda u, t: S(200, 0.1), sleep=lambda s: None)
+
+
+def test_a_tree_size_over_the_tripwire_among_the_first_samples_is_not_hidden_by_a_retest(capsys):
+    code, lines, slept = run_retest([DOWN, S(200, 0.1, tree_size=2_000_000), S(200, 0.1)], [S(200, 0.1)],
+                                    capsys, "--retest-for", "300", "--max-tree-size", "1000000")
+    assert code == 1 and "tripwire" in lines[-1] and slept == [10.0, 10.0]
+
+
+def test_two_slow_answers_among_the_first_samples_are_not_hidden_by_a_retest(capsys):
+    code, lines, slept = run_retest([DOWN, S(200, 9.0), S(200, 9.0)], [S(200, 0.1)], capsys, "--retest-for", "300")
+    assert code == 1 and "took longer" in lines[-1] and slept == [10.0, 10.0]
+
+
+def test_a_slow_recovery_answer_ends_the_outage_without_a_slow_verdict(capsys):
+    """One slow 200 is below --slow-count 2: the retest counts only that the witness answers."""
+    code, lines, _ = run_retest([DOWN] * 3, [S(200, 9.0)], capsys, "--retest-for", "300")
+    assert code == 0 and lines[-1].startswith("healthy: answered 200 again")
+
+
+def test_each_retest_request_is_cut_to_the_time_left_in_the_window():
+    timeouts, slept = [], []
+    hang = S(None, 30.0, "TimeoutError: timed out")
+
+    def get(url, timeout):
+        timeouts.append(timeout)
+        return hang
+
+    code = probe.main(["--samples", "1", "--retest-for", "100"], get=get, sleep=slept.append)
+    assert code == 1
+    # window 100 s: retest 1 waits 30 s and may take 30 s; retest 2 waits 30 s, only 10 s are left for its request.
+    assert timeouts == [30.0, 30.0, 10.0] and slept == [30.0, 30.0]
+
+
+@pytest.mark.parametrize("arg", ["--retest-for", "--retest-gap"])
+@pytest.mark.parametrize("value", ["nan", "inf"])
+def test_retest_arguments_must_be_finite(arg, value):
+    with pytest.raises(SystemExit):
+        probe.main([arg, value], get=lambda u, t: S(200, 0.1), sleep=lambda s: None)
+
+
+def test_the_last_retest_starts_at_the_window_end_and_its_answer_counts(capsys):
+    """Five 30 s waits spend the 150 s window; the request that starts then still decides."""
+    instant = S(503, 0.0)
+    code, lines, slept = run_retest([instant] * 3, [instant] * 4 + [S(200, 0.4)], capsys,
+                                    "--retest-for", "150")
+    assert code == 0 and slept[2:] == [30.0] * 5 and lines[-1].startswith("healthy: answered 200 again")
