@@ -309,3 +309,11 @@ def test_each_retest_request_is_cut_to_the_time_left_in_the_window():
 def test_retest_arguments_must_be_finite(arg, value):
     with pytest.raises(SystemExit):
         probe.main([arg, value], get=lambda u, t: S(200, 0.1), sleep=lambda s: None)
+
+
+def test_the_last_retest_starts_at_the_window_end_and_its_answer_counts(capsys):
+    """Five 30 s waits spend the 150 s window; the request that starts then still decides."""
+    instant = S(503, 0.0)
+    code, lines, slept = run_retest([instant] * 3, [instant] * 4 + [S(200, 0.4)], capsys,
+                                    "--retest-for", "150")
+    assert code == 0 and slept[2:] == [30.0] * 5 and lines[-1].startswith("healthy: answered 200 again")

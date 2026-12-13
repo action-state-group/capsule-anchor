@@ -134,7 +134,9 @@ def _retest(url: str, a: argparse.Namespace, get: Callable[[str, float], Sample]
     """Retest after a sample got no 200: healthy as soon as one sample gets a 200, unhealthy when
     none did within ``--retest-for`` seconds. Elapsed time is the sleeps plus the samples' own
     durations, and each wait and request is cut to the time left, so a hanging witness cannot
-    stretch the window. The 200 only ends the outage: one slow answer is below ``--slow-count``
+    stretch the window; the window bounds when a request may start, so the last one begins at its end
+    and a 200 that answers a moment later (at most its 1 s minimum timeout) still counts as the
+    witness answering. The 200 only ends the outage: one slow answer is below ``--slow-count``
     and is not counted against the witness, but a ``tree_size`` over the tripwire still fails."""
     elapsed, n = 0.0, 0
     while elapsed < a.retest_for:
