@@ -284,11 +284,15 @@ alignment period (60s) and the threshold (more than one failing region) are unch
 Monitoring REST API instead, one policy at a time: export the policy first (rollback
 copy), `PATCH https://monitoring.googleapis.com/v3/projects/fluxxom/alertPolicies/<ID>?updateMask=conditions`
 with the full current `conditions` list (condition names kept) and only `duration`
-changed, then read the policy back and diff it against the export: anything but
-`duration` that differs means restoring the export and stopping.
+changed, then read the policy back and diff it against the export (ignore
+`mutationRecord`, which Google updates itself): anything but `duration` that differs
+means restoring the export and stopping. The 60s alignment period above is the three
+rewritten policies'; the countersign policy's is 300s.
 
-The GitHub probe below applies the same 5 minutes: a failed sample is retested every
-30 s for 300 s and the run reports only if none answered 200.
+The GitHub probe below applies the same 5 minutes to an outage: a sample with no 200
+is retested every 30 s for 300 s and the run reports only if none answered 200. Slow
+answers and the `tree_size` tripwire among the samples that did answer are alarms of
+their own and report at once.
 
 A policy is only as good as its channel: after creating or changing one, send
 the channel a test notification (Monitoring → Alerting → Edit notification

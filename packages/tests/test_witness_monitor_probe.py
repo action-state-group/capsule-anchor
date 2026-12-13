@@ -271,3 +271,41 @@ def test_retest_arguments_are_checked():
         probe.main(["--retest-for", "-1"], get=lambda u, t: S(200, 0.1), sleep=lambda s: None)
     with pytest.raises(SystemExit):
         probe.main(["--retest-gap", "0"], get=lambda u, t: S(200, 0.1), sleep=lambda s: None)
+
+
+def test_a_tree_size_over_the_tripwire_among_the_first_samples_is_not_hidden_by_a_retest(capsys):
+    code, lines, slept = run_retest([DOWN, S(200, 0.1, tree_size=2_000_000), S(200, 0.1)], [S(200, 0.1)],
+                                    capsys, "--retest-for", "300", "--max-tree-size", "1000000")
+    assert code == 1 and "tripwire" in lines[-1] and slept == [10.0, 10.0]
+
+
+def test_two_slow_answers_among_the_first_samples_are_not_hidden_by_a_retest(capsys):
+    code, lines, slept = run_retest([DOWN, S(200, 9.0), S(200, 9.0)], [S(200, 0.1)], capsys, "--retest-for", "300")
+    assert code == 1 and "took longer" in lines[-1] and slept == [10.0, 10.0]
+
+
+def test_a_slow_recovery_answer_ends_the_outage_without_a_slow_verdict(capsys):
+    """One slow 200 is below --slow-count 2: the retest counts only that the witness answers."""
+    code, lines, _ = run_retest([DOWN] * 3, [S(200, 9.0)], capsys, "--retest-for", "300")
+    assert code == 0 and lines[-1].startswith("healthy: answered 200 again")
+
+
+def test_each_retest_request_is_cut_to_the_time_left_in_the_window():
+    timeouts, slept = [], []
+    hang = S(None, 30.0, "TimeoutError: timed out")
+
+    def get(url, timeout):
+        timeouts.append(timeout)
+        return hang
+
+    code = probe.main(["--samples", "1", "--retest-for", "100"], get=get, sleep=slept.append)
+    assert code == 1
+    # window 100 s: retest 1 waits 30 s and may take 30 s; retest 2 waits 30 s, only 10 s are left for its request.
+    assert timeouts == [30.0, 30.0, 10.0] and slept == [30.0, 30.0]
+
+
+@pytest.mark.parametrize("arg", ["--retest-for", "--retest-gap"])
+@pytest.mark.parametrize("value", ["nan", "inf"])
+def test_retest_arguments_must_be_finite(arg, value):
+    with pytest.raises(SystemExit):
+        probe.main([arg, value], get=lambda u, t: S(200, 0.1), sleep=lambda s: None)

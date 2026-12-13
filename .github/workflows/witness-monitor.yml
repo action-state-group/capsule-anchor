@@ -47,7 +47,8 @@ concurrency:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    # Three samples (at most 110 s) plus the 5 minute retest window and its last sample.
+    # Three samples (at most 110 s) plus the 5 minute retest window, in which each wait and request
+    # is cut to the time left: about 410 s in all.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
