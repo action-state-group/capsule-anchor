@@ -144,3 +144,21 @@ and set `CAPSULE_ANCHOR_RETIRED_KEYS_FILE=/etc/capsule-anchor/retired-keys.json`
 `gcloud run services update` that points `CAPSULE_ANCHOR_SIGNING_KEY` at the new version (step 2). A Receipt signed before the rotation
 carries the old `kid`; with the key in this file it resolves there, so `GET /entries/{id}` and the key
 resources stay consistent. A malformed file stops startup.
+
+#### Withdrawing a retired key
+
+If a retired key is no longer trusted (suspected compromise), add `"withdrawn": true` to its entry:
+
+```json
+[{"kid": "<the retired key_id>", "public_key_hex": "<its public key, hex>", "withdrawn": true}]
+```
+
+`withdrawn` is an optional boolean; an entry without it behaves as before, and a non-boolean value stops
+startup. The key stays in both key resources, so Receipts it signed still verify for anyone who holds them. For
+a plain registration whose stored Receipt names a withdrawn key, `GET /entries/{id}` now returns the Receipt
+re-signed by the key signing now (draft-ietf-scitt-scrapi-11 section 2.1: a relying party "can request" a fresh
+Receipt for the same Signed Statement at the same position). It is the same leaf and the same inclusion proof;
+nothing is appended. The Receipt keeps its original `iat` (the registration time; section 2.1 does not say, so
+this is this service's rule), and carries the current `kid` and the current issuer (`iss`). A checkpoint receipt
+is never served, withdrawn or not. If the stored Receipt does not match its leaf, or its old signature does not
+verify under the withdrawn key, the answer is 503 and nothing is signed. Restart the service after editing the file.

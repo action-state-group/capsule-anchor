@@ -24,6 +24,13 @@ Keys: the current authority key plus any retired key listed in the JSON file nam
 ``CAPSULE_ANCHOR_RETIRED_KEYS_FILE`` (a list of ``{"kid": <text>, "public_key_hex": <64
 hex>}``), so a Receipt issued before a rotation still resolves its key. Both key
 resources read the same table. A malformed file fails startup.
+
+An entry may add ``"withdrawn": true`` (an optional boolean, ``false`` when absent). The key
+stays in both key resources so Receipts it signed still verify, and ``GET /entries/{id}``
+answers a plain registration whose Receipt that key signed with the same Receipt re-signed by
+the current key at the same leaf (section 2.1; capsule-anchor#191). The re-signed Receipt keeps
+the original ``iat`` (the registration time; section 2.1 does not say) and carries the current
+``kid`` and ``iss``.
 """
 
 from __future__ import annotations
@@ -37,6 +44,7 @@ import cbor2
 from fastapi import APIRouter, Request, Response
 
 from .router import get_service
+from .service import ReceiptReissueError, _decode_cose_sign1
 from .store import StoreUnavailable, WriterBusy
 
 COSE_CONTENT_TYPE = "application/cose"
@@ -55,12 +63,14 @@ _KTY, _KID, _ALG = 1, 2, 3
 _OKP, _EDDSA = 1, -8
 _CRV, _X = -1, -2
 _ED25519 = 6
+_COSE_KID_LABEL = 4  # protected header label for a Receipt's kid (RFC 9052 s3.1)
 
 
 @dataclass(frozen=True)
 class _Key:
     kid: str
     public_key: bytes
+    withdrawn: bool = False
 
 
 def load_retired_keys(path: str | None = None) -> list[_Key]:
@@ -80,13 +90,14 @@ def load_retired_keys(path: str | None = None) -> list[_Key]:
     for item in raw:
         try:
             kid, pub = item["kid"], bytes.fromhex(item["public_key_hex"])
-        except (KeyError, TypeError, ValueError) as exc:
+            withdrawn = item.get("withdrawn", False)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ValueError(f"{RETIRED_KEYS_ENV}: bad entry {item!r}") from exc
-        if not isinstance(kid, str) or not kid or len(pub) != 32:
+        if not isinstance(kid, str) or not kid or len(pub) != 32 or not isinstance(withdrawn, bool):
             raise ValueError(f"{RETIRED_KEYS_ENV}: bad entry {item!r}")
         if any(k.kid == kid for k in keys):
             raise ValueError(f"{RETIRED_KEYS_ENV}: kid {kid!r} listed twice")
-        keys.append(_Key(kid, pub))
+        keys.append(_Key(kid, pub, withdrawn))
     return keys
 
 
@@ -161,6 +172,23 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
     check_aliases(current_keys())
     keys = current_keys
 
+    def _withdrawn_signer(receipt: bytes) -> _Key | None:
+        """The withdrawn retired key whose ``kid`` this Receipt names, unless that key is the
+        one signing now; ``None`` for no kid, an unknown or not-withdrawn kid."""
+        decoded = _decode_cose_sign1(receipt)
+        if decoded is None:
+            return None
+        try:
+            kid = cbor2.loads(decoded[0]).get(_COSE_KID_LABEL)
+            kid = kid.decode("utf-8") if isinstance(kid, bytes) else None
+        except (cbor2.CBORDecodeError, AttributeError, UnicodeDecodeError):
+            return None
+        current = keys()[0]
+        for key in retired:
+            if key.withdrawn and key.kid == kid and key.public_key != current.public_key:
+                return key
+        return None
+
     @router.get(
         "/entries/{entry_id}",
         response_class=Response,
@@ -179,8 +207,19 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             return _store_problem(exc)
         if cached is None:
             return _problem(404, "Not Found", "no Receipt exists for this EntryID")
+        receipt = cached[0]
+        withdrawn = _withdrawn_signer(receipt)
+        if withdrawn is not None:
+            try:
+                receipt = get_service().reissue_public_receipt(
+                    eid, receipt, cached[1], cached[2], withdrawn.public_key
+                )
+            except (StoreUnavailable, WriterBusy) as exc:
+                return _store_problem(exc)
+            except ReceiptReissueError as exc:
+                return _problem(503, "Service Unavailable", str(exc), retry=True)
         return Response(
-            content=cached[0],
+            content=receipt,
             media_type=COSE_CONTENT_TYPE,
             headers={"Location": str(request.url)},
         )

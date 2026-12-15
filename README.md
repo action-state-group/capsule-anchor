@@ -501,7 +501,7 @@ installed [extension](docs/extensions.md). FastAPI's
 | `GET`  | `/anchor/public-log/latest` | The latest external public-log receipt (404 when that rail is off or nothing is published yet) |
 | `GET`  | `/anchor/public-log/entries?since=` | External public-log receipts after a tree size (`[]` when the rail is off) |
 | `GET`  | `/entries/{id}` | SCRAPI receipt resolution: the COSE Receipt for an `entry_hash` a plain registration returned (`application/cose`); never a checkpoint receipt. 400 for an id that is not 64 hex, 404 if none. Errors are concise problem details (RFC 9290) |
-| `GET`  | `/.well-known/scitt-keys` | SCRAPI key discovery: the COSE Key Set (`application/cbor`) of the key signing now and any retired key listed in `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` |
+| `GET`  | `/.well-known/scitt-keys` | SCRAPI key discovery: the COSE Key Set (`application/cbor`) of the key signing now and any retired key listed in `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` (a retired key marked `"withdrawn": true` stays listed; see `GET /entries/{id}`) |
 | `GET`  | `/.well-known/scitt-keys/{kid}` | One COSE Key by the `kid` a Receipt carries, as its text or unpadded base64url; 404 if unknown |
 
 ---
@@ -706,7 +706,7 @@ and a durable store. The `INSECURE_*` env vars below are dev-only escape hatches
 | `CAPSULE_ANCHOR_REKOR_URL` | `https://rekor.sigstore.dev` | Where they go. |
 | `CAPSULE_ANCHOR_PUBLIC_LOG_INTERVAL` | `300` | Seconds between publish attempts. |
 | `CAPSULE_ANCHOR_PUBLIC_LOG_TIMEOUT` | `10` | HTTP timeout, seconds. |
-| `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` | — | JSON list of `{"kid", "public_key_hex"}` for keys that signed Receipts before a rotation; served by the SCRAPI key resources. |
+| `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` | — | JSON list of `{"kid", "public_key_hex"}` for keys that signed Receipts before a rotation; served by the SCRAPI key resources. An entry may add `"withdrawn": true`: `GET /entries/{id}` then re-signs a Receipt that key signed with the current key at the same leaf. |
 | `CAPSULE_ANCHOR_STORE_EMBEDDED_PAYLOADS` | `off` | `on` keeps a Signed Statement's embedded payload as submitted, up to the cap; `off` stores it detached (its SHA-256). |
 | `CAPSULE_ANCHOR_EMBEDDED_PAYLOAD_MAX_BYTES` | `1024` | The cap for `on`; a larger payload is stored detached. |
 | `AAC_ANCHOR_URL` | — | Consumed by `capsule-emit` to point at this instance. |
