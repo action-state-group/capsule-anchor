@@ -65,6 +65,7 @@ _KTY, _KID, _ALG = 1, 2, 3
 _OKP, _EDDSA = 1, -8
 _CRV, _X = -1, -2
 _ED25519 = 6
+_NO_KID = object()  # a protected header without the kid label
 _COSE_KID_LABEL = 4  # protected header label for a Receipt's kid (RFC 9052 s3.1)
 
 
@@ -187,12 +188,13 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
         try:
             if decoded is None:
                 raise ValueError("not a COSE_Sign1")
-            kid = cbor2.loads(decoded[0]).get(_COSE_KID_LABEL)
+            protected = cbor2.loads(decoded[0])
+            kid = protected.get(_COSE_KID_LABEL, _NO_KID)
         except (ValueError, AttributeError, cbor2.CBORDecodeError) as exc:
             raise ReceiptReissueError("the stored Receipt is malformed") from exc
-        if kid is not None and not isinstance(kid, bytes):
+        if kid is not _NO_KID and not isinstance(kid, bytes):  # present but mistyped, null included
             raise ReceiptReissueError("the stored Receipt is malformed")
-        name = kid.decode("utf-8", errors="replace") if kid is not None else None
+        name = kid.decode("utf-8", errors="replace") if kid is not _NO_KID else None
         for key in retired:
             # The current key is looked up only for a withdrawn kid, so a Receipt that names
             # no withdrawn key is served without it.
