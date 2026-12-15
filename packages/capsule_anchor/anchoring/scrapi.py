@@ -24,12 +24,20 @@ Keys: the current authority key plus any retired key listed in the JSON file nam
 ``CAPSULE_ANCHOR_RETIRED_KEYS_FILE`` (a list of ``{"kid": <text>, "public_key_hex": <64
 hex>}``), so a Receipt issued before a rotation still resolves its key. Both key
 resources read the same table. A malformed file fails startup.
+
+An entry may add ``"withdrawn": true`` (an optional boolean, ``false`` when absent). The key
+stays in both key resources so Receipts it signed still verify, and ``GET /entries/{id}``
+answers a plain registration whose Receipt that key signed with the same Receipt re-signed by
+the current key at the same leaf (section 2.1; capsule-anchor#191). The re-signed Receipt keeps
+the original ``iat`` (the registration time; section 2.1 does not say) and carries the current
+``kid`` and ``iss``.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 from dataclasses import dataclass
 
@@ -37,6 +45,7 @@ import cbor2
 from fastapi import APIRouter, Request, Response
 
 from .router import get_service
+from .service import ReceiptReissueError, _decode_cose_sign1
 from .store import StoreUnavailable, WriterBusy
 
 COSE_CONTENT_TYPE = "application/cose"
@@ -45,6 +54,7 @@ PROBLEM_CONTENT_TYPE = "application/concise-problem-details+cbor"
 RETIRED_KEYS_ENV = "CAPSULE_ANCHOR_RETIRED_KEYS_FILE"
 KEY_CACHE_CONTROL = "max-age=300"
 _RETRY_AFTER_S = 5
+logger = logging.getLogger("capsule_anchor")
 _PROBLEMS = {
     code: {"content": {PROBLEM_CONTENT_TYPE: {}}, "description": "RFC 9290 concise problem details"}
     for code in (400, 404, 429, 503)
@@ -55,12 +65,15 @@ _KTY, _KID, _ALG = 1, 2, 3
 _OKP, _EDDSA = 1, -8
 _CRV, _X = -1, -2
 _ED25519 = 6
+_NO_KID = object()  # a protected header without the kid label
+_COSE_KID_LABEL = 4  # protected header label for a Receipt's kid (RFC 9052 s3.1)
 
 
 @dataclass(frozen=True)
 class _Key:
     kid: str
     public_key: bytes
+    withdrawn: bool = False
 
 
 def load_retired_keys(path: str | None = None) -> list[_Key]:
@@ -80,13 +93,14 @@ def load_retired_keys(path: str | None = None) -> list[_Key]:
     for item in raw:
         try:
             kid, pub = item["kid"], bytes.fromhex(item["public_key_hex"])
-        except (KeyError, TypeError, ValueError) as exc:
+            withdrawn = item.get("withdrawn", False)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ValueError(f"{RETIRED_KEYS_ENV}: bad entry {item!r}") from exc
-        if not isinstance(kid, str) or not kid or len(pub) != 32:
+        if not isinstance(kid, str) or not kid or len(pub) != 32 or not isinstance(withdrawn, bool):
             raise ValueError(f"{RETIRED_KEYS_ENV}: bad entry {item!r}")
         if any(k.kid == kid for k in keys):
             raise ValueError(f"{RETIRED_KEYS_ENV}: kid {kid!r} listed twice")
-        keys.append(_Key(kid, pub))
+        keys.append(_Key(kid, pub, withdrawn))
     return keys
 
 
@@ -161,6 +175,33 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
     check_aliases(current_keys())
     keys = current_keys
 
+    any_withdrawn = any(k.withdrawn for k in retired)
+
+    def _withdrawn_signer(receipt: bytes) -> _Key | None:
+        """The withdrawn retired key whose ``kid`` this Receipt names, unless that key is the
+        one signing now; ``None`` for no kid, an unknown or not-withdrawn kid. With a withdrawn
+        key configured, a stored Receipt that cannot be decoded raises ``ReceiptReissueError``
+        (it could be one that key signed), never served as stored."""
+        if not any_withdrawn:
+            return None
+        decoded = _decode_cose_sign1(receipt)
+        try:
+            if decoded is None:
+                raise ValueError("not a COSE_Sign1")
+            protected = cbor2.loads(decoded[0])
+            kid = protected.get(_COSE_KID_LABEL, _NO_KID)
+        except (ValueError, AttributeError, cbor2.CBORDecodeError) as exc:
+            raise ReceiptReissueError("the stored Receipt is malformed") from exc
+        if kid is not _NO_KID and not isinstance(kid, bytes):  # present but mistyped, null included
+            raise ReceiptReissueError("the stored Receipt is malformed")
+        name = kid.decode("utf-8", errors="replace") if kid is not _NO_KID else None
+        for key in retired:
+            # The current key is looked up only for a withdrawn kid, so a Receipt that names
+            # no withdrawn key is served without it.
+            if key.withdrawn and key.kid == name and key.public_key != keys()[0].public_key:
+                return key
+        return None
+
     @router.get(
         "/entries/{entry_id}",
         response_class=Response,
@@ -179,8 +220,22 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             return _store_problem(exc)
         if cached is None:
             return _problem(404, "Not Found", "no Receipt exists for this EntryID")
+        receipt = cached[0]
+        try:
+            withdrawn = _withdrawn_signer(receipt)
+            if withdrawn is not None:
+                receipt = get_service().reissue_public_receipt(
+                    eid, receipt, cached[1], cached[2], withdrawn.public_key
+                )
+        except (StoreUnavailable, WriterBusy) as exc:
+            return _store_problem(exc)
+        except ReceiptReissueError as exc:
+            return _problem(503, "Service Unavailable", str(exc), retry=True)
+        except Exception:  # noqa: BLE001 - nothing unexpected here may leak detail or serve a suspect Receipt
+            logger.exception("capsule-anchor#191: re-issue failed for %s", eid)
+            return _problem(503, "Service Unavailable", "the Receipt cannot be re-issued; retry", retry=True)
         return Response(
-            content=cached[0],
+            content=receipt,
             media_type=COSE_CONTENT_TYPE,
             headers={"Location": str(request.url)},
         )

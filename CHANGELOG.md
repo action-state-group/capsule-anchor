@@ -17,6 +17,11 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   `capsule_anchor.extensions` entry-point group (`docs/extensions.md`). No extension is bundled; any installed package that registers the entry point is loaded at startup.
 - `RELEASING.md`, `MAINTAINERS.md` and `docs/dependencies.md` (runtime dependencies and licences).
 
+- **A Receipt signed by a withdrawn retired key is re-issued (#191).** An entry of `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` may carry
+  `"withdrawn": true`; `GET /entries/{id}` then returns that plain registration's Receipt re-signed by the current key at the
+  same leaf (no new leaf), keeping the original `iat` and taking the current `kid` and `iss`
+  (draft-ietf-scitt-scrapi-11 section 2.1; the `iat` rule is this service's own). The file format is backward compatible.
+
 ### Changed
 
 - **A statement's receipt records how it was first registered** (`submitted_statements.origin`, added

@@ -71,6 +71,7 @@ from .store import (
     InMemoryLogStore,
     LogIndexTaken,
     SqliteLogStore,
+    StoreUnavailable,
     WriterBusy,
 )
 from .submitters import is_observed_only
@@ -1023,6 +1024,10 @@ class ConsistencyProof(BaseModel):
 #: of entries is in memory at a time (about 3 KiB each as models); the whole
 #: log was, before capsule-anchor#132.
 SYNC_PAGE_ROWS = 5000
+
+
+class ReceiptReissueError(Exception):
+    """A stored Receipt does not match its tree, so it is not re-signed (capsule-anchor#191)."""
 
 
 class AnchorerService:
@@ -2400,6 +2405,59 @@ class AnchorerService:
         read signed with the log's own key, capsule-anchor#110) and never a row from before
         origins were recorded. Purely a read."""
         return self._store.get_public_statement(entry_hash)
+
+    def reissue_public_receipt(
+        self,
+        entry_hash: str,
+        receipt: bytes,
+        leaf_index: int,
+        tree_size: int,
+        old_public_key: bytes,
+    ) -> bytes:
+        """Re-sign a plain-registration Receipt with the current key at its existing leaf
+        (draft-ietf-scitt-scrapi-11 s2.1: a fresh Receipt "for the same Signed Statement at
+        the same position"; capsule-anchor#191). No leaf is appended and nothing is stored.
+
+        Everything signed stays as issued (``iat``, ``sub``, grade, continuity) except the
+        ``kid`` and ``iss``, which are the current key's and the current issuer. Before
+        signing, the leaf at ``leaf_index`` must be ``entry_hash``'s and the Receipt's own
+        signature must verify under ``old_public_key`` over the historical root, so a row that
+        does not match its tree is never re-signed. Raises ``ReceiptReissueError`` otherwise."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        decoded = _decode_cose_sign1(receipt)
+        if decoded is None:
+            raise ReceiptReissueError("the stored Receipt is not a COSE_Sign1")
+        protected_bstr, _unprotected, _payload, signature = decoded
+        try:
+            protected = cbor2.loads(protected_bstr)
+            claims = dict(protected[HDR_CWT_CLAIMS])
+            proof = self.inclusion_proof_ct(leaf_index, tree_size)
+            root = bytes.fromhex(proof.root_hash)
+            if proof.leaf_hash != ct.leaf_hash(bytes.fromhex(entry_hash)):
+                raise ReceiptReissueError("the leaf at the stored position is not this entry")
+            Ed25519PublicKey.from_public_bytes(old_public_key).verify(
+                signature, cbor2.dumps(["Signature1", protected_bstr, b"", root])
+            )
+            continuity = protected.get(_COSE_CONTINUITY_LABEL)
+            return build_cose_receipt(
+                tree_size=tree_size,
+                leaf_index=leaf_index,
+                audit_path=[bytes.fromhex(h) for h in proof.audit_path],
+                root=root,
+                sign=lambda payload: bytes.fromhex(self._attestor.attest(payload).signature),
+                iat=claims[_CWT_IAT],
+                grade=protected.get(_COSE_GRADE_LABEL),
+                continuity=(continuity[0], continuity[1]) if continuity is not None else None,
+                iss=self.receipt_issuer,
+                sub=claims.get(_CWT_SUB),
+                kid=self._attestor.key_id.encode("utf-8"),
+            )
+        except (ReceiptReissueError, StoreUnavailable, WriterBusy):
+            raise
+        except Exception as exc:  # noqa: BLE001 - any other failure must not sign or leak detail
+            logger.warning("capsule-anchor#191: cannot re-issue the Receipt for %s: %r", entry_hash, exc)
+            raise ReceiptReissueError("the Receipt cannot be re-issued; retry") from exc
 
     def get_registered_statement(
         self, entry_hash: str

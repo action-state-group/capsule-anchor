@@ -389,3 +389,198 @@ def test_postgres_store_upgrades_an_old_submitted_statements_table():
     store.put_statement("p", b"\x02", 1, 2, origin="plain")
     assert store.get_public_statement("p") == (b"\x02", 1, 2)
     PostgresLogStore(url)  # a second start-up on the upgraded table
+
+
+# --- re-issue after a withdrawn key (capsule-anchor#191) ------------------------
+
+
+def _withdrawn_setup(tmp_path, monkeypatch, *, withdrawn=True, issuer=None, checkpoint=False):
+    """Register under key A on a SQLite log, then serve the same log under key B with A retired."""
+    from capsule_anchor.anchoring import router as anchor_router
+    from capsule_anchor.anchoring.router import configure_service
+    from capsule_anchor.anchoring.service import AnchorerService
+
+    # configure_service replaces the shared service; put it back after the test.
+    monkeypatch.setattr(anchor_router, "_SERVICE", anchor_router._SERVICE)
+    # Its own POST limiter, so these registrations do not count toward the shared 300/min budget
+    # that later test modules in the same run draw on.
+    monkeypatch.setattr(anchor_router, "_POST_LIMITER", anchor_router._SlidingWindowLimiter(max_calls=300, window_s=60.0))
+    db = str(tmp_path / "log.db")
+    old = AnchorerService(db_path=db)
+    client = TestClient(create_app())
+    configure_service(old)
+    reg = client.post("/register", json={"capsule_id": CID}).json()
+    if checkpoint:  # a checkpoint receipt signed by the same key, never served publicly
+        key = Ed25519PrivateKey.generate()
+        _enroll(client, log_id="withdrawn-cose/v1", pubkey=key.public_key().public_bytes_raw())
+        cose = _checkpoint_cose(key, log_id="withdrawn-cose/v1", mmr_size=10, new_peaks=_peaks_for("w-c-10"))
+        status, reg = _post_checkpoint(client, cose)
+        assert status == 200, reg
+    retired = tmp_path / "retired.json"
+    retired.write_text(
+        json.dumps(
+            [{"kid": old.attestor.key_id, "public_key_hex": old.authority_pubkey().hex(), "withdrawn": withdrawn}]
+        )
+    )
+    monkeypatch.setenv(RETIRED_KEYS_ENV, str(retired))
+    new = AnchorerService(db_path=db, receipt_issuer=issuer)
+    client = TestClient(create_app())  # reads the retired file
+    configure_service(new)
+    # The log grows after the first Receipt, so the proof is for an earlier tree size.
+    for n in range(3):
+        client.post("/register", json={"capsule_id": f"{n:02x}" * 32})
+    return old, new, reg, client
+
+
+def _verify(receipt, entry_hash, pub: bytes):
+    pem = Ed25519PublicKey.from_public_bytes(pub).public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    return verify_receipt(receipt, leaf_entry_hex=entry_hash, log_public_key_pem=pem)
+
+
+def test_a_withdrawn_key_gets_the_receipt_re_signed_at_the_same_leaf(tmp_path, monkeypatch):
+    old, new, reg, client = _withdrawn_setup(tmp_path, monkeypatch)
+    original = base64.b64decode(reg["receipt_b64"])
+    size_before = new.get_sth().tree_size
+    resp = client.get(f"/entries/{reg['entry_hash']}")
+    assert resp.status_code == 200
+    fresh = resp.content
+    assert fresh != original
+    assert new.get_sth().tree_size == size_before  # no new leaf
+    assert _verify(original, reg["entry_hash"], old.authority_pubkey()).ok
+    assert _verify(fresh, reg["entry_hash"], new.authority_pubkey()).ok
+    assert not _verify(fresh, reg["entry_hash"], old.authority_pubkey()).ok
+    o, f = cbor2.loads(original).value, cbor2.loads(fresh).value
+    po, pf = cbor2.loads(o[0]), cbor2.loads(f[0])
+    assert pf[4] == new.attestor.key_id.encode()
+    assert pf[15][6] == po[15][6]  # iat is the registration time, kept
+    assert pf[15][2] == po[15][2]  # sub
+    assert o[1] == f[1]  # same inclusion proof: same leaf, tree size and path
+    assert pf[15][1] == new.receipt_issuer
+    # The withdrawn key is still published, so the old Receipt still verifies.
+    kids = [k[2] for k in cbor2.loads(client.get("/.well-known/scitt-keys").content)]
+    assert old.attestor.key_id.encode() in kids
+    assert client.get(f"/.well-known/scitt-keys/{old.attestor.key_id}").status_code == 200
+    # Asking again re-signs again from the same stored Receipt; the stored bytes never change.
+    assert _verify(client.get(f"/entries/{reg['entry_hash']}").content, reg["entry_hash"], new.authority_pubkey()).ok
+    assert new.get_public_receipt(reg["entry_hash"])[0] == original
+
+
+def test_a_receipt_already_under_the_current_key_is_returned_as_stored(tmp_path, monkeypatch):
+    _old, new, _reg, client = _withdrawn_setup(tmp_path, monkeypatch)
+    mine = client.post("/register", json={"capsule_id": "7e" * 32}).json()
+    assert client.get(f"/entries/{mine['entry_hash']}").content == base64.b64decode(mine["receipt_b64"])
+
+
+def test_a_retired_key_that_is_not_withdrawn_leaves_the_receipt_as_issued(tmp_path, monkeypatch):
+    _old, _new, reg, client = _withdrawn_setup(tmp_path, monkeypatch, withdrawn=False)
+    assert client.get(f"/entries/{reg['entry_hash']}").content == base64.b64decode(reg["receipt_b64"])
+
+
+def test_a_stable_configured_issuer_is_kept(tmp_path, monkeypatch):
+    _old, new, reg, client = _withdrawn_setup(tmp_path, monkeypatch, issuer="did:web:example.test")
+    fresh = client.get(f"/entries/{reg['entry_hash']}").content
+    assert cbor2.loads(cbor2.loads(fresh).value[0])[15][1] == "did:web:example.test"
+
+
+def test_a_checkpoint_entry_is_still_refused_when_its_key_is_withdrawn(tmp_path, monkeypatch):
+    _old, _new, reg, client = _withdrawn_setup(tmp_path, monkeypatch, checkpoint=True)
+    assert client.get(f"/entries/{reg['entry_hash']}").status_code == 404
+
+
+def test_a_row_that_does_not_match_its_leaf_is_not_re_signed(tmp_path, monkeypatch):
+    from capsule_anchor.anchoring.service import ReceiptReissueError
+
+    old, new, reg, _client = _withdrawn_setup(tmp_path, monkeypatch)
+    receipt = base64.b64decode(reg["receipt_b64"])
+    inc = cbor2.loads(cbor2.loads(receipt).value[1][396][-1][0])
+    size, leaf = inc[0], inc[1]
+    with pytest.raises(ReceiptReissueError):  # another entry's hash
+        new.reissue_public_receipt("cd" * 32, receipt, leaf, size, old.authority_pubkey())
+    other = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+    with pytest.raises(ReceiptReissueError):  # the Receipt was not signed by the stated key
+        new.reissue_public_receipt(reg["entry_hash"], receipt, leaf, size, other)
+    with pytest.raises(ReceiptReissueError):  # a position the log does not have
+        new.reissue_public_receipt(reg["entry_hash"], receipt, 999, 1000, old.authority_pubkey())
+
+
+def test_a_reissue_failure_answers_503_and_signs_nothing(tmp_path, monkeypatch):
+    from capsule_anchor.anchoring.service import ReceiptReissueError
+
+    _old, new, reg, client = _withdrawn_setup(tmp_path, monkeypatch)
+
+    def boom(*_a, **_k):
+        raise ReceiptReissueError("mismatch")
+
+    monkeypatch.setattr(new, "reissue_public_receipt", boom)
+    resp = client.get(f"/entries/{reg['entry_hash']}")
+    assert resp.status_code == 503
+    assert resp.headers["retry-after"]
+
+
+@pytest.mark.parametrize("value", ["true", '"yes"', "1", "null"])
+def test_a_non_boolean_withdrawn_fails_startup(monkeypatch, tmp_path, value):
+    path = tmp_path / "retired.json"
+    path.write_text('[{"kid": "a", "public_key_hex": "' + "00" * 32 + '", "withdrawn": ' + value + "}]")
+    monkeypatch.setenv(RETIRED_KEYS_ENV, str(path))
+    if value == "true":
+        assert load_retired_keys()[0].withdrawn is True
+    else:
+        with pytest.raises(ValueError):
+            load_retired_keys()
+
+
+def test_a_retired_entry_without_the_marking_is_not_withdrawn(tmp_path):
+    path = tmp_path / "retired.json"
+    path.write_text('[{"kid": "a", "public_key_hex": "' + "00" * 32 + '"}]')
+    assert load_retired_keys(str(path))[0].withdrawn is False
+
+
+def test_a_malformed_stored_receipt_is_503_when_a_key_is_withdrawn(tmp_path, monkeypatch):
+    _old, new, reg, client = _withdrawn_setup(tmp_path, monkeypatch)
+    good = new.get_public_receipt(reg["entry_hash"])
+    for bad in (good[0][:-1], b"\x00", cbor2.dumps(cbor2.CBORTag(18, [good[0], {}, None, None]))):
+        monkeypatch.setattr(new, "get_public_receipt", lambda _h, bad=bad: (bad, good[1], good[2]))
+        resp = client.get(f"/entries/{reg['entry_hash']}")
+        assert resp.status_code == 503 and resp.headers["retry-after"]
+
+
+def test_operational_failures_while_re_signing_are_503_without_detail(tmp_path, monkeypatch):
+    _old, new, reg, client = _withdrawn_setup(tmp_path, monkeypatch)
+
+    def fail(_payload):
+        raise ValueError("internal detail")
+
+    monkeypatch.setattr(new.attestor, "attest", fail)
+    resp = client.get(f"/entries/{reg['entry_hash']}")
+    assert resp.status_code == 503
+    assert "internal detail" not in repr(_problem(resp))
+
+
+
+def test_a_log_that_cannot_be_read_while_re_signing_is_503(tmp_path, monkeypatch):
+    _old, new, reg, client = _withdrawn_setup(tmp_path, monkeypatch)
+
+    def lost_entry():
+        raise RuntimeError("log entry missing")
+
+    monkeypatch.setattr(new, "_sync_log", lost_entry)
+    assert client.get(f"/entries/{reg['entry_hash']}").status_code == 503
+
+
+def test_a_mistyped_kid_or_a_failing_current_key_lookup_is_503_when_a_key_is_withdrawn(tmp_path, monkeypatch):
+    _old, new, reg, client = _withdrawn_setup(tmp_path, monkeypatch)
+    good = new.get_public_receipt(reg["entry_hash"])
+    sign1 = cbor2.loads(good[0]).value
+    protected = cbor2.loads(sign1[0])
+    for kid in (protected[4].decode(), 7, None):  # text, integer and null instead of a byte string
+        bad = cbor2.dumps(cbor2.CBORTag(18, [cbor2.dumps({**protected, 4: kid}), sign1[1], None, sign1[3]]))
+        monkeypatch.setattr(new, "get_public_receipt", lambda _h, bad=bad: (bad, good[1], good[2]))
+        assert client.get(f"/entries/{reg['entry_hash']}").status_code == 503
+    monkeypatch.setattr(new, "get_public_receipt", lambda _h: good)
+
+    def timeout():
+        raise TimeoutError("kms")
+
+    monkeypatch.setattr(new, "authority_pubkey", timeout)
+    resp = client.get(f"/entries/{reg['entry_hash']}")
+    assert resp.status_code == 503 and "kms" not in repr(_problem(resp))
