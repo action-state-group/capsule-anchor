@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi.testclient import TestClient
 from scitt_cose.receipt import verify_receipt
 
+from .pg_isolation import TEST_DATABASE_URL
 from .test_checkpoint_json import _checkpoint as _json_checkpoint
 from .test_checkpoints_and_register_witness_host import (
     _checkpoint_cose,
@@ -101,6 +102,19 @@ def test_entries_does_not_serve_a_cose_checkpoint_receipt(client):
     assert client.get(f"/entries/{again['entry_hash']}").status_code == 404
     for e in client.get("/anchor/transparency-log").json():
         assert client.get(f"/entries/{e['payload_hash']}").status_code == 404
+    # A plain /register of the same digest is its own registration with its own receipt: from
+    # then on the id resolves, to the plain receipt and never to the checkpoint's.
+    from capsule_anchor.anchoring.checkpoint_cose import parse_and_verify_checkpoint_cose
+    from capsule_anchor.anchoring.router import get_submitters
+    from capsule_anchor.anchoring.service import _checkpoint_digest
+
+    cp = parse_and_verify_checkpoint_cose(cose, allowlist=get_submitters())
+    plain = client.post("/register", json={"capsule_id": _checkpoint_digest(cp)}).json()
+    assert plain["entry_hash"] == body["entry_hash"]
+    assert plain["receipt_b64"] != body["receipt_b64"]
+    served = client.get(f"/entries/{body['entry_hash']}")
+    assert served.status_code == 200
+    assert served.content == base64.b64decode(plain["receipt_b64"])
 
 
 def test_entries_does_not_serve_a_json_checkpoint_receipt_even_after_a_plain_retry(client):
@@ -272,7 +286,7 @@ def test_sqlite_store_records_origin_and_upgrades_an_old_table(tmp_path):
     assert store.get_public_statement("c") is None
 
 
-def test_a_kid_equal_to_another_kids_base64url_form_is_not_shadowed(monkeypatch, tmp_path):
+def test_a_kid_equal_to_another_kids_base64url_form_fails_startup(monkeypatch, tmp_path):
     old = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
     other = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
     alias = base64.urlsafe_b64encode(b"old").rstrip(b"=").decode()  # "b2xk"
@@ -286,9 +300,21 @@ def test_a_kid_equal_to_another_kids_base64url_form_is_not_shadowed(monkeypatch,
         )
     )
     monkeypatch.setenv(RETIRED_KEYS_ENV, str(path))
-    client = TestClient(create_app())
-    assert _key_for(cbor2.loads(client.get(f"/.well-known/scitt-keys/{alias}").content)) == other
-    assert _key_for(cbor2.loads(client.get("/.well-known/scitt-keys/old").content)) == old
+    with pytest.raises(ValueError, match="share the URL form"):
+        create_app()
+
+
+def test_a_retired_kid_equal_to_the_current_kid_with_another_key_fails_startup(monkeypatch, tmp_path):
+    current_kid = TestClient(create_app()).get("/anchor/authority-pubkey").json()["key_id"]
+    other = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+    path = tmp_path / "retired.json"
+    path.write_text(json.dumps([{"kid": current_kid, "public_key_hex": other.hex()}]))
+    monkeypatch.setenv(RETIRED_KEYS_ENV, str(path))
+    # The ephemeral test key differs per app, so the retired entry names a different key.
+    with pytest.raises(ValueError):
+        from capsule_anchor.anchoring.scrapi import _Key, check_aliases
+
+        check_aliases([_Key(current_kid, b"\x01" * 32), _Key(current_kid, other)])
 
 
 def test_a_kid_listed_twice_in_the_retired_file_fails_startup(monkeypatch, tmp_path):
@@ -320,3 +346,44 @@ def test_memory_store_keeps_the_first_write_and_prunes_origin_with_the_receipt()
     store.put_statement("b", b"3", 0, 1, origin="plain")
     store.put_statement("b", b"4", 0, 1, origin="checkpoint")
     assert store.get_public_statement("b") == (b"3", 0, 1)
+
+    from datetime import UTC, datetime, timedelta
+
+    from capsule_anchor.contracts.types import Signature, TransparencyLogEntry
+
+    store.append_entry(
+        TransparencyLogEntry(
+            log_index=0,
+            logged_at=datetime(2020, 1, 1, tzinfo=UTC),
+            kind="scitt_statement",
+            payload_hash="00" * 32,
+            log_signature=Signature(alg="ed25519", key_id="k", signature="00", created_at=datetime(2020, 1, 1, tzinfo=UTC)),
+            prev_log_hash=None,
+        )
+    )
+    assert store.prune_statements_older_than(datetime.now(UTC) + timedelta(days=1)) == 2
+    assert store.get_public_statement("b") is None
+    store.put_statement("b", b"5", 0, 1, origin="plain")  # re-registered after the prune
+    assert store.get_public_statement("b") == (b"5", 0, 1)
+
+
+@pytest.mark.skipif(TEST_DATABASE_URL is None, reason="CAPSULE_ANCHOR_TEST_DATABASE_URL not set")
+def test_postgres_store_upgrades_an_old_submitted_statements_table():
+    import os
+
+    import psycopg
+    from capsule_anchor.anchoring.store import PostgresLogStore
+
+    url = os.environ["CAPSULE_ANCHOR_DATABASE_URL"]
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(
+            "CREATE TABLE submitted_statements (entry_hash TEXT PRIMARY KEY, receipt BYTEA NOT NULL, "
+            "leaf_index BIGINT NOT NULL, tree_size BIGINT NOT NULL)"
+        )
+        conn.execute("INSERT INTO submitted_statements VALUES ('legacy', '\\x01', 0, 1)")
+    store = PostgresLogStore(url)
+    assert store.get_statement("legacy") is not None
+    assert store.get_public_statement("legacy") is None
+    store.put_statement("p", b"\x02", 1, 2, origin="plain")
+    assert store.get_public_statement("p") == (b"\x02", 1, 2)
+    PostgresLogStore(url)  # a second start-up on the upgraded table

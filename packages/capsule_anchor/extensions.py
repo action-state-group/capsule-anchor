@@ -90,6 +90,22 @@ class _RegistrarView:
         return self._service.register_signed_statement_full(statement_bytes)
 
 
+def _route_keys_of(routes: Iterable[Any], prefix: str = "") -> set[tuple[str, str]]:
+    """(method, path) of every route, looking inside routers included with include_router
+    (FastAPI keeps those as one wrapper holding the original router and its prefix)."""
+    keys: set[tuple[str, str]] = set()
+    for route in routes:
+        inner = getattr(route, "original_router", None)
+        if inner is not None:
+            nested = prefix + (route.include_context.prefix or "")
+            keys |= _route_keys_of(inner.routes, nested)
+            continue
+        path = getattr(route, "path", None)
+        for method in getattr(route, "methods", None) or ():
+            keys.add((method, prefix + path))
+    return keys
+
+
 def load_extensions(
     app: Any,
     attestor: Any,
@@ -111,11 +127,16 @@ def load_extensions(
                 logger=logging.getLogger(f"capsule_anchor.extension.{ep.name}"),
                 add_disclosure=lambda text, _n=ep.name: disclosures.append(f"extension {_n}: {text}"),
             )
+            before = _route_keys_of(app.routes)
+            n_before = len(app.routes)
             result = mount(app, ctx)
             if inspect.isawaitable(result):
                 if inspect.iscoroutine(result):
                     result.close()
                 raise TypeError("mount must be a plain function, not async")
+            clash = before & _route_keys_of(app.routes[n_before:])
+            if clash:
+                raise ValueError(f"it re-registers existing routes: {sorted(clash)}")
         except Exception as exc:  # noqa: BLE001 - any failure of an extension stops startup
             raise ExtensionError(f"extension {ep.name!r} failed to mount: {exc}") from exc
         names.append(ep.name)

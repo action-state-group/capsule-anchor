@@ -1559,16 +1559,6 @@ class PostgresLogStore:
                     tree_size   BIGINT NOT NULL
                 )
             """)
-            # ALTER ... IF NOT EXISTS still takes an exclusive table lock, so skip it once the
-            # column exists: a start-up on an upgraded database never blocks a running writer.
-            has_origin = self._conn.execute(
-                "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
-                "AND table_name = 'submitted_statements' AND column_name = 'origin'"
-            ).fetchone()
-            if has_origin is None:
-                self._conn.execute(
-                    "ALTER TABLE submitted_statements ADD COLUMN IF NOT EXISTS origin TEXT"
-                )
             # Discovery mechanism 2: subject -> registered statements. One row
             # per (subject, entry_hash) pair; ON CONFLICT DO NOTHING dedups a
             # resubmission of the same signing act.
@@ -1730,6 +1720,19 @@ class PostgresLogStore:
                     error        TEXT NOT NULL
                 )
             """)
+            # ALTER ... IF NOT EXISTS still takes an exclusive table lock, so skip it once the
+            # column exists: a start-up on an upgraded database never blocks a running writer.
+            # It runs last in this transaction, after the other tables' own migrations, so the
+            # first upgrade takes submitted_statements' lock after checkpoint_witnesses', the
+            # order an unenrolled checkpoint registration reads them in (no lock cycle).
+            has_origin = self._conn.execute(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+                "AND table_name = 'submitted_statements' AND column_name = 'origin'"
+            ).fetchone()
+            if has_origin is None:
+                self._conn.execute(
+                    "ALTER TABLE submitted_statements ADD COLUMN IF NOT EXISTS origin TEXT"
+                )
 
     @staticmethod
     def _row_to_entry(row: tuple) -> TransparencyLogEntry:

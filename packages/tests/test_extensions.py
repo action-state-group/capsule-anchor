@@ -138,8 +138,8 @@ def test_an_async_mount_fails_startup(monkeypatch):
 
 def test_an_extension_cannot_take_over_a_core_route(monkeypatch):
     _install(monkeypatch, _ep("hijack", "route_over_core_mount"))
-    client = TestClient(create_app())
-    assert client.get("/health").json().get("ok") is True
+    with pytest.raises(ExtensionError, match="re-registers existing routes"):
+        create_app()
 
 
 def test_an_extension_registers_through_the_registrar(monkeypatch):

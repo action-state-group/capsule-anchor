@@ -133,14 +133,33 @@ def _find_key(all_keys: list[_Key], requested: str) -> _Key | None:
     return None
 
 
+def check_aliases(all_keys: list[_Key]) -> None:
+    """Refuse a key set in which one URL names two keys: a kid listed twice with different
+    keys, or one key's kid equal to another's base64url form (draft-ietf-scitt-scrapi-11
+    section 2.2 forbids such a pair)."""
+    owner: dict[str, _Key] = {}
+    for key in all_keys:
+        for alias in (key.kid, _b64url(key.kid)):
+            seen = owner.setdefault(alias, key)
+            if seen.kid != key.kid or seen.public_key != key.public_key:
+                raise ValueError(
+                    f"kid {key.kid!r} and kid {seen.kid!r} share the URL form {alias!r}; "
+                    "a kid must name one key"
+                )
+
+
 def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
     retired = load_retired_keys() if retired_keys is None else retired_keys
     router = APIRouter(tags=["scrapi"])
 
-    def keys() -> list[_Key]:
+    def current_keys() -> list[_Key]:
         svc = get_service()
         current = _Key(svc.attestor.key_id, svc.authority_pubkey())
-        return [current] + [k for k in retired if k.kid != current.kid]
+        return [current] + [k for k in retired if k.kid != current.kid or k.public_key != current.public_key]
+
+    # Fail startup on an ambiguous set: the retired file plus the key signing now.
+    check_aliases(current_keys())
+    keys = current_keys
 
     @router.get(
         "/entries/{entry_id}",
