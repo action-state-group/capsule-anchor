@@ -1720,11 +1720,12 @@ class PostgresLogStore:
                     error        TEXT NOT NULL
                 )
             """)
-            # ALTER ... IF NOT EXISTS still takes an exclusive table lock, so skip it once the
-            # column exists: a start-up on an upgraded database never blocks a running writer.
-            # It runs last in this transaction, after the other tables' own migrations, so the
-            # first upgrade takes submitted_statements' lock after checkpoint_witnesses', the
-            # order an unenrolled checkpoint registration reads them in (no lock cycle).
+
+        # The origin column is added in a transaction of its own that touches only this table:
+        # ALTER takes an exclusive table lock even with IF NOT EXISTS, and holding it while
+        # waiting for another table's lock would cross a writer that takes them the other way
+        # round. Skipped once the column exists, so a restart never blocks a running writer.
+        with self._lock, self._conn.transaction():
             has_origin = self._conn.execute(
                 "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
                 "AND table_name = 'submitted_statements' AND column_name = 'origin'"

@@ -47,6 +47,16 @@ def route_over_core_mount(app, ctx):
     app.include_router(router)
 
 
+def renamed_param_mount(app, ctx):
+    router = APIRouter()
+
+    @router.get("/entries/{x}")
+    def again(x: str) -> dict:
+        return {}
+
+    app.include_router(router)
+
+
 def register_mount(app, ctx):
     router = APIRouter()
 
@@ -148,3 +158,9 @@ def test_an_extension_registers_through_the_registrar(monkeypatch):
     got = client.post("/stub/register").json()
     assert len(got["entry_hash"]) == 64 and got["receipt_len"] > 0
     assert client.get(f"/entries/{got['entry_hash']}").status_code == 200
+
+
+def test_renaming_a_path_parameter_does_not_avoid_the_route_check(monkeypatch):
+    _install(monkeypatch, _ep("renamed", "renamed_param_mount"))
+    with pytest.raises(ExtensionError, match="re-registers existing routes"):
+        create_app()

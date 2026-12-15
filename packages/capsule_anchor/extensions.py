@@ -31,6 +31,7 @@ An extension owns its own request-size caps and rate limits.
 from __future__ import annotations
 
 import inspect
+import re
 import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -102,7 +103,7 @@ def _route_keys_of(routes: Iterable[Any], prefix: str = "") -> set[tuple[str, st
             continue
         path = getattr(route, "path", None)
         for method in getattr(route, "methods", None) or ():
-            keys.add((method, prefix + path))
+            keys.add((method, re.sub(r"\{[^}]*\}", "{}", prefix + path)))
     return keys
 
 

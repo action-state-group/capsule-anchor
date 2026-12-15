@@ -363,8 +363,10 @@ def test_memory_store_keeps_the_first_write_and_prunes_origin_with_the_receipt()
     )
     assert store.prune_statements_older_than(datetime.now(UTC) + timedelta(days=1)) == 2
     assert store.get_public_statement("b") is None
-    store.put_statement("b", b"5", 0, 1, origin="plain")  # re-registered after the prune
-    assert store.get_public_statement("b") == (b"5", 0, 1)
+    store.put_statement("b", b"5", 0, 1)  # written again after the prune, with no origin
+    assert store.get_public_statement("b") is None
+    store.put_statement("c", b"6", 0, 1, origin="plain")
+    assert store.get_public_statement("c") == (b"6", 0, 1)
 
 
 @pytest.mark.skipif(TEST_DATABASE_URL is None, reason="CAPSULE_ANCHOR_TEST_DATABASE_URL not set")
