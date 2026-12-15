@@ -2,7 +2,7 @@
 
 Snapshot: capsule-anchor as of the capsule-anchor#188 change (parent `1aed757`, with its
 countersign module and direct `agent-action-capsule` dependency removed), installed clean with
-`pip install .` and `pip install ".[postgres]"` on Python 3.12 (macOS arm64). Resolved versions:
+`pip install .` and `pip install ".[postgres]"` on Python 3.12 (macOS arm64; the shipped service runs on Linux, whose wheels may bundle other native libraries, so re-run the install on Linux before relying on the native-library row). Resolved versions:
 fastapi 0.168.1, uvicorn 0.57.0, pydantic 2.14.4, cryptography 51.0.1, httpx 0.29.0, cbor2 6.3.0,
 scitt-cose 0.6.0, checkpointed-local-log 0.14.0, opentelemetry-api 1.46.1, psycopg 3.3.10. Counts exclude
 development-only dependencies (the `dev` extra: pytest, pytest-cov, ruff). Licences are read

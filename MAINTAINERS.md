@@ -2,7 +2,7 @@
 
 capsule-anchor is stewarded by **Action State Group, Inc.**, as [GOVERNANCE.md](GOVERNANCE.md)
 describes: a single steward today, structured to become neutral. The steward's maintainers review and
-merge changes, cut releases ([RELEASING.md](RELEASING.md)) and run the reference deployment.
+merge changes, cut releases ([RELEASING.md](RELEASING.md)). The hosted instance at `witness.agentactioncapsule.org` is one operator's deployment: it is not part of this project, carries no SLA, and anyone may run their own.
 
 - **Contact for the project:** opensource@actionstate.ai
 - **Security reports:** security@actionstate.ai, per [SECURITY.md](SECURITY.md)
@@ -15,4 +15,4 @@ name to this file, approved by the existing maintainers.
 ## Current maintainers
 
 The steward has not yet listed individual maintainers here. This section is filled in, with names and
-GitHub logins the people themselves have confirmed, before this repository is presented as a project.
+GitHub logins the people themselves have confirmed, before this repository is presented as a project. Until then, contact opensource@actionstate.ai.

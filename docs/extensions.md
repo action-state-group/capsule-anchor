@@ -2,7 +2,7 @@
 
 **Provisional (v0): the contract may change before a release.** It is not frozen.
 
-An installed package can add routes to this witness at startup. Nothing loads by default: with
+An installed package can add routes to this witness at startup. No extension is bundled, and every installed package that registers the entry point is mounted at startup: with
 no extension installed the service is the witness plus the SCRAPI resources.
 
 ## Registering
@@ -12,9 +12,9 @@ no extension installed the service is the witness plus the SCRAPI resources.
 my_extension = "my_package:mount"
 ```
 
-`mount(app, ctx)` is called once at startup, after the core routes are mounted, and may call
+`mount(app, ctx)` must be a plain function (an `async def` mount stops startup). It is called once at startup, after the core routes are mounted, and may call
 `app.include_router`. A callable that raises, or an entry point that cannot be loaded or is not
-callable, stops startup. An extension decides for itself when it is active (for example from its own
+callable, stops startup, and so does a mount that registers a route (method and path, parameter names ignored) the core already serves. An extension decides for itself when it is active (for example from its own
 environment variables) and mounts nothing when it is not. It owns its own request-size caps and
 rate limits.
 

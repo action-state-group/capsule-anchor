@@ -28,7 +28,7 @@ Merkle tree:
 What it keeps is what callers submit: digests, checkpoints (signed commitments
 to a log), and Signed Statements. Nothing leaves it unless the operator turns
 it on: its own signed tree heads to an external public log, a root's hash to an
-RFC 3161 timestamp authority, or a countersignature to a requester's webhook.
+RFC 3161 timestamp authority.
 A Signed Statement's embedded payload is stored detached (only its SHA-256)
 unless the statement was made over a hash; submit a statement over a hash and
 keep the content yourself. The policy is published at
@@ -489,7 +489,7 @@ installed [extension](docs/extensions.md). FastAPI's
 | `POST` | `/transparency/register-statement` | Register a SCITT Signed Statement (above) |
 | `GET`  | `/transparency/statements?subject=` | Every statement registered under a CWT `sub`, with what was kept of its payload and `payload_form` (unauthenticated claims; see [Data](#data-what-is-stored-and-what-leaves)) |
 | `GET`  | `/transparency/registration-policy` | This service's registration policy (embedded-payload storage, size limits, issuer binding), privacy posture (what it stores, what leaves it), and how to check its receipts and signed tree heads (entry and leaf rule, receipt key) |
-| `POST` | `/anchor/anchor` | Countersign a caller's `{tenant_id, root_hash, seq_from, seq_to}` and append it to the log; adds an RFC 3161 timestamp when the TSA is on |
+| `POST` | `/anchor/anchor` | Have the witness sign (countersign) a caller's `{tenant_id, root_hash, seq_from, seq_to}` and append it to the log (the witness's own anchoring, not the extension module); adds an RFC 3161 timestamp when the TSA is on |
 | `GET`  | `/anchor/countersigned-root` | Look up a countersigned root by `tenant_id` and `root_hash` |
 | `GET`  | `/anchor/sth` | Current RFC 6962 Signed Tree Head |
 | `GET`  | `/anchor/transparency-log?after_index=&limit=` | Append-only log feed, entries with `log_index >= after_index` in order, one page per response: `limit` defaults to and is capped at 1000 (0 or less is 400). While more entries remain, a `Link: <?after_index=K&limit=L>; rel="next"` header names the next page; follow it until it is absent, then poll again from the last `log_index + 1`. `capsule_id=` limits the feed to one capsule's entries, paged the same way |
@@ -608,10 +608,10 @@ it on an ephemeral signing key is refused.
 ## Extensions (provisional)
 
 An installed package can add routes at startup through the `capsule_anchor.extensions`
-entry-point group; nothing loads by default. Anything an extension signs through the
+entry-point group. No extension is bundled; any installed package that registers that entry point is mounted at startup. Anything an extension signs through the
 context is signed with this witness's key, so install one knowingly. The contract is
 provisional (v0) and may change before a release; see [`docs/extensions.md`](docs/extensions.md).
-The countersign module that used to ship here now lives outside this repository.
+The countersign module that used to ship here (the requester-webhook countersigner) now lives outside this repository: it is moving to Action State's `evidencebook` repository as the `capsule_countersign` package (capsule-anchor#188).
 
 ## Other modules
 
