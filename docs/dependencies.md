@@ -1,7 +1,10 @@
 # Runtime dependencies and licences
 
-Snapshot: capsule-anchor `1aed757` (base of the capsule-anchor#188 change), installed clean
-with `pip install .` and `pip install ".[postgres]"` on Python 3.12. Counts exclude
+Snapshot: capsule-anchor as of the capsule-anchor#188 change (parent `1aed757`, with its
+countersign module and direct `agent-action-capsule` dependency removed), installed clean with
+`pip install .` and `pip install ".[postgres]"` on Python 3.12 (macOS arm64). Resolved versions:
+fastapi 0.168.1, uvicorn 0.57.0, pydantic 2.14.4, cryptography 51.0.1, httpx 0.29.0, cbor2 6.3.0,
+scitt-cose 0.6.0, checkpointed-local-log 0.14.0, opentelemetry-api 1.46.1, psycopg 3.3.10. Counts exclude
 development-only dependencies (the `dev` extra: pytest, pytest-cov, ruff). Licences are read
 from the installed package metadata.
 
@@ -9,12 +12,13 @@ from the installed package metadata.
 |---|---|---|
 | capsule-anchor | 9 (fastapi, opentelemetry-api, uvicorn[standard], pydantic, cryptography, httpx, cbor2, scitt-cose, checkpointed-local-log); 1 more in the optional `postgres` extra (psycopg[binary]) | 30 (32 with the `postgres` extra) |
 
-capsule-anchor has no Rust, Go or TypeScript code. `opentelemetry-api` is declared only to bound
+The shipped service is Python only; the sole other source is one Go test-vector generator under
+`packages/tests/vectors/`, which is not part of the wheel. `opentelemetry-api` is declared only to bound
 FastAPI's own dependency (`pyproject.toml`); capsule-anchor does not import it.
 
 | Dependency | Role | Licence |
 |---|---|---|
-| fastapi, starlette, uvicorn, h11, httptools, uvloop, watchfiles, websockets, click, anyio, idna, python-dotenv, PyYAML | HTTP server and framework | MIT; BSD-3-Clause |
+| fastapi, starlette, uvicorn, h11, httptools, uvloop (wheel ships Apache-2.0 and MIT licences), watchfiles, websockets, click, anyio, idna, python-dotenv, PyYAML | HTTP server and framework | MIT; BSD-3-Clause |
 | pydantic, pydantic_core, annotated-types, annotated-doc, typing-inspection, typing_extensions | Request and response models | MIT; PSF-2.0 |
 | cbor2 | CBOR encoding for COSE, receipts and SCRAPI responses | MIT |
 | scitt-cose | COSE_Sign1 verification and RFC 9162 receipts | Apache-2.0 |
@@ -24,6 +28,7 @@ FastAPI's own dependency (`pyproject.toml`); capsule-anchor does not import it.
 | httpx, httpcore, certifi | HTTP client (RFC 3161 timestamps, the public-log rail) | BSD-3-Clause; MPL-2.0 (certifi) |
 | opentelemetry-api | Bounds FastAPI's own dependency | Apache-2.0 |
 | psycopg, psycopg-binary (optional `postgres` extra) | Durable Postgres log storage | LGPL-3.0-only |
+| libpq, OpenSSL and other native libraries bundled inside the `psycopg-binary` wheel | Postgres client library | PostgreSQL licence; Apache-2.0 (OpenSSL 3); see the wheel's own licence files |
 
 Two licences are not permissive: certifi (MPL-2.0) and the optional psycopg (LGPL-3.0-only). Both
 are used as installed libraries, unmodified, and nothing is vendored.

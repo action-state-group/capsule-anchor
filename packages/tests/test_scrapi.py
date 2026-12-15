@@ -8,8 +8,11 @@ import json
 
 import cbor2
 import pytest
-from capsule_anchor.anchoring.checkpoint_json import CLL_CHECKPOINT_JSON_CONTENT_TYPE
-from capsule_anchor.anchoring.router import get_service
+from capsule_anchor.anchoring.checkpoint_json import (
+    CLL_CHECKPOINT_JSON_CONTENT_TYPE,
+    parse_and_verify_checkpoint_json,
+)
+from capsule_anchor.anchoring.router import get_service, get_submitters
 from capsule_anchor.anchoring.scrapi import (
     PROBLEM_CONTENT_TYPE,
     RETIRED_KEYS_ENV,
@@ -86,14 +89,18 @@ def test_entries_never_registers(client):
 def test_entries_does_not_serve_a_cose_checkpoint_receipt(client):
     key = Ed25519PrivateKey.generate()
     _enroll(client, log_id="entries-cose/v1", pubkey=key.public_key().public_bytes_raw())
-    status, body = _post_checkpoint(
-        client,
-        _checkpoint_cose(key, log_id="entries-cose/v1", mmr_size=10, new_peaks=_peaks_for("e-c-10")),
+    cose = _checkpoint_cose(
+        key, log_id="entries-cose/v1", mmr_size=10, new_peaks=_peaks_for("e-c-10")
     )
+    status, body = _post_checkpoint(client, cose)
     assert status == 200, body
     assert client.get(f"/entries/{body['entry_hash']}").status_code == 404
-    # A plain registration of the same digest does not turn it public either.
-    assert client.get("/entries/" + "00" * 32).status_code == 404
+    # The same statement resubmitted, and a plain registration of the same digest, stay 404.
+    status, again = _post_checkpoint(client, cose)
+    assert status == 200, again
+    assert client.get(f"/entries/{again['entry_hash']}").status_code == 404
+    for e in client.get("/anchor/transparency-log").json():
+        assert client.get(f"/entries/{e['payload_hash']}").status_code == 404
 
 
 def test_entries_does_not_serve_a_json_checkpoint_receipt_even_after_a_plain_retry(client):
@@ -119,6 +126,20 @@ def test_entries_does_not_serve_a_json_checkpoint_receipt_even_after_a_plain_ret
     assert resp.status_code == 200, resp.text
     entry_hash = resp.json()["entry_hash"]
     assert client.get(f"/entries/{entry_hash}").status_code == 404
+    again = client.post(
+        "/checkpoints",
+        content=json.dumps(cp).encode(),
+        headers={"Content-Type": CLL_CHECKPOINT_JSON_CONTENT_TYPE},
+    )
+    assert again.status_code == 200, again.text
+    assert client.get(f"/entries/{entry_hash}").status_code == 404
+    # A plain /register of the checkpoint's own digest hits the cached receipt and keeps its origin.
+    from capsule_anchor.anchoring.service import _checkpoint_digest
+
+    parsed = parse_and_verify_checkpoint_json(json.dumps(cp).encode(), allowlist=get_submitters())
+    plain = client.post("/register", json={"capsule_id": _checkpoint_digest(parsed)})
+    assert plain.status_code == 200, plain.text
+    assert client.get(f"/entries/{plain.json()['entry_hash']}").status_code == 404
     # Every public-log payload_hash, a checkpoint's included, is 404 here.
     log = client.get("/anchor/transparency-log").json()
     payload_hashes = [e["payload_hash"] for e in log]
@@ -141,9 +162,8 @@ def test_entries_first_origin_is_kept_by_a_later_write(client):
     svc = get_service()
     reg = client.post("/register", json={"capsule_id": CID}).json()
     receipt = base64.b64decode(reg["receipt_b64"])
-    svc._store.put_statement(
-        reg["entry_hash"], receipt, reg["leaf_index"], reg["tree_size"], origin="checkpoint"
-    )
+    svc._store.put_statement(reg["entry_hash"], b"other", 9, 9, origin="checkpoint")
+    # Neither the receipt nor its origin is replaced by a later write.
     assert client.get(f"/entries/{reg['entry_hash']}").content == receipt
 
 
@@ -250,3 +270,53 @@ def test_sqlite_store_records_origin_and_upgrades_an_old_table(tmp_path):
     assert store.get_public_statement("p") == (b"\x02", 1, 2)
     store.put_statement("c", b"\x04", 2, 3, origin="checkpoint")
     assert store.get_public_statement("c") is None
+
+
+def test_a_kid_equal_to_another_kids_base64url_form_is_not_shadowed(monkeypatch, tmp_path):
+    old = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+    other = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+    alias = base64.urlsafe_b64encode(b"old").rstrip(b"=").decode()  # "b2xk"
+    path = tmp_path / "retired.json"
+    path.write_text(
+        json.dumps(
+            [
+                {"kid": "old", "public_key_hex": old.hex()},
+                {"kid": alias, "public_key_hex": other.hex()},
+            ]
+        )
+    )
+    monkeypatch.setenv(RETIRED_KEYS_ENV, str(path))
+    client = TestClient(create_app())
+    assert _key_for(cbor2.loads(client.get(f"/.well-known/scitt-keys/{alias}").content)) == other
+    assert _key_for(cbor2.loads(client.get("/.well-known/scitt-keys/old").content)) == old
+
+
+def test_a_kid_listed_twice_in_the_retired_file_fails_startup(monkeypatch, tmp_path):
+    pub = Ed25519PrivateKey.generate().public_key().public_bytes_raw().hex()
+    path = tmp_path / "retired.json"
+    path.write_text(json.dumps([{"kid": "a", "public_key_hex": pub}] * 2))
+    with pytest.raises(ValueError, match="twice"):
+        load_retired_keys(str(path))
+
+
+def test_openapi_declares_the_real_media_types(client):
+    paths = client.get("/openapi.json").json()["paths"]
+    assert "application/cose" in paths["/entries/{entry_id}"]["get"]["responses"]["200"]["content"]
+    assert (
+        "application/cbor"
+        in paths["/.well-known/scitt-keys"]["get"]["responses"]["200"]["content"]
+    )
+    assert PROBLEM_CONTENT_TYPE in paths["/entries/{entry_id}"]["get"]["responses"]["404"]["content"]
+
+
+def test_memory_store_keeps_the_first_write_and_prunes_origin_with_the_receipt():
+    from capsule_anchor.anchoring.store import InMemoryLogStore
+
+    store = InMemoryLogStore()
+    store.put_statement("a", b"1", 0, 1)  # no origin: never public
+    store.put_statement("a", b"2", 0, 1, origin="plain")  # a later write does not make it public
+    assert store.get_statement("a") == (b"1", 0, 1)
+    assert store.get_public_statement("a") is None
+    store.put_statement("b", b"3", 0, 1, origin="plain")
+    store.put_statement("b", b"4", 0, 1, origin="checkpoint")
+    assert store.get_public_statement("b") == (b"3", 0, 1)

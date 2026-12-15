@@ -29,7 +29,6 @@ resources read the same table. A malformed file fails startup.
 from __future__ import annotations
 
 import base64
-import binascii
 import json
 import os
 from dataclasses import dataclass
@@ -46,6 +45,10 @@ PROBLEM_CONTENT_TYPE = "application/concise-problem-details+cbor"
 RETIRED_KEYS_ENV = "CAPSULE_ANCHOR_RETIRED_KEYS_FILE"
 KEY_CACHE_CONTROL = "max-age=300"
 _RETRY_AFTER_S = 5
+_PROBLEMS = {
+    code: {"content": {PROBLEM_CONTENT_TYPE: {}}, "description": "RFC 9290 concise problem details"}
+    for code in (400, 404, 429, 503)
+}
 
 # COSE Key common parameters and the OKP / Ed25519 values (RFC 9052 s7, RFC 9053 s7).
 _KTY, _KID, _ALG = 1, 2, 3
@@ -81,6 +84,8 @@ def load_retired_keys(path: str | None = None) -> list[_Key]:
             raise ValueError(f"{RETIRED_KEYS_ENV}: bad entry {item!r}") from exc
         if not isinstance(kid, str) or not kid or len(pub) != 32:
             raise ValueError(f"{RETIRED_KEYS_ENV}: bad entry {item!r}")
+        if any(k.kid == kid for k in keys):
+            raise ValueError(f"{RETIRED_KEYS_ENV}: kid {kid!r} listed twice")
         keys.append(_Key(kid, pub))
     return keys
 
@@ -111,15 +116,21 @@ def _store_problem(exc: Exception) -> Response:
     return _problem(503, "Service Unavailable", "the log database is unavailable; retry", retry=True)
 
 
-def _kid_matches(kid: str, requested: str) -> bool:
-    """``requested`` is the ``kid`` text itself, or its unpadded base64url form."""
-    if requested == kid:
-        return True
-    try:
-        padded = requested + "=" * (-len(requested) % 4)
-        return base64.urlsafe_b64decode(padded) == kid.encode("utf-8")
-    except (binascii.Error, ValueError):
-        return False
+def _b64url(kid: str) -> str:
+    return base64.urlsafe_b64encode(kid.encode("utf-8")).rstrip(b"=").decode("ascii")
+
+
+def _find_key(all_keys: list[_Key], requested: str) -> _Key | None:
+    """The key whose ``kid`` text is ``requested``; only when none is, the key whose
+    unpadded base64url form is. The text match comes first over every key, so a kid that
+    happens to equal another kid's base64url form is never shadowed by it."""
+    for key in all_keys:
+        if key.kid == requested:
+            return key
+    for key in all_keys:
+        if _b64url(key.kid) == requested:
+            return key
+    return None
 
 
 def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
@@ -131,7 +142,11 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
         current = _Key(svc.attestor.key_id, svc.authority_pubkey())
         return [current] + [k for k in retired if k.kid != current.kid]
 
-    @router.get("/entries/{entry_id}", include_in_schema=True)
+    @router.get(
+        "/entries/{entry_id}",
+        response_class=Response,
+        responses={200: {"content": {COSE_CONTENT_TYPE: {}}}, **_PROBLEMS},
+    )
     def resolve_receipt(entry_id: str, request: Request) -> Response:
         """Resolve the Receipt for an EntryID (SCRAPI s2.4): 200 with the COSE Receipt,
         400 for an id that is not 64 hex, 404 when none exists (unknown, pruned by
@@ -151,7 +166,11 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             headers={"Location": str(request.url)},
         )
 
-    @router.get("/.well-known/scitt-keys")
+    @router.get(
+        "/.well-known/scitt-keys",
+        response_class=Response,
+        responses={200: {"content": {CBOR_CONTENT_TYPE: {}}}},
+    )
     def key_set() -> Response:
         """The COSE Key Set of every key that signed or signs a Receipt (SCRAPI s2.1)."""
         return Response(
@@ -160,17 +179,21 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             headers={"Cache-Control": KEY_CACHE_CONTROL},
         )
 
-    @router.get("/.well-known/scitt-keys/{kid}")
+    @router.get(
+        "/.well-known/scitt-keys/{kid}",
+        response_class=Response,
+        responses={200: {"content": {CBOR_CONTENT_TYPE: {}}}, **_PROBLEMS},
+    )
     def one_key(kid: str) -> Response:
         """One COSE Key by the ``kid`` a Receipt carries (SCRAPI s2.2), as its text or
         unpadded base64url; 404 for an unknown kid."""
-        for key in keys():
-            if _kid_matches(key.kid, kid):
-                return Response(
-                    content=cbor2.dumps(_cose_key(key)),
-                    media_type=CBOR_CONTENT_TYPE,
-                    headers={"Cache-Control": KEY_CACHE_CONTROL},
-                )
+        key = _find_key(keys(), kid)
+        if key is not None:
+            return Response(
+                content=cbor2.dumps(_cose_key(key)),
+                media_type=CBOR_CONTENT_TYPE,
+                headers={"Cache-Control": KEY_CACHE_CONTROL},
+            )
         return _problem(404, "Not Found", "no key matches this kid")
 
     return router

@@ -8,7 +8,7 @@ witness. It registers a callable under the entry-point group ``capsule_anchor.ex
 
 ``mount(app, ctx)`` runs once at startup, after the core routes are mounted, and may
 call ``app.include_router``. Nothing loads by default: with no extension installed the
-service is the witness plus SCRAPI. A callable that raises, or an entry point that
+service is the witness plus SCRAPI. A callable (a plain function, never `async`) that raises, or an entry point that
 cannot be loaded, fails startup (an operator never runs a half-mounted extension
 unknowingly). An extension decides for itself when it is active, for example from its own
 environment variables, and mounts nothing when it is not.
@@ -30,6 +30,7 @@ An extension owns its own request-size caps and rate limits.
 
 from __future__ import annotations
 
+import inspect
 import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -110,7 +111,11 @@ def load_extensions(
                 logger=logging.getLogger(f"capsule_anchor.extension.{ep.name}"),
                 add_disclosure=lambda text, _n=ep.name: disclosures.append(f"extension {_n}: {text}"),
             )
-            mount(app, ctx)
+            result = mount(app, ctx)
+            if inspect.isawaitable(result):
+                if inspect.iscoroutine(result):
+                    result.close()
+                raise TypeError("mount must be a plain function, not async")
         except Exception as exc:  # noqa: BLE001 - any failure of an extension stops startup
             raise ExtensionError(f"extension {ep.name!r} failed to mount: {exc}") from exc
         names.append(ep.name)

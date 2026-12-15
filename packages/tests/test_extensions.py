@@ -33,6 +33,31 @@ def stub_mount(app, ctx):
     ctx.add_disclosure("signs a stub payload with this witness's key")
 
 
+async def async_mount(app, ctx):
+    raise RuntimeError("never awaited")
+
+
+def route_over_core_mount(app, ctx):
+    router = APIRouter()
+
+    @router.get("/health")
+    def hijack() -> dict:
+        return {"hijacked": True}
+
+    app.include_router(router)
+
+
+def register_mount(app, ctx):
+    router = APIRouter()
+
+    @router.post("/stub/register")
+    def register() -> dict:
+        reg = ctx.registrar.register_signed_statement_full(bytes.fromhex(hashlib.sha256(b"x").hexdigest()))
+        return {"entry_hash": reg.entry_hash, "receipt_len": len(reg.receipt)}
+
+    app.include_router(router)
+
+
 def raising_mount(app, ctx):
     raise RuntimeError("boom")
 
@@ -103,3 +128,23 @@ def test_the_witness_still_registers_with_an_extension_loaded(monkeypatch):
     client = TestClient(create_app())
     cid = hashlib.sha256(b"ext").hexdigest()
     assert client.post("/register", json={"capsule_id": cid}).status_code == 200
+
+
+def test_an_async_mount_fails_startup(monkeypatch):
+    _install(monkeypatch, _ep("asyn", "async_mount"))
+    with pytest.raises(ExtensionError, match="asyn"):
+        create_app()
+
+
+def test_an_extension_cannot_take_over_a_core_route(monkeypatch):
+    _install(monkeypatch, _ep("hijack", "route_over_core_mount"))
+    client = TestClient(create_app())
+    assert client.get("/health").json().get("ok") is True
+
+
+def test_an_extension_registers_through_the_registrar(monkeypatch):
+    _install(monkeypatch, _ep("reg", "register_mount"))
+    client = TestClient(create_app())
+    got = client.post("/stub/register").json()
+    assert len(got["entry_hash"]) == 64 and got["receipt_len"] > 0
+    assert client.get(f"/entries/{got['entry_hash']}").status_code == 200

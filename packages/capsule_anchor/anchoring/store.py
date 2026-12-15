@@ -231,9 +231,12 @@ class InMemoryLogStore:
         tree_size: int,
         origin: str | None = None,
     ) -> None:
+        # First write wins, receipt and origin together, as the SQL stores' INSERT OR IGNORE does.
+        if entry_hash in self._statements:
+            return
         self._statements[entry_hash] = (receipt_bytes, leaf_index, tree_size)
         if origin is not None:
-            self._statement_origin.setdefault(entry_hash, origin)
+            self._statement_origin[entry_hash] = origin
 
     def get_statement(self, entry_hash: str) -> tuple[bytes, int, int] | None:
         return self._statements.get(entry_hash)
@@ -264,6 +267,7 @@ class InMemoryLogStore:
         ]
         for entry_hash in stale:
             del self._statements[entry_hash]
+            self._statement_origin.pop(entry_hash, None)
         return len(stale)
 
     # --- subject index (discovery mechanism 2) ---
@@ -354,8 +358,9 @@ class InMemoryLogStore:
     ) -> None:
         """The Receipt cache row and the statement's identity row, together
         (inside the registration's one writer transaction)."""
-        self._statements[cache_key] = (receipt_bytes, leaf_index, tree_size)
-        self._statement_origin.setdefault(cache_key, ORIGIN_CHECKPOINT)
+        if cache_key not in self._statements:
+            self._statements[cache_key] = (receipt_bytes, leaf_index, tree_size)
+            self._statement_origin[cache_key] = ORIGIN_CHECKPOINT
         self._checkpoint_statements.setdefault(
             statement_id,
             {
@@ -1554,9 +1559,16 @@ class PostgresLogStore:
                     tree_size   BIGINT NOT NULL
                 )
             """)
-            self._conn.execute(
-                "ALTER TABLE submitted_statements ADD COLUMN IF NOT EXISTS origin TEXT"
-            )
+            # ALTER ... IF NOT EXISTS still takes an exclusive table lock, so skip it once the
+            # column exists: a start-up on an upgraded database never blocks a running writer.
+            has_origin = self._conn.execute(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+                "AND table_name = 'submitted_statements' AND column_name = 'origin'"
+            ).fetchone()
+            if has_origin is None:
+                self._conn.execute(
+                    "ALTER TABLE submitted_statements ADD COLUMN IF NOT EXISTS origin TEXT"
+                )
             # Discovery mechanism 2: subject -> registered statements. One row
             # per (subject, entry_hash) pair; ON CONFLICT DO NOTHING dedups a
             # resubmission of the same signing act.

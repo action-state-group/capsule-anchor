@@ -203,7 +203,7 @@ tables are:
 | Table | Purpose |
 |-------|---------|
 | `log_entries` | Append-only CT log. PK: `log_index BIGINT`. Hash-chained via `prev_log_hash`; per-entry Ed25519 `log_signature` over the tree head. Never pruned by any retention setting — its row count IS `tree_size`. |
-| `submitted_statements` | Idempotent dedup + re-issue cache: `entry_hash TEXT PRIMARY KEY` → `receipt BYTEA`, `leaf_index`, `tree_size`. The ONLY table `CAPSULE_ANCHOR_ENTRY_RETENTION` prunes — see "Retention" below. |
+| `submitted_statements` | Idempotent dedup + re-issue cache: `entry_hash TEXT PRIMARY KEY` → `receipt BYTEA`, `leaf_index`, `tree_size`, `origin` (how the receipt was first registered, `plain` or `checkpoint`; NULL on a row from before it was recorded, which `GET /entries/{id}` never serves). The ONLY table `CAPSULE_ANCHOR_ENTRY_RETENTION` prunes — see "Retention" below. |
 | `checkpoint_statements` | One row per COSE checkpoint statement registered on `POST /checkpoints`: its `statement_id` (SHA-256 of its `protected`, `payload`, `signature`), `sig_digest` (SHA-256 of its Sig_structure), the entry hash and the receipt cache key. It tells a resubmission and a copy signed again from a new checkpoint, and is not pruned with the receipt cache. |
 | `checkpoint_records` | One row per `(log_id, mmr_size)` position ever witnessed. First-seen root wins; a conflicting later root triggers an equivocation record instead. Carries the `continuity_grade` this witness assigned when it was accepted. |
 | `checkpoint_witnesses` | Chain-tip only: the last-ACCEPTED checkpoint per `log_id`. Backs the legacy `mmr-checkpoint` first-checkpoint-only check, the log-to-key binding of an unenrolled `log_id`, and stage 2's continuity gate (`POST /checkpoints`, [capsule-anchor-checkpoint-aware-witness]) -- only advanced on `first-seen` or a verified `continuity-witnessed` acceptance, never on a bare `registered` one. |
@@ -251,6 +251,7 @@ is missing — never silently degraded.
 | `CAPSULE_ANCHOR_REKOR_URL` | No | Rekor instance base URL (default `https://rekor.sigstore.dev`). Only read when `CAPSULE_ANCHOR_PUBLIC_LOG=rekor`. |
 | `CAPSULE_ANCHOR_PUBLIC_LOG_INTERVAL` | No | Seconds between scheduled publish attempts (default `300`). |
 | `CAPSULE_ANCHOR_PUBLIC_LOG_TIMEOUT` | No | HTTP timeout in seconds for the public-log backend (default `10`). |
+| `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` | No | JSON list of `{"kid", "public_key_hex"}` for keys that signed Receipts before a rotation; served by `GET /.well-known/scitt-keys`. A malformed file stops startup. |
 | `CAPSULE_ANCHOR_STORE_EMBEDDED_PAYLOADS` | No | `off` (default) or `on`. With `off`, a Signed Statement's embedded payload is stored detached (its SHA-256 only) unless the statement was made over a hash; `on` keeps payloads up to the cap as submitted. Published at `/transparency/registration-policy`. Any other value fails startup. |
 | `CAPSULE_ANCHOR_EMBEDDED_PAYLOAD_MAX_BYTES` | No | The cap for `on` (default `1024`; at most the 64 KB statement limit). A larger payload is stored detached. A malformed value fails startup. |
 | `CAPSULE_ANCHOR_INSECURE_EPHEMERAL_KEY` | Dev only | Set `1` to allow startup without a configured signing key. An ephemeral key changes on every restart and invalidates all prior receipts. Never set in production. |
@@ -622,7 +623,9 @@ entries) carries the same `key_id` as a JSON field.
    capsule-anchor#104 names no key; which key signed it is determined only by which
    published key verifies it.
 
-3. Publish the old public key alongside the new one. After rotation,
+3. Publish the old public key alongside the new one. List the outgoing key in the file named by
+   `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` so SCRAPI key discovery
+   (`GET /.well-known/scitt-keys`, `/{kid}`) keeps serving it (`deploy/KEY-MANAGEMENT.md`). After rotation,
    `GET /.well-known/did.json` returns only the new key. Verifiers that resolve the
    DID document at verify-time pick up the new key automatically. Verifiers that
    pinned the old key out-of-band must update their pin. Two approaches for

@@ -368,13 +368,6 @@ def create_app() -> FastAPI:
 
     app.include_router(get_scrapi_router())
 
-    # Installed extensions (entry-point group capsule_anchor.extensions), mounted
-    # at startup after the core routes; none by default. See extensions.py.
-    from capsule_anchor.extensions import load_extensions
-
-    extension_disclosures: list[str] = []
-    load_extensions(app, attestor, _svc, extension_disclosures)
-
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def root() -> HTMLResponse:
         return HTMLResponse(_ROOT_HTML.read_text(encoding="utf-8"))
@@ -452,8 +445,10 @@ def create_app() -> FastAPI:
             "alg": "Ed25519",
             "key_id": svc.attestor.key_id,
             "key_id_derivation": "the first 16 hex characters of SHA-256 over the raw 32-byte public key",
-            "public_key": "GET /anchor/authority-pubkey (pubkey_hex: the raw 32-byte key, hex; key_id) or "
-            "GET /.well-known/did.json (verificationMethod publicKeyJwk.x, base64url)",
+            "public_key": "GET /anchor/authority-pubkey (pubkey_hex: the raw 32-byte key, hex; key_id), "
+            "GET /.well-known/did.json (verificationMethod publicKeyJwk.x, base64url), or SCRAPI key "
+            "discovery: GET /.well-known/scitt-keys (COSE Key Set, the signing key and any retired key "
+            "the operator lists) and GET /.well-known/scitt-keys/{kid}",
             "receipt_issuer": svc.receipt_issuer,
             "selection": "select the key by the receipt's kid (or a signed tree head's signature.key_id); "
             "for a receipt without kid, try each published key until one verifies",
@@ -541,6 +536,13 @@ def create_app() -> FastAPI:
         if operator:
             doc["operator"] = operator
         return doc
+
+    # Installed extensions (entry-point group capsule_anchor.extensions), mounted
+    # at startup after every core route; none by default. See extensions.py.
+    from capsule_anchor.extensions import load_extensions
+
+    extension_disclosures: list[str] = []
+    load_extensions(app, attestor, _svc, extension_disclosures)
 
     return app
 
