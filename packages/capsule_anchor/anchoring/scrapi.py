@@ -172,17 +172,23 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
     check_aliases(current_keys())
     keys = current_keys
 
+    any_withdrawn = any(k.withdrawn for k in retired)
+
     def _withdrawn_signer(receipt: bytes) -> _Key | None:
         """The withdrawn retired key whose ``kid`` this Receipt names, unless that key is the
-        one signing now; ``None`` for no kid, an unknown or not-withdrawn kid."""
+        one signing now; ``None`` for no kid, an unknown or not-withdrawn kid. With a withdrawn
+        key configured, a stored Receipt that cannot be decoded raises ``ReceiptReissueError``
+        (it could be one that key signed), never served as stored."""
+        if not any_withdrawn:
+            return None
         decoded = _decode_cose_sign1(receipt)
-        if decoded is None:
-            return None
         try:
+            if decoded is None:
+                raise ValueError("not a COSE_Sign1")
             kid = cbor2.loads(decoded[0]).get(_COSE_KID_LABEL)
-            kid = kid.decode("utf-8") if isinstance(kid, bytes) else None
-        except (cbor2.CBORDecodeError, AttributeError, UnicodeDecodeError):
-            return None
+        except (ValueError, AttributeError, cbor2.CBORDecodeError) as exc:
+            raise ReceiptReissueError("the stored Receipt is malformed") from exc
+        kid = kid.decode("utf-8", errors="replace") if isinstance(kid, bytes) else None
         current = keys()[0]
         for key in retired:
             if key.withdrawn and key.kid == kid and key.public_key != current.public_key:
@@ -208,16 +214,16 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
         if cached is None:
             return _problem(404, "Not Found", "no Receipt exists for this EntryID")
         receipt = cached[0]
-        withdrawn = _withdrawn_signer(receipt)
-        if withdrawn is not None:
-            try:
+        try:
+            withdrawn = _withdrawn_signer(receipt)
+            if withdrawn is not None:
                 receipt = get_service().reissue_public_receipt(
                     eid, receipt, cached[1], cached[2], withdrawn.public_key
                 )
-            except (StoreUnavailable, WriterBusy) as exc:
-                return _store_problem(exc)
-            except ReceiptReissueError as exc:
-                return _problem(503, "Service Unavailable", str(exc), retry=True)
+        except (StoreUnavailable, WriterBusy) as exc:
+            return _store_problem(exc)
+        except ReceiptReissueError as exc:
+            return _problem(503, "Service Unavailable", str(exc), retry=True)
         return Response(
             content=receipt,
             media_type=COSE_CONTENT_TYPE,

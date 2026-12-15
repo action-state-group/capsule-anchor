@@ -71,6 +71,7 @@ from .store import (
     InMemoryLogStore,
     LogIndexTaken,
     SqliteLogStore,
+    StoreUnavailable,
     WriterBusy,
 )
 from .submitters import is_observed_only
@@ -2422,7 +2423,6 @@ class AnchorerService:
         signing, the leaf at ``leaf_index`` must be ``entry_hash``'s and the Receipt's own
         signature must verify under ``old_public_key`` over the historical root, so a row that
         does not match its tree is never re-signed. Raises ``ReceiptReissueError`` otherwise."""
-        from cryptography.exceptions import InvalidSignature
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
         decoded = _decode_cose_sign1(receipt)
@@ -2453,10 +2453,11 @@ class AnchorerService:
                 sub=claims.get(_CWT_SUB),
                 kid=self._attestor.key_id.encode("utf-8"),
             )
-        except ReceiptReissueError:
+        except (ReceiptReissueError, StoreUnavailable, WriterBusy):
             raise
-        except (InvalidSignature, IndexError, KeyError, TypeError, ValueError) as exc:
-            raise ReceiptReissueError(f"cannot re-issue this Receipt: {exc!r}") from exc
+        except Exception as exc:  # noqa: BLE001 - any other failure must not sign or leak detail
+            logger.warning("capsule-anchor#191: cannot re-issue the Receipt for %s: %r", entry_hash, exc)
+            raise ReceiptReissueError("the Receipt cannot be re-issued; retry") from exc
 
     def get_registered_statement(
         self, entry_hash: str

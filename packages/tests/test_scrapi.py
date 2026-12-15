@@ -460,9 +460,15 @@ def test_a_withdrawn_key_gets_the_receipt_re_signed_at_the_same_leaf(tmp_path, m
     kids = [k[2] for k in cbor2.loads(client.get("/.well-known/scitt-keys").content)]
     assert old.attestor.key_id.encode() in kids
     assert client.get(f"/.well-known/scitt-keys/{old.attestor.key_id}").status_code == 200
-    # A Receipt already under the current key is returned as stored.
-    again = client.get(f"/entries/{reg['entry_hash']}").content
-    assert _verify(again, reg["entry_hash"], new.authority_pubkey()).ok
+    # Asking again re-signs again from the same stored Receipt; the stored bytes never change.
+    assert _verify(client.get(f"/entries/{reg['entry_hash']}").content, reg["entry_hash"], new.authority_pubkey()).ok
+    assert new.get_public_receipt(reg["entry_hash"])[0] == original
+
+
+def test_a_receipt_already_under_the_current_key_is_returned_as_stored(tmp_path, monkeypatch):
+    _old, new, _reg, client = _withdrawn_setup(tmp_path, monkeypatch)
+    mine = client.post("/register", json={"capsule_id": "7e" * 32}).json()
+    assert client.get(f"/entries/{mine['entry_hash']}").content == base64.b64decode(mine["receipt_b64"])
 
 
 def test_a_retired_key_that_is_not_withdrawn_leaves_the_receipt_as_issued(tmp_path, monkeypatch):
@@ -527,3 +533,35 @@ def test_a_retired_entry_without_the_marking_is_not_withdrawn(tmp_path):
     path = tmp_path / "retired.json"
     path.write_text('[{"kid": "a", "public_key_hex": "' + "00" * 32 + '"}]')
     assert load_retired_keys(str(path))[0].withdrawn is False
+
+
+def test_a_malformed_stored_receipt_is_503_when_a_key_is_withdrawn(tmp_path, monkeypatch):
+    _old, new, reg, client = _withdrawn_setup(tmp_path, monkeypatch)
+    good = new.get_public_receipt(reg["entry_hash"])
+    for bad in (good[0][:-1], b"\x00", cbor2.dumps(cbor2.CBORTag(18, [good[0], {}, None, None]))):
+        monkeypatch.setattr(new, "get_public_receipt", lambda _h, bad=bad: (bad, good[1], good[2]))
+        resp = client.get(f"/entries/{reg['entry_hash']}")
+        assert resp.status_code == 503 and resp.headers["retry-after"]
+
+
+def test_operational_failures_while_re_signing_are_503_without_detail(tmp_path, monkeypatch):
+    _old, new, reg, client = _withdrawn_setup(tmp_path, monkeypatch)
+
+    def fail(_payload):
+        raise ValueError("internal detail")
+
+    monkeypatch.setattr(new.attestor, "attest", fail)
+    resp = client.get(f"/entries/{reg['entry_hash']}")
+    assert resp.status_code == 503
+    assert "internal detail" not in repr(_problem(resp))
+
+
+
+def test_a_log_that_cannot_be_read_while_re_signing_is_503(tmp_path, monkeypatch):
+    _old, new, reg, client = _withdrawn_setup(tmp_path, monkeypatch)
+
+    def lost_entry():
+        raise RuntimeError("log entry missing")
+
+    monkeypatch.setattr(new, "_sync_log", lost_entry)
+    assert client.get(f"/entries/{reg['entry_hash']}").status_code == 503
