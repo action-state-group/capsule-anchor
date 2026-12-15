@@ -2,7 +2,7 @@
 
 **Provisional (v0): the contract may change before a release.** It is not frozen.
 
-An installed package can add routes to this witness at startup. No extension is bundled, and every installed package that registers the entry point is mounted at startup: with
+An installed package can add routes to this witness at startup. No extension is bundled, and every installed package that registers the entry point is loaded at startup (it may then mount nothing): with
 no extension installed the service is the witness plus the SCRAPI resources.
 
 ## Registering

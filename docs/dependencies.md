@@ -30,5 +30,5 @@ FastAPI's own dependency (`pyproject.toml`); capsule-anchor does not import it.
 | psycopg, psycopg-binary (optional `postgres` extra) | Durable Postgres log storage | LGPL-3.0-only |
 | Native libraries inside the macOS arm64 `psycopg-binary` 3.3.10 wheel: libpq, libssl and libcrypto (OpenSSL 3), libldap and liblber (OpenLDAP), libkrb5, libgssapi_krb5, libk5crypto, libkrb5support and libcom_err (MIT Kerberos) | Postgres client and its TLS, LDAP and GSSAPI support | PostgreSQL licence (libpq); Apache-2.0 (OpenSSL 3); OpenLDAP Public License; MIT-style (MIT Kerberos). The wheel carries one licence file (`LICENSE.txt`); the Linux wheels bundle their own set, so list them again from the wheel you ship. |
 
-Two licences are not permissive: certifi (MPL-2.0) and the optional psycopg (LGPL-3.0-only). Both
+Two licences are not permissive: certifi (MPL-2.0) and psycopg (LGPL-3.0-only; optional in `pyproject.toml`, but the Dockerfile installs it with the `postgres` extra). Both
 are used as installed libraries, unmodified, and nothing is vendored.

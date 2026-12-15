@@ -40,7 +40,7 @@ merges, a release is the tag.
 
 ## 4. Deploy the public witness (a separate approval)
 
-This step concerns one operator's hosted instance (Action State's), which is not part of the project, carries no SLA, and which anyone may run their own copy of. Deploying `witness.agentactioncapsule.org` is the manual `deploy` workflow in
+This step concerns Action State Group's own instance, one operator's deployment that is not part of this project or of the donation, carries no service-level commitment and is not required; anyone may run their own. Deploying `witness.agentactioncapsule.org` is the manual `deploy` workflow in
 `.github/workflows/deploy.yml`, run from `main` with an existing tag, and it starts only after the
 `production` environment's required reviewer approves. See `deploy/DEPLOY.md`, "CI deploy".
 Releasing never deploys.

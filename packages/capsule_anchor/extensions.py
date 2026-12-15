@@ -7,8 +7,8 @@ witness. It registers a callable under the entry-point group ``capsule_anchor.ex
     my_extension = "my_package:mount"
 
 ``mount(app, ctx)`` runs once at startup, after the core routes are mounted, and may
-call ``app.include_router``. Nothing loads by default: with no extension installed the
-service is the witness plus SCRAPI. A callable (a plain function, never `async`) that raises, or an entry point that
+call ``app.include_router``. No extension is bundled; every installed package that registers the
+entry point is loaded at startup. With none installed the service is the witness plus SCRAPI. A callable (a plain function, never `async`) that raises, or an entry point that
 cannot be loaded, fails startup (an operator never runs a half-mounted extension
 unknowingly). An extension decides for itself when it is active, for example from its own
 environment variables, and mounts nothing when it is not.

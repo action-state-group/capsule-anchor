@@ -27,15 +27,16 @@ project is modeled on that practice.
   Any party can implement, run, and anchor — including in their own environment.
 - **Verifiable** — decisions happen in the open: public issues, public pull
   requests, public discussion.
-- **Donate by design** — the profile and the trademark are intended to transfer to a
+- **Donate by design** — the profile and the name are intended to transfer to a
   neutral foundation as the ecosystem matures.
 
 ## Where it stands today
 
-The project is **stewarded by Action State Group**. Action State also runs a public
-instance of this witness and a hosted site. Each is one operator's instance: neither is
-part of the project or of the donation, neither carries a service-level commitment, and
-anyone may run their own.
+The project is **stewarded by Action State Group**. Action State Group also runs a public
+instance of this witness (`witness.agentactioncapsule.org`) and hosts the Agent Action
+Capsule website. Each is one operator's deployment: neither is part of this project or of
+the donation, neither carries a service-level commitment, and neither is required. Anyone
+may run their own.
 This is the honest current state: a single steward, structured to become neutral —
 not yet a multi-party foundation. We state this plainly rather than imply
 neutrality the structure does not yet have.
@@ -85,7 +86,7 @@ Donation is a commitment, not just an intention. The intended sequence:
 | Trigger | What transfers |
 | --- | --- |
 | Independent implementers + a stable profile | governance moves to a multi-organization Technical Steering Committee |
-| A foundation home is selected (with the community) | the `agentactioncapsule.org` domain, and the "Agent Action Capsule" trademark transfer to the neutral home |
+| A foundation home is selected (with the community) | the `agentactioncapsule.org` domain and the "Agent Action Capsule" name transfer to the neutral home; Action State Group's deployments do not |
 | Spec adoption | change control of the profile follows the IETF process on WG adoption / RFC publication |
 
 Candidate homes are neutral, foundation-style bodies in the open-source and

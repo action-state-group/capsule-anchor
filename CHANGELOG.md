@@ -14,7 +14,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   checkpoint receipt or a signed statement. Errors on these routes are concise problem details (RFC 9290).
   `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` lists retired keys so earlier receipts still resolve their key.
 - **A startup extension hook (provisional, v0).** An installed package mounts routes through the
-  `capsule_anchor.extensions` entry-point group (`docs/extensions.md`). Nothing loads by default.
+  `capsule_anchor.extensions` entry-point group (`docs/extensions.md`). No extension is bundled; any installed package that registers the entry point is loaded at startup.
 - `RELEASING.md`, `MAINTAINERS.md` and `docs/dependencies.md` (runtime dependencies and licences).
 
 ### Changed

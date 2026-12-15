@@ -1,5 +1,5 @@
 """The startup extension hook (capsule-anchor#188): an installed package mounts routes through the
-``capsule_anchor.extensions`` entry-point group; nothing loads by default."""
+``capsule_anchor.extensions`` entry-point group; none is bundled."""
 
 from __future__ import annotations
 

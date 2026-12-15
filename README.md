@@ -28,7 +28,7 @@ Merkle tree:
 What it keeps is what callers submit: digests, checkpoints (signed commitments
 to a log), and Signed Statements. Nothing leaves it unless the operator turns
 it on: its own signed tree heads to an external public log, a root's hash to an
-RFC 3161 timestamp authority.
+RFC 3161 timestamp authority, or whatever an installed extension adds.
 A Signed Statement's embedded payload is stored detached (only its SHA-256)
 unless the statement was made over a hash; submit a statement over a hash and
 keep the content yourself. The policy is published at
@@ -608,7 +608,7 @@ it on an ephemeral signing key is refused.
 ## Extensions (provisional)
 
 An installed package can add routes at startup through the `capsule_anchor.extensions`
-entry-point group. No extension is bundled; any installed package that registers that entry point is mounted at startup. Anything an extension signs through the
+entry-point group. No extension is bundled; any installed package that registers that entry point is loaded at startup. Anything an extension signs through the
 context is signed with this witness's key, so install one knowingly. The contract is
 provisional (v0) and may change before a release; see [`docs/extensions.md`](docs/extensions.md).
 The countersign module that used to ship here (the requester-webhook countersigner) now lives outside this repository: it is moving to Action State's `evidencebook` repository as the `capsule_countersign` package (capsule-anchor#188).
