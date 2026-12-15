@@ -363,30 +363,10 @@ def create_app() -> FastAPI:
 
     app.include_router(anchor_router())
 
-    # Countersign module -- additive, mounted only when the operator has
-    # explicitly chosen strict registration AND opted into the countersign
-    # endpoints. The default (permissive) witness instance never gains this
-    # router; see countersign/config.py.
-    from capsule_anchor.countersign.config import strict_countersign_active
+    # SCRAPI receipt resolution and key discovery (draft-ietf-scitt-scrapi-11 s1.1).
+    from capsule_anchor.anchoring.scrapi import get_scrapi_router
 
-    if strict_countersign_active():
-        from capsule_anchor.countersign.issuers import IssuerAllowlist
-        from capsule_anchor.countersign.router import (
-            configure_issuers as cfg_countersign_issuers,
-        )
-        from capsule_anchor.countersign.router import (
-            configure_service as cfg_countersign,
-        )
-        from capsule_anchor.countersign.router import get_router as countersign_router
-
-        cfg_countersign(attestor, _svc)
-        # Registration-policy trust anchor -- which issuers (ledger_ids) this
-        # instance accepts a withheld bundle from, and the one key pinned
-        # for each. Empty (nothing enrolled, every registration refused) is
-        # a valid starting state; a PRESENT-but-malformed file fails startup
-        # closed -- see IssuerAllowlist.from_env_or_default.
-        cfg_countersign_issuers(IssuerAllowlist.from_env_or_default())
-        app.include_router(countersign_router())
+    app.include_router(get_scrapi_router())
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def root() -> HTMLResponse:
@@ -459,16 +439,16 @@ def create_app() -> FastAPI:
             receipt_rules,
             sth_rules,
         )
-        from capsule_anchor.countersign.config import strict_countersign_active
-
         svc = get_service()
         receipts = receipt_rules()
         receipts["key"] = {
             "alg": "Ed25519",
             "key_id": svc.attestor.key_id,
             "key_id_derivation": "the first 16 hex characters of SHA-256 over the raw 32-byte public key",
-            "public_key": "GET /anchor/authority-pubkey (pubkey_hex: the raw 32-byte key, hex; key_id) or "
-            "GET /.well-known/did.json (verificationMethod publicKeyJwk.x, base64url)",
+            "public_key": "GET /anchor/authority-pubkey (pubkey_hex: the raw 32-byte key, hex; key_id), "
+            "GET /.well-known/did.json (verificationMethod publicKeyJwk.x, base64url), or SCRAPI key "
+            "discovery: GET /.well-known/scitt-keys (COSE Key Set, the signing key and any retired key "
+            "the operator lists) and GET /.well-known/scitt-keys/{kid}",
             "receipt_issuer": svc.receipt_issuer,
             "selection": "select the key by the receipt's kid (or a signed tree head's signature.key_id); "
             "for a receipt without kid, try each published key until one verifies",
@@ -482,8 +462,7 @@ def create_app() -> FastAPI:
             leaves.append("this service's own signed tree heads, to an external public log")
         if os.environ.get("CAPSULE_ANCHOR_TSA_ENABLED") == "1":
             leaves.append("the SHA-256 of a countersigned root, to an RFC 3161 timestamp authority")
-        if strict_countersign_active():
-            leaves.append("a countersignature, to the webhook a countersign request names")
+        leaves.extend(extension_disclosures)
         return {
             "statement_max_bytes": MAX_STATEMENT_BYTES,
             "acceptance_limits": {
@@ -557,6 +536,13 @@ def create_app() -> FastAPI:
         if operator:
             doc["operator"] = operator
         return doc
+
+    # Installed extensions (entry-point group capsule_anchor.extensions), mounted
+    # at startup after every core route; none by default. See extensions.py.
+    from capsule_anchor.extensions import load_extensions
+
+    extension_disclosures: list[str] = []
+    load_extensions(app, attestor, _svc, extension_disclosures)
 
     return app
 

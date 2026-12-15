@@ -127,3 +127,20 @@ class GcpKmsKeyProvider:
 To wire it in, replace `StaticKeyProvider(loaded)` in `app.py` with
 `GcpKmsKeyProvider(os.environ["CAPSULE_ANCHOR_KMS_KEY_NAME"])` and remove
 `CAPSULE_ANCHOR_SIGNING_KEY` from the Cloud Run secrets.
+
+### Serving retired keys through SCRAPI
+
+`GET /.well-known/scitt-keys` and `GET /.well-known/scitt-keys/{kid}` (SCRAPI, draft-ietf-scitt-scrapi-11
+section 2.1 and 2.2) serve the key signing now and every retired key listed in the JSON file named by
+`CAPSULE_ANCHOR_RETIRED_KEYS_FILE`. At each rotation, before step 2, append the outgoing key:
+
+```json
+[{"kid": "<the outgoing key_id>", "public_key_hex": "<the outgoing 32-byte public key, hex>"}]
+```
+
+Read both from `GET /anchor/authority-pubkey` on the old deployment. Keep the JSON in Secret Manager
+like the signing key, mount it into the new revision (`--update-secrets=/etc/capsule-anchor/retired-keys.json=<secret>:latest`)
+and set `CAPSULE_ANCHOR_RETIRED_KEYS_FILE=/etc/capsule-anchor/retired-keys.json` in the same
+`gcloud run services update` that points `CAPSULE_ANCHOR_SIGNING_KEY` at the new version (step 2). A Receipt signed before the rotation
+carries the old `kid`; with the key in this file it resolves there, so `GET /entries/{id}` and the key
+resources stay consistent. A malformed file stops startup.

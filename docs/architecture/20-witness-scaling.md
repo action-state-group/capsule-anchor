@@ -34,8 +34,8 @@ What still grows with the log:
 | Steady memory of the cached tree | about 4 MiB | about 40 MiB | `CachedTree._leaves`, one `bytes` object per leaf |
 
 And one cost does not grow with the log but multiplies every other: `POST /checkpoints`
-(`anchoring/router.py:976`) and `POST /countersign/register` (`countersign/router.py:146`) are
-`async def` handlers that run the blocking registration on the event loop. While one waits for the
+(`anchoring/router.py:976`) is an
+`async def` handler that run the blocking registration on the event loop. While one waits for the
 writer lock (up to 10 s) or for Postgres, the instance's event loop runs nothing else, not even
 the routes that need no lock; before #113 that put `GET /` at a p99 of 24.8 s and `GET /health`
 at a p99 of 5.0 s, with a maximum of 174 s.
@@ -129,7 +129,7 @@ copying every leaf.
 
 ### 3. Run the blocking handlers off the event loop (#140)
 
-`POST /checkpoints` and `POST /countersign/register` keep reading the body with `await` and then
+`POST /checkpoints` keeps reading the body with `await` and then
 run the registration in the thread pool (`fastapi.concurrency.run_in_threadpool`), as every
 plain `def` route already does.
 

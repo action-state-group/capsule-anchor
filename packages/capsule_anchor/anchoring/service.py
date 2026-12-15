@@ -64,7 +64,15 @@ from capsule_anchor.contracts.types import (
 from . import ct
 from .payload_policy import EmbeddedPayloadPolicy, stored_payload
 from .ct_cache import CachedTree
-from .store import WRITER_LOCK_TIMEOUT_S, InMemoryLogStore, LogIndexTaken, SqliteLogStore, WriterBusy
+from .store import (
+    ORIGIN_CHECKPOINT,
+    ORIGIN_PLAIN,
+    WRITER_LOCK_TIMEOUT_S,
+    InMemoryLogStore,
+    LogIndexTaken,
+    SqliteLogStore,
+    WriterBusy,
+)
 from .submitters import is_observed_only
 from .tsa import TsaError, timestamp_root_hash, tsa_enabled
 
@@ -1883,7 +1891,16 @@ class AnchorerService:
                     continuity_grade,
                 )
             else:
-                self._store.put_statement(store_key, receipt, leaf_index, tree_size)
+                # A checkpoint (COSE, JSON or the legacy mmr-checkpoint payload) is never
+                # resolved publicly by GET /entries/{id} (capsule-anchor#188).
+                is_checkpoint = checkpoint_continuity is not None or checkpoint_fields is not None
+                self._store.put_statement(
+                    store_key,
+                    receipt,
+                    leaf_index,
+                    tree_size,
+                    origin=ORIGIN_CHECKPOINT if is_checkpoint else ORIGIN_PLAIN,
+                )
 
             # 3b. Index by subject, when the statement claimed one -- lets a
             #     stranger later resolve "everything registered about
@@ -2376,6 +2393,13 @@ class AnchorerService:
         cutoff = (now or _now()) - timedelta(seconds=seconds)
         with self._lock:
             return self._store.prune_statements_older_than(cutoff)
+
+    def get_public_receipt(self, entry_hash: str) -> tuple[bytes, int, int] | None:
+        """The Receipt for ``GET /entries/{id}``: only one first registered by a plain
+        registration. Never a checkpoint receipt (its grade and continuity are shown only to a
+        read signed with the log's own key, capsule-anchor#110) and never a row from before
+        origins were recorded. Purely a read."""
+        return self._store.get_public_statement(entry_hash)
 
     def get_registered_statement(
         self, entry_hash: str

@@ -6,13 +6,33 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **SCRAPI resources (#188).** `GET /entries/{id}` (receipt resolution, draft-ietf-scitt-scrapi-11
+  section 2.4), `GET /.well-known/scitt-keys` and `GET /.well-known/scitt-keys/{kid}` (key discovery,
+  sections 2.1 and 2.2). `/entries/{id}` answers the COSE Receipt of a plain registration and never a
+  checkpoint receipt or a signed statement. Errors on these routes are concise problem details (RFC 9290).
+  `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` lists retired keys so earlier receipts still resolve their key.
+- **A startup extension hook (provisional, v0).** An installed package mounts routes through the
+  `capsule_anchor.extensions` entry-point group (`docs/extensions.md`). No extension is bundled; any installed package that registers the entry point is loaded at startup.
+- `RELEASING.md`, `MAINTAINERS.md` and `docs/dependencies.md` (runtime dependencies and licences).
+
 ### Changed
 
+- **A statement's receipt records how it was first registered** (`submitted_statements.origin`, added
+  on start-up). A receipt stored before this carries no origin and is not served by `GET /entries/{id}`.
 - **A short outage no longer pages anyone (#189).** The witness monitor
   (`ci/witness-monitor/probe.py`) retests a sample that got no 200 every 30 s for 5
   minutes before it reports; slow answers and the tree_size tripwire are not retested.
   The uptime alert policies for the witness and anchor in `fluxxom` fire after 5
   minutes of failure instead of 60 s (`deploy/DEPLOY.md`, Uptime monitoring).
+
+### Removed
+
+- **The countersign module** (`capsule_anchor.countersign`, `POST /countersign/register`,
+  `COUNTERSIGN.md`, the `CAPSULE_ANCHOR_COUNTERSIGN*` and `CAPSULE_ANCHOR_REGISTRATION_POLICY`
+  settings) and the `agent-action-capsule` direct dependency. It moves out of this repository, behind the
+  extension hook. A deployment that runs countersign installs that package next to this one.
 
 ## [0.1.8] — 2026-12-10
 
