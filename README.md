@@ -501,7 +501,7 @@ installed [extension](docs/extensions.md). FastAPI's
 | `GET`  | `/anchor/public-log/latest` | The latest external public-log receipt (404 when that rail is off or nothing is published yet) |
 | `GET`  | `/anchor/public-log/entries?since=` | External public-log receipts after a tree size (`[]` when the rail is off) |
 | `GET`  | `/entries/{id}` | SCRAPI receipt resolution: the COSE Receipt for an `entry_hash` a plain registration returned (`application/cose`); never a checkpoint receipt. 400 for an id that is not 64 hex, 404 if none. Errors are concise problem details (RFC 9290) |
-| `GET`  | `/.well-known/scitt-keys` | SCRAPI key discovery: the COSE Key Set (`application/cbor`) of the key signing now and any retired key listed in `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` (a retired key marked `"withdrawn": true` stays listed; see `GET /entries/{id}`) |
+| `GET`  | `/.well-known/scitt-keys` | SCRAPI key discovery: the COSE Key Set (`application/cbor`) of the key signing now and any retired key listed in `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` (a retired key marked `"withdrawn": true` stays listed, and the key set does not mark it; see `deploy/KEY-MANAGEMENT.md`) |
 | `GET`  | `/.well-known/scitt-keys/{kid}` | One COSE Key by the `kid` a Receipt carries, as its text or unpadded base64url; 404 if unknown |
 
 ---

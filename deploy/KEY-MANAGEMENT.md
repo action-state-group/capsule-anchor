@@ -154,7 +154,7 @@ If a retired key is no longer trusted (suspected compromise), add `"withdrawn": 
 ```
 
 `withdrawn` is an optional boolean; an entry without it behaves as before, and a non-boolean value stops
-startup. The key stays in both key resources, so Receipts it signed still verify for anyone who holds them. For
+startup. The key stays in both key resources, so Receipts it signed still verify. This does not revoke the key: the key resources do not show that it is withdrawn, so a Receipt forged with a stolen key also verifies for anyone who accepts that key. Tell your relying parties to stop accepting it and to fetch a fresh Receipt from `GET /entries/{id}`. For
 a plain registration whose stored Receipt names a withdrawn key, `GET /entries/{id}` now returns the Receipt
 re-signed by the key signing now (draft-ietf-scitt-scrapi-11 section 2.1: a relying party "can request" a fresh
 Receipt for the same Signed Statement at the same position). It is the same leaf and the same inclusion proof;
