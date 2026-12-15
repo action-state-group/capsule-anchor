@@ -396,9 +396,12 @@ def test_postgres_store_upgrades_an_old_submitted_statements_table():
 
 def _withdrawn_setup(tmp_path, monkeypatch, *, withdrawn=True, issuer=None, checkpoint=False):
     """Register under key A on a SQLite log, then serve the same log under key B with A retired."""
+    from capsule_anchor.anchoring import router as anchor_router
     from capsule_anchor.anchoring.router import configure_service
     from capsule_anchor.anchoring.service import AnchorerService
 
+    # configure_service replaces the shared service; put it back after the test.
+    monkeypatch.setattr(anchor_router, "_SERVICE", anchor_router._SERVICE)
     db = str(tmp_path / "log.db")
     old = AnchorerService(db_path=db)
     client = TestClient(create_app())
