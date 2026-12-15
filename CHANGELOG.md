@@ -6,6 +6,17 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.9] — 2026-12-15
+
+### Upgrading from 0.1.8
+
+Check these before upgrading; the details are in the entries below.
+
+- The countersign module and `POST /countersign/register` are gone (Removed). A deployment that
+  runs countersign installs the package that now carries it next to this one.
+- A receipt stored before this release has no recorded origin and is no longer served by
+  `GET /entries/{id}` (Changed).
+
 ### Added
 
 - **SCRAPI resources (#188).** `GET /entries/{id}` (receipt resolution, draft-ietf-scitt-scrapi-11
@@ -16,7 +27,6 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 - **A startup extension hook (provisional, v0).** An installed package mounts routes through the
   `capsule_anchor.extensions` entry-point group (`docs/extensions.md`). No extension is bundled; any installed package that registers the entry point is loaded at startup.
 - `RELEASING.md`, `MAINTAINERS.md` and `docs/dependencies.md` (runtime dependencies and licences).
-
 - **A Receipt signed by a withdrawn retired key is re-issued (#191).** An entry of `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` may carry
   `"withdrawn": true`; `GET /entries/{id}` then returns that plain registration's Receipt re-signed by the current key at the
   same leaf (no new leaf), keeping the original `iat` and taking the current `kid` and `iss`
