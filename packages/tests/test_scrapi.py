@@ -402,6 +402,9 @@ def _withdrawn_setup(tmp_path, monkeypatch, *, withdrawn=True, issuer=None, chec
 
     # configure_service replaces the shared service; put it back after the test.
     monkeypatch.setattr(anchor_router, "_SERVICE", anchor_router._SERVICE)
+    # Its own POST limiter, so these registrations do not count toward the shared 300/min budget
+    # that later test modules in the same run draw on.
+    monkeypatch.setattr(anchor_router, "_POST_LIMITER", anchor_router._SlidingWindowLimiter(max_calls=300, window_s=60.0))
     db = str(tmp_path / "log.db")
     old = AnchorerService(db_path=db)
     client = TestClient(create_app())
