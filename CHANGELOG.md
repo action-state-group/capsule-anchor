@@ -6,11 +6,12 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.1.9] — 2026-12-15
+## [0.2.0] — 2026-12-15
 
 ### Upgrading from 0.1.8
 
-Check these before upgrading; the details are in the entries below.
+This release is breaking (0.x carries a breaking change in the minor version). Check these before
+upgrading; the details are in the entries below.
 
 - The countersign module and `POST /countersign/register` are gone (Removed). A deployment that
   runs countersign installs the package that now carries it next to this one.
@@ -44,7 +45,7 @@ Check these before upgrading; the details are in the entries below.
 
 ### Removed
 
-- **The countersign module** (`capsule_anchor.countersign`, `POST /countersign/register`,
+- **Breaking: the countersign module** (`capsule_anchor.countersign`, `POST /countersign/register`,
   `COUNTERSIGN.md`, the `CAPSULE_ANCHOR_COUNTERSIGN*` and `CAPSULE_ANCHOR_REGISTRATION_POLICY`
   settings) and the `agent-action-capsule` direct dependency. It moves out of this repository, behind the
   extension hook. A deployment that runs countersign installs that package next to this one.
