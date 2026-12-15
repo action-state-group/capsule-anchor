@@ -611,7 +611,7 @@ An installed package can add routes at startup through the `capsule_anchor.exten
 entry-point group. No extension is bundled; any installed package that registers that entry point is loaded at startup. Anything an extension signs through the
 context is signed with this witness's key, so install one knowingly. The contract is
 provisional (v0) and may change before a release; see [`docs/extensions.md`](docs/extensions.md).
-The countersign module that used to ship here (the requester-webhook countersigner) now lives outside this repository: it is moving to Action State's `evidencebook` repository as the `capsule_countersign` package (capsule-anchor#188).
+The countersign module that used to ship here now lives outside this repository.
 
 ## Other modules
 

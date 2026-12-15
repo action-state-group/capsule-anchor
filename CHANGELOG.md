@@ -31,8 +31,8 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 - **The countersign module** (`capsule_anchor.countersign`, `POST /countersign/register`,
   `COUNTERSIGN.md`, the `CAPSULE_ANCHOR_COUNTERSIGN*` and `CAPSULE_ANCHOR_REGISTRATION_POLICY`
-  settings) and the `agent-action-capsule` direct dependency. It moves out behind the extension hook,
-  to the company repository. A deployment that runs countersign installs that package next to this one.
+  settings) and the `agent-action-capsule` direct dependency. It moves out of this repository, behind the
+  extension hook. A deployment that runs countersign installs that package next to this one.
 
 ## [0.1.8] — 2026-12-10
 
