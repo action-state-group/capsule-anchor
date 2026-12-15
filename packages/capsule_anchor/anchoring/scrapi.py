@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 from dataclasses import dataclass
 
@@ -53,6 +54,7 @@ PROBLEM_CONTENT_TYPE = "application/concise-problem-details+cbor"
 RETIRED_KEYS_ENV = "CAPSULE_ANCHOR_RETIRED_KEYS_FILE"
 KEY_CACHE_CONTROL = "max-age=300"
 _RETRY_AFTER_S = 5
+logger = logging.getLogger("capsule_anchor")
 _PROBLEMS = {
     code: {"content": {PROBLEM_CONTENT_TYPE: {}}, "description": "RFC 9290 concise problem details"}
     for code in (400, 404, 429, 503)
@@ -188,10 +190,13 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             kid = cbor2.loads(decoded[0]).get(_COSE_KID_LABEL)
         except (ValueError, AttributeError, cbor2.CBORDecodeError) as exc:
             raise ReceiptReissueError("the stored Receipt is malformed") from exc
-        kid = kid.decode("utf-8", errors="replace") if isinstance(kid, bytes) else None
-        current = keys()[0]
+        if kid is not None and not isinstance(kid, bytes):
+            raise ReceiptReissueError("the stored Receipt is malformed")
+        name = kid.decode("utf-8", errors="replace") if kid is not None else None
         for key in retired:
-            if key.withdrawn and key.kid == kid and key.public_key != current.public_key:
+            # The current key is looked up only for a withdrawn kid, so a Receipt that names
+            # no withdrawn key is served without it.
+            if key.withdrawn and key.kid == name and key.public_key != keys()[0].public_key:
                 return key
         return None
 
@@ -224,6 +229,9 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             return _store_problem(exc)
         except ReceiptReissueError as exc:
             return _problem(503, "Service Unavailable", str(exc), retry=True)
+        except Exception:  # noqa: BLE001 - nothing unexpected here may leak detail or serve a suspect Receipt
+            logger.exception("capsule-anchor#191: re-issue failed for %s", eid)
+            return _problem(503, "Service Unavailable", "the Receipt cannot be re-issued; retry", retry=True)
         return Response(
             content=receipt,
             media_type=COSE_CONTENT_TYPE,

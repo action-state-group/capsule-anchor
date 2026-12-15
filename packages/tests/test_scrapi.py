@@ -565,3 +565,22 @@ def test_a_log_that_cannot_be_read_while_re_signing_is_503(tmp_path, monkeypatch
 
     monkeypatch.setattr(new, "_sync_log", lost_entry)
     assert client.get(f"/entries/{reg['entry_hash']}").status_code == 503
+
+
+def test_a_mistyped_kid_or_a_failing_current_key_lookup_is_503_when_a_key_is_withdrawn(tmp_path, monkeypatch):
+    _old, new, reg, client = _withdrawn_setup(tmp_path, monkeypatch)
+    good = new.get_public_receipt(reg["entry_hash"])
+    sign1 = cbor2.loads(good[0]).value
+    protected = cbor2.loads(sign1[0])
+    for kid in (protected[4].decode(), 7):  # text and integer instead of a byte string
+        bad = cbor2.dumps(cbor2.CBORTag(18, [cbor2.dumps({**protected, 4: kid}), sign1[1], None, sign1[3]]))
+        monkeypatch.setattr(new, "get_public_receipt", lambda _h, bad=bad: (bad, good[1], good[2]))
+        assert client.get(f"/entries/{reg['entry_hash']}").status_code == 503
+    monkeypatch.setattr(new, "get_public_receipt", lambda _h: good)
+
+    def timeout():
+        raise TimeoutError("kms")
+
+    monkeypatch.setattr(new, "authority_pubkey", timeout)
+    resp = client.get(f"/entries/{reg['entry_hash']}")
+    assert resp.status_code == 503 and "kms" not in repr(_problem(resp))
