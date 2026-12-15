@@ -56,6 +56,11 @@ from capsule_anchor.contracts.types import (
     TransparencyLogEntry,
 )
 
+# How a receipt in ``submitted_statements`` was first registered. Written once with the
+# receipt and never relabelled by a later registration of the same digest.
+ORIGIN_PLAIN = "plain"
+ORIGIN_CHECKPOINT = "checkpoint"
+
 
 class LogIndexTaken(Exception):
     """``append_entry`` found ``log_index`` already used, by another writer
@@ -100,6 +105,9 @@ class InMemoryLogStore:
         self._capsule_ids: dict[int, str] = {}
         # Idempotent dedup: entry_hash -> (receipt_bytes, leaf_index, tree_size)
         self._statements: dict[str, tuple[bytes, int, int]] = {}
+        # entry_hash -> registration origin ("plain" | "checkpoint"), written once with the
+        # receipt; GET /entries/{id} serves only "plain" (capsule-anchor#188).
+        self._statement_origin: dict[str, str] = {}
         # Discovery mechanism 2: subject -> [(entry_hash, capsule_id_digest), ...]
         self._subject_index: dict[str, list[tuple[str, str | None, str | None]]] = {}
         # Checkpoint witness state: log_id -> last-witnessed checkpoint fields.
@@ -139,7 +147,7 @@ class InMemoryLogStore:
         return self._log[log_index] if 0 <= log_index < len(self._log) else None
 
     _ROLLBACK_FIELDS = (
-        "_log", "_roots", "_capsule_ids", "_statements", "_subject_index",
+        "_log", "_roots", "_capsule_ids", "_statements", "_statement_origin", "_subject_index",
         "_checkpoint_witnesses", "_checkpoint_records", "_checkpoint_statements",
         "_checkpoint_equivocations", "_latest_sth", "_latest_sth_key", "_sth_history",
     )
@@ -216,11 +224,26 @@ class InMemoryLogStore:
 
     # --- idempotent statement dedup ---
     def put_statement(
-        self, entry_hash: str, receipt_bytes: bytes, leaf_index: int, tree_size: int
+        self,
+        entry_hash: str,
+        receipt_bytes: bytes,
+        leaf_index: int,
+        tree_size: int,
+        origin: str | None = None,
     ) -> None:
         self._statements[entry_hash] = (receipt_bytes, leaf_index, tree_size)
+        if origin is not None:
+            self._statement_origin.setdefault(entry_hash, origin)
 
     def get_statement(self, entry_hash: str) -> tuple[bytes, int, int] | None:
+        return self._statements.get(entry_hash)
+
+    def get_public_statement(self, entry_hash: str) -> tuple[bytes, int, int] | None:
+        """Like ``get_statement``, only for a receipt first written by a plain
+        registration. A checkpoint receipt, and a row written before origins were
+        recorded, are never returned (capsule-anchor#188)."""
+        if self._statement_origin.get(entry_hash) != ORIGIN_PLAIN:
+            return None
         return self._statements.get(entry_hash)
 
     def prune_statements_older_than(self, cutoff: datetime) -> int:
@@ -332,6 +355,7 @@ class InMemoryLogStore:
         """The Receipt cache row and the statement's identity row, together
         (inside the registration's one writer transaction)."""
         self._statements[cache_key] = (receipt_bytes, leaf_index, tree_size)
+        self._statement_origin.setdefault(cache_key, ORIGIN_CHECKPOINT)
         self._checkpoint_statements.setdefault(
             statement_id,
             {
@@ -517,6 +541,13 @@ class SqliteLogStore:
                 )
                 """
             )
+            # origin: how the receipt was first registered ("plain" | "checkpoint");
+            # NULL on a row from before it was recorded, which GET /entries/{id}
+            # never serves (capsule-anchor#188).
+            if "origin" not in {
+                row[1] for row in self._conn.execute("PRAGMA table_info(submitted_statements)")
+            }:
+                self._conn.execute("ALTER TABLE submitted_statements ADD COLUMN origin TEXT")
             # Discovery mechanism 2: subject -> registered statements. One row
             # per (subject, entry_hash) pair; INSERT OR IGNORE dedups a
             # resubmission of the same signing act (see put_subject_index).
@@ -909,14 +940,31 @@ class SqliteLogStore:
 
     # --- idempotent statement dedup ---
     def put_statement(
-        self, entry_hash: str, receipt_bytes: bytes, leaf_index: int, tree_size: int
+        self,
+        entry_hash: str,
+        receipt_bytes: bytes,
+        leaf_index: int,
+        tree_size: int,
+        origin: str | None = None,
     ) -> None:
         with self._lock, self._tx():
             self._conn.execute(
                 "INSERT OR IGNORE INTO submitted_statements "
-                "(entry_hash, receipt, leaf_index, tree_size) VALUES (?, ?, ?, ?)",
-                (entry_hash, receipt_bytes, leaf_index, tree_size),
+                "(entry_hash, receipt, leaf_index, tree_size, origin) VALUES (?, ?, ?, ?, ?)",
+                (entry_hash, receipt_bytes, leaf_index, tree_size, origin),
             )
+
+    def get_public_statement(self, entry_hash: str) -> tuple[bytes, int, int] | None:
+        """See InMemoryLogStore.get_public_statement."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT receipt, leaf_index, tree_size FROM submitted_statements "
+                "WHERE entry_hash = ? AND origin = ?",
+                (entry_hash, ORIGIN_PLAIN),
+            ).fetchone()
+        if row is None:
+            return None
+        return (bytes(row[0]), int(row[1]), int(row[2]))
 
     def get_statement(self, entry_hash: str) -> tuple[bytes, int, int] | None:
         with self._lock:
@@ -1090,8 +1138,8 @@ class SqliteLogStore:
         with self._lock, self._tx():
             self._conn.execute(
                 "INSERT OR IGNORE INTO submitted_statements "
-                "(entry_hash, receipt, leaf_index, tree_size) VALUES (?, ?, ?, ?)",
-                (cache_key, receipt_bytes, leaf_index, tree_size),
+                "(entry_hash, receipt, leaf_index, tree_size, origin) VALUES (?, ?, ?, ?, ?)",
+                (cache_key, receipt_bytes, leaf_index, tree_size, ORIGIN_CHECKPOINT),
             )
             self._conn.execute(
                 "INSERT OR IGNORE INTO checkpoint_statements "
@@ -1506,6 +1554,9 @@ class PostgresLogStore:
                     tree_size   BIGINT NOT NULL
                 )
             """)
+            self._conn.execute(
+                "ALTER TABLE submitted_statements ADD COLUMN IF NOT EXISTS origin TEXT"
+            )
             # Discovery mechanism 2: subject -> registered statements. One row
             # per (subject, entry_hash) pair; ON CONFLICT DO NOTHING dedups a
             # resubmission of the same signing act.
@@ -1908,18 +1959,36 @@ class PostgresLogStore:
 
     # --- idempotent statement dedup ---
     def put_statement(
-        self, entry_hash: str, receipt_bytes: bytes, leaf_index: int, tree_size: int
+        self,
+        entry_hash: str,
+        receipt_bytes: bytes,
+        leaf_index: int,
+        tree_size: int,
+        origin: str | None = None,
     ) -> None:
-        params = (entry_hash, receipt_bytes, leaf_index, tree_size)
+        params = (entry_hash, receipt_bytes, leaf_index, tree_size, origin)
         with self._lock:
             self._transact(
                 lambda: self._conn.execute(
                     "INSERT INTO submitted_statements "
-                    "(entry_hash, receipt, leaf_index, tree_size) "
-                    "VALUES (%s, %s, %s, %s) ON CONFLICT (entry_hash) DO NOTHING",
+                    "(entry_hash, receipt, leaf_index, tree_size, origin) "
+                    "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (entry_hash) DO NOTHING",
                     params,
                 )
             )
+
+    def get_public_statement(self, entry_hash: str) -> tuple[bytes, int, int] | None:
+        """See InMemoryLogStore.get_public_statement."""
+        with self._lock:
+            cur = self._read(
+                "SELECT receipt, leaf_index, tree_size FROM submitted_statements "
+                "WHERE entry_hash = %s AND origin = %s",
+                (entry_hash, ORIGIN_PLAIN),
+            )
+            row = cur.fetchone()
+        if row is None:
+            return None
+        return (bytes(row[0]), int(row[1]), int(row[2]))
 
     def get_statement(self, entry_hash: str) -> tuple[bytes, int, int] | None:
         with self._lock:
@@ -2115,9 +2184,9 @@ class PostgresLogStore:
         def write() -> None:
             self._conn.execute(
                 "INSERT INTO submitted_statements "
-                "(entry_hash, receipt, leaf_index, tree_size) "
-                "VALUES (%s, %s, %s, %s) ON CONFLICT (entry_hash) DO NOTHING",
-                (cache_key, receipt_bytes, leaf_index, tree_size),
+                "(entry_hash, receipt, leaf_index, tree_size, origin) "
+                "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (entry_hash) DO NOTHING",
+                (cache_key, receipt_bytes, leaf_index, tree_size, ORIGIN_CHECKPOINT),
             )
             self._conn.execute(
                 "INSERT INTO checkpoint_statements "

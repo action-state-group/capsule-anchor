@@ -472,8 +472,8 @@ The signature covers the UTF-8 bytes of `capsule-anchor/checkpoint-read/v1`, a l
 
 ### Every route
 
-From `packages/capsule_anchor/app.py` and `anchoring/router.py` (and
-`countersign/router.py`, mounted only when countersign is on). FastAPI's
+From `packages/capsule_anchor/app.py`, `anchoring/router.py` and `anchoring/scrapi.py`, plus any
+installed [extension](docs/extensions.md). FastAPI's
 `/docs`, `/redoc` and `/openapi.json` are served too.
 
 | Method | Path | Description |
@@ -500,7 +500,9 @@ From `packages/capsule_anchor/app.py` and `anchoring/router.py` (and
 | `GET`  | `/anchor/authority-pubkey` | Authority Ed25519 public key |
 | `GET`  | `/anchor/public-log/latest` | The latest external public-log receipt (404 when that rail is off or nothing is published yet) |
 | `GET`  | `/anchor/public-log/entries?since=` | External public-log receipts after a tree size (`[]` when the rail is off) |
-| `POST` | `/countersign/register` | Countersign an Evidence Bundle (only when countersign is on; see below) |
+| `GET`  | `/entries/{id}` | SCRAPI receipt resolution: the COSE Receipt for an `entry_hash` a plain registration returned (`application/cose`); never a checkpoint receipt. 400 for an id that is not 64 hex, 404 if none. Errors are concise problem details (RFC 9290) |
+| `GET`  | `/.well-known/scitt-keys` | SCRAPI key discovery: the COSE Key Set (`application/cbor`) of the key signing now and any retired key listed in `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` |
+| `GET`  | `/.well-known/scitt-keys/{kid}` | One COSE Key by the `kid` a Receipt carries, as its text or unpadded base64url; 404 if unknown |
 
 ---
 
@@ -573,8 +575,8 @@ The subject and a countersigned root's `tenant_id` are stored verbatim.
   Signed Tree Heads, as below.
 - **RFC 3161 timestamps** (`CAPSULE_ANCHOR_TSA_ENABLED=1`): the SHA-256 of a
   countersigned root, sent to the TSA from `/anchor/anchor` only.
-- **Countersign webhooks** (countersign on, and the request names a webhook):
-  the countersignature the request produced, sent to the URL in that request.
+- **Whatever an installed extension adds**, listed under `privacy.leaves` of
+  `GET /transparency/registration-policy` as `extension <name>: ...`.
 
 Nothing else is sent anywhere; there is no telemetry.
 
@@ -603,42 +605,13 @@ it on an ephemeral signing key is refused.
   and a copy of the receipt carries it in an unprotected header; the stored
   receipt and its signature are unchanged.
 
-## Countersign (optional, off by default)
+## Extensions (provisional)
 
-`POST /countersign/register` is mounted only when both
-`CAPSULE_ANCHOR_COUNTERSIGN=1` and `CAPSULE_ANCHOR_REGISTRATION_POLICY=strict`
-are set (`countersign/config.py`). It countersigns an Agent Action Capsule
-Evidence Bundle v2 for a requester this service already knows:
-
-1. **The bundle** must be an Evidence Bundle v2 with no payloads
-   (`completeness.payloads_mode` is `"none"`, or `"selected"` with nothing disclosed, the
-   form capsule-cli and `capsulectl deal report --withheld` write; with `"none"` a `disclosures` overlay is accepted only for
-   a matching payload of a record kind the deployer lists in
-   `CAPSULE_ANCHOR_COUNTERSIGN_DISCLOSABLE_KINDS` (empty by default), at the holder's opt-in); its digest
-   is computed by `agent-action-capsule`'s neutral bundle library.
-2. **The requester** must be on the issuer allowlist,
-   `CAPSULE_ANCHOR_COUNTERSIGN_ISSUERS_FILE` (a JSON array of
-   `{ledger_id, pubkey_hex}`). With no file the allowlist is empty and every
-   request is refused; a malformed file stops startup. The requester's key must
-   be the pinned one, and its Ed25519 signature over the bundle digest must
-   verify. Any refusal is a 422.
-3. **Checks are recomputed** from the bundle (range membership through the
-   neutral library's `verify_bundle`, profile coverage, and others reported as
-   established, failed, not present, not checked or inconclusive).
-4. **The countersignature** (`countersign/v1`) is signed by the service's
-   authority key over the canonical statement of those results, says whether the
-   signer is independent of the requester, and is registered in the log; its
-   receipt comes back with it. `CAPSULE_ANCHOR_PUBLIC_HOST` must be set (503
-   otherwise).
-5. **A webhook**, when the request names both a `webhook_url` and a
-   `webhook_secret`: the countersignature is POSTed there after signing, HMAC-
-   SHA256-signed (`X-Countersign-Signature`). The URL must be https, resolve
-   only to public addresses (checked at admission and again at delivery, with
-   the connection pinned to the checked address and no redirects), and match
-   `CAPSULE_ANCHOR_COUNTERSIGN_WEBHOOK_ALLOWED_HOSTS` when that is set. Four
-   attempts, backing off 1, 4 and 16 seconds; nothing is stored about delivery.
-
-See [`COUNTERSIGN.md`](COUNTERSIGN.md).
+An installed package can add routes at startup through the `capsule_anchor.extensions`
+entry-point group; nothing loads by default. Anything an extension signs through the
+context is signed with this witness's key, so install one knowingly. The contract is
+provisional (v0) and may change before a release; see [`docs/extensions.md`](docs/extensions.md).
+The countersign module that used to ship here now lives outside this repository.
 
 ## Other modules
 
@@ -720,7 +693,7 @@ and a durable store. The `INSECURE_*` env vars below are dev-only escape hatches
 | `CAPSULE_ANCHOR_DATABASE_URL` | _(required)_ | Postgres connection URL. Absent → startup fails. |
 | `CAPSULE_ANCHOR_HOST` | `0.0.0.0` | Bind host. |
 | `CAPSULE_ANCHOR_PORT` | `8000` | Bind port. |
-| `CAPSULE_ANCHOR_PUBLIC_HOST` | _(required)_ | The hostname you serve from; the DID and countersign signer id derive from it. |
+| `CAPSULE_ANCHOR_PUBLIC_HOST` | _(required)_ | The hostname you serve from; the DID derives from it. |
 | `CAPSULE_ANCHOR_OPERATOR` | — | Optional `operator` field in `/.well-known/did.json`. |
 | `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF` | `warn` | `off`, `warn` or `enforce`, for native CLL checkpoints (above). |
 | `CAPSULE_ANCHOR_CHECKPOINT_SUBMITTERS_FILE` | packaged `config/checkpoint_submitters.json` | The enrolled-submitter allowlist. |
@@ -733,10 +706,7 @@ and a durable store. The `INSECURE_*` env vars below are dev-only escape hatches
 | `CAPSULE_ANCHOR_REKOR_URL` | `https://rekor.sigstore.dev` | Where they go. |
 | `CAPSULE_ANCHOR_PUBLIC_LOG_INTERVAL` | `300` | Seconds between publish attempts. |
 | `CAPSULE_ANCHOR_PUBLIC_LOG_TIMEOUT` | `10` | HTTP timeout, seconds. |
-| `CAPSULE_ANCHOR_COUNTERSIGN` | — | `1`, with `CAPSULE_ANCHOR_REGISTRATION_POLICY=strict`, mounts countersign. |
-| `CAPSULE_ANCHOR_REGISTRATION_POLICY` | — | `strict` (needed for countersign). |
-| `CAPSULE_ANCHOR_COUNTERSIGN_ISSUERS_FILE` | — | The countersign issuer allowlist; unset refuses every request. |
-| `CAPSULE_ANCHOR_COUNTERSIGN_WEBHOOK_ALLOWED_HOSTS` | — | Optional comma list of webhook hosts. |
+| `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` | — | JSON list of `{"kid", "public_key_hex"}` for keys that signed Receipts before a rotation; served by the SCRAPI key resources. |
 | `CAPSULE_ANCHOR_STORE_EMBEDDED_PAYLOADS` | `off` | `on` keeps a Signed Statement's embedded payload as submitted, up to the cap; `off` stores it detached (its SHA-256). |
 | `CAPSULE_ANCHOR_EMBEDDED_PAYLOAD_MAX_BYTES` | `1024` | The cap for `on`; a larger payload is stored detached. |
 | `AAC_ANCHOR_URL` | — | Consumed by `capsule-emit` to point at this instance. |

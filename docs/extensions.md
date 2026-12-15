@@ -1,0 +1,40 @@
+# Extensions
+
+**Provisional (v0): the contract may change before a release.** It is not frozen.
+
+An installed package can add routes to this witness at startup. Nothing loads by default: with
+no extension installed the service is the witness plus the SCRAPI resources.
+
+## Registering
+
+```toml
+[project.entry-points."capsule_anchor.extensions"]
+my_extension = "my_package:mount"
+```
+
+`mount(app, ctx)` is called once at startup, after the core routes are mounted, and may call
+`app.include_router`. A callable that raises, or an entry point that cannot be loaded or is not
+callable, stops startup. An extension decides for itself when it is active (for example from its own
+environment variables) and mounts nothing when it is not. It owns its own request-size caps and
+rate limits.
+
+## The context
+
+`ctx` is an `ExtensionContext` (`packages/capsule_anchor/extensions.py`) with:
+
+| Member | What it is |
+|---|---|
+| `signer` | `attest(payload)`, `key_id` and `authority_pubkey()` of the witness's authority key |
+| `registrar` | `register_signed_statement_full(statement_bytes)`, which appends to the witness's log |
+| `logger` | a logger named `capsule_anchor.extension.<name>` |
+| `add_disclosure(text)` | adds a line to `privacy.leaves` of `GET /transparency/registration-policy` |
+
+**Anything an extension signs through `signer` is signed with the witness's key.** An operator
+installs an extension knowingly. A line added with `add_disclosure` is shown as
+`extension <name>: <text>`: it is the extension's statement, not the witness's.
+
+## Testing one
+
+`packages/tests/test_extensions.py` mounts a stub extension through a patched
+`entry_points` and checks a mounted route, the labelled disclosure, a failing mount and the
+unchanged default.
