@@ -14,5 +14,7 @@ name to this file, approved by the existing maintainers.
 
 ## Current maintainers
 
-The steward has not yet listed individual maintainers here. This section is filled in, with names and
-GitHub logins the people themselves have confirmed, before this repository is presented as a project. Until then, contact opensource@actionstate.ai.
+| Name | Affiliation | GitHub |
+| --- | --- | --- |
+| Steven Mih | Action State Group, Inc. | [@StevenMih](https://github.com/StevenMih) |
+| Ethan Zhang | Action State Group, Inc. | [@ethanyzhang](https://github.com/ethanyzhang) |
