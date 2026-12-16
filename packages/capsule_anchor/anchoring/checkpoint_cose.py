@@ -25,7 +25,6 @@ independently-verified COSE_Sign1 envelope.
 """
 from __future__ import annotations
 
-import hashlib
 import io
 import re
 import unicodedata
@@ -34,13 +33,14 @@ import cbor2
 from cll.checkpoint.core import ConsistencyProof, InvalidArgumentError
 from cll.checkpoint.core import leaf_count as mmr_leaf_count
 from cll.checkpoint.core import peaks as mmr_peaks
-from cll.checkpoint.core import verify_consistency
 
 from .checkpoint_keys import (
     ALG_ED25519,
-    ALG_ML_DSA_87,
+    DIGEST_LEN,
+    HASH_BY_KID_LEN,
     KEY_HEADER,
     ML_DSA_SIZES,
+    log_hash_for_key,
     ml_dsa_public_key,
     ml_dsa_thumbprint,
 )
@@ -50,6 +50,8 @@ from .service import (
     CheckpointSignatureError,
     NotACheckpointError,
     checkpoint_statement_ids,
+    fold_peaks,
+    verify_consistency,
 )
 from .submitters import SubmitterAllowlist, is_observed_only
 
@@ -68,7 +70,6 @@ _HDR_KID = 4
 #: COSE protected-header label for `content_type` (RFC 9052 §3.1).
 _HDR_CONTENT_TYPE = 3
 
-_DIGEST_LEN = 32
 
 #: CLL names a log by the pair (iss, sub) and leaves ``sub`` free but constant per
 #: log. Three shapes keep the log key they have always had: ``iss`` and the pre-02
@@ -132,20 +133,14 @@ def _peek_unauthenticated_issuer(protected: dict) -> str | None:
     return iss if isinstance(iss, str) else None
 
 
-def _root_from_peaks(peak_hashes: list[bytes]) -> bytes:
+def _root_from_peaks(peak_hashes: list[bytes], hash_name: str = "sha256") -> bytes:
     """Right-to-left pairwise fold, no domain-separator byte -- reimplements
     ``capsule_emit.checkpoint.core.root_from_peaks`` exactly (same fold
-    order, same empty-MMR-is-32-zero-bytes convention) so a checkpoint's
+    order, same empty-MMR-is-zero-bytes convention) so a checkpoint's
     reconstructed ``root``/``prev_root`` match what the producer itself
-    computed, without capsule-anchor importing capsule-emit to get there."""
-    if not peak_hashes:
-        return bytes(_DIGEST_LEN)
-    hashes = list(peak_hashes)
-    while len(hashes) > 1:
-        right = hashes.pop()
-        left = hashes.pop()
-        hashes.append(hashlib.sha256(right + left).digest())
-    return hashes[0]
+    computed, without capsule-anchor importing capsule-emit to get there. The
+    hash is the log's: SHA-256, or SHA-384 for a CNSA 2.0 log (CLL -05)."""
+    return fold_peaks(hash_name, peak_hashes)
 
 
 def _loads_exact(raw: bytes):
@@ -167,19 +162,26 @@ def _expected_peaks(size: int) -> int:
 
 
 def _decode_commitment(
-    raw, *, what: str, size: int, native: bool, may_be_empty: bool = True
+    raw,
+    *,
+    what: str,
+    size: int,
+    native: bool,
+    may_be_empty: bool = True,
+    hash_name: str = "sha256",
 ) -> tuple[list[bytes], bool]:
     """Decode a ``commitment`` or ``prev_commitment`` claim of a log of ``size``
     nodes into its peak hashes, and say whether it used the CLL -04 encoding.
 
     -04 concatenates the 32-byte peaks, tallest first, with no prefix; the
     older form is a canonical CBOR array of them. A value whose length is
-    exactly 32 times the peaks of ``size`` is read as -04; anything else is read
+    exactly 32 times the peaks of ``size`` is read as -04 (48 for a SHA-384 log); anything else is read
     as the CBOR array. For a ``native`` log (not a foreign accumulator) the
     peak count must be the one a log of ``size`` has (-04 checks 3 and 4): the
     service compares folded roots, and a commitment with another number of
     peaks could fold to the root of a state it is not."""
     raw = bytes(raw)
+    width = DIGEST_LEN[hash_name]
     # The empty log's -04 commitment is zero length: no peaks to concatenate.
     expected = _expected_peaks(size) if native else None
     if not raw:
@@ -191,24 +193,24 @@ def _decode_commitment(
                 f"{what} is empty; a log of size {size} has {expected} peaks"
             )
         return peaks, expected == 0
-    if expected is not None and len(raw) == _DIGEST_LEN * expected:
-        return [raw[i : i + _DIGEST_LEN] for i in range(0, len(raw), _DIGEST_LEN)], True
+    if expected is not None and len(raw) == width * expected:
+        return [raw[i : i + width] for i in range(0, len(raw), width)], True
     try:
         peaks = cbor2.loads(raw)
         parse_error: Exception | None = None
     except Exception as exc:  # noqa: BLE001 -- funnel every decode failure through one named error
         peaks, parse_error = None, exc
     if not isinstance(peaks, list) or not all(
-        isinstance(p, (bytes, bytearray)) and len(p) == _DIGEST_LEN for p in peaks
+        isinstance(p, (bytes, bytearray)) and len(p) == width for p in peaks
     ):
-        if expected is not None and len(raw) % _DIGEST_LEN == 0:
+        if expected is not None and len(raw) % width == 0:
             # Concatenated node values, but not the number of them this size has.
             raise NotACheckpointError(
-                f"{what} has {len(raw) // _DIGEST_LEN} peaks; a log of size {size} has {expected}"
+                f"{what} has {len(raw) // width} peaks; a log of size {size} has {expected}"
             )
         if parse_error is not None:
             raise NotACheckpointError(f"{what} is not valid CBOR: {parse_error}") from parse_error
-        raise NotACheckpointError(f"{what} is not a CBOR array of 32-byte peak hashes")
+        raise NotACheckpointError(f"{what} is not a CBOR array of {width}-byte peak hashes")
     if expected is not None and len(peaks) != expected:
         raise NotACheckpointError(
             f"{what} has {len(peaks)} peaks; a log of size {size} has {expected}"
@@ -223,6 +225,7 @@ def _decode_wire_proof(
     mmr_size: int,
     old_peaks: list[bytes],
     new_peaks: list[bytes],
+    hash_name: str = "sha256",
 ) -> ConsistencyProof:
     """Decode and verify a CLL -04 ``consistency_proof`` (``bstr .cbor
     [tree-size-1, tree-size-2, consistency-paths, right-peaks]``) against the
@@ -240,7 +243,7 @@ def _decode_wire_proof(
 
     def _hashes(value: object) -> bool:
         return isinstance(value, list) and all(
-            isinstance(h, (bytes, bytearray)) and len(h) == _DIGEST_LEN for h in value
+            isinstance(h, (bytes, bytearray)) and len(h) == DIGEST_LEN[hash_name] for h in value
         )
 
     if (
@@ -276,7 +279,12 @@ def _decode_wire_proof(
     first_right = next(i for i, pos in enumerate(mmr_peaks(mmr_size)) if pos >= last_old) + 1
     if (
         not verify_consistency(
-            _root_from_peaks(old_peaks), prev_size, _root_from_peaks(new_peaks), mmr_size, proof
+            _root_from_peaks(old_peaks, hash_name),
+            prev_size,
+            _root_from_peaks(new_peaks, hash_name),
+            mmr_size,
+            proof,
+            hash_name,
         )
         or [bytes(h) for h in right_peaks] != new_peaks[first_right:]
     ):
@@ -319,16 +327,16 @@ def _decode_consistency_proof(raw: object) -> ConsistencyProof:
     if not isinstance(size_b, int) or isinstance(size_b, bool) or size_b < 0:
         raise NotACheckpointError("consistency_proof.size_b must be a non-negative integer")
     if not isinstance(old_peaks, list) or not all(
-        isinstance(p, (bytes, bytearray)) and len(p) == _DIGEST_LEN for p in old_peaks
+        isinstance(p, (bytes, bytearray)) and len(p) == DIGEST_LEN['sha256'] for p in old_peaks
     ):
         raise NotACheckpointError("consistency_proof.old_peaks must be an array of 32-byte hashes")
     if not isinstance(new_peaks, list) or not all(
-        isinstance(p, (bytes, bytearray)) and len(p) == _DIGEST_LEN for p in new_peaks
+        isinstance(p, (bytes, bytearray)) and len(p) == DIGEST_LEN['sha256'] for p in new_peaks
     ):
         raise NotACheckpointError("consistency_proof.new_peaks must be an array of 32-byte hashes")
     if not isinstance(witness, list) or not all(
         isinstance(w, list)
-        and all(isinstance(h, (bytes, bytearray)) and len(h) == _DIGEST_LEN for h in w)
+        and all(isinstance(h, (bytes, bytearray)) and len(h) == DIGEST_LEN['sha256'] for h in w)
         for w in witness
     ):
         raise NotACheckpointError(
@@ -418,9 +426,6 @@ def _resolve_verify_key(alg, kid: bytes, entry, submitted_key: bytes | None):
         except Exception as exc:  # noqa: BLE001 -- 32 arbitrary bytes always parse as SOME Ed25519 key, but stay defensive
             raise NotACheckpointError(f"kid is not a valid Ed25519 public key: {exc}") from exc
 
-    # A CNSA 2.0 kid is the SHA-384 thumbprint: say it is unsupported, not wrong.
-    if alg == ALG_ML_DSA_87 and len(kid) == 48:
-        raise NotACheckpointError("CNSA 2.0 profile not supported by this witness yet")
     if entry is not None:
         if entry.alg != alg:
             raise CheckpointSignatureError("this log's pinned key does not fit the statement's alg")
@@ -435,7 +440,9 @@ def _resolve_verify_key(alg, kid: bytes, entry, submitted_key: bytes | None):
         key = ml_dsa_public_key(alg, raw)
     except ValueError as exc:
         raise CheckpointSignatureError(f"the key does not fit the statement's alg: {exc}") from exc
-    if kid != ml_dsa_thumbprint(alg, raw):
+    # CLL -05: SHA-256 thumbprint by default, SHA-384 under the CNSA 2.0 profile (ML-DSA-87
+    # with a 48-byte kid); the kid's own width says which, and it must be that key's.
+    if kid != ml_dsa_thumbprint(alg, raw, HASH_BY_KID_LEN[len(kid)]):
         raise CheckpointSignatureError("kid is not the thumbprint of the key")
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -517,10 +524,17 @@ def parse_and_verify_checkpoint_cose(
             f"content_type is {content_type!r}, expected {CLL_CHECKPOINT_CONTENT_TYPE!r} "
             "or none -- not a CLL checkpoint statement"
         )
-    if kid is None or (len(kid) != _DIGEST_LEN and not (alg == ALG_ML_DSA_87 and len(kid) == 48)):
+    # 32 bytes (Ed25519 key or SHA-256 thumbprint), or 48 for the CNSA 2.0 profile's
+    # SHA-384 thumbprint (ML-DSA-87 only).
+    if kid is None or (
+        len(kid) != DIGEST_LEN["sha256"] and log_hash_for_key(alg, len(kid)) != "sha384"
+    ):
         raise NotACheckpointError(
-            "COSE checkpoint statement carries no 32-byte kid (label 4) -- cannot verify"
+            "COSE checkpoint statement carries no 32-byte kid (label 4), or 48-byte kid "
+            "with ML-DSA-87 -- cannot verify"
         )
+    # CLL -05: the kid's width names the hash of the whole log.
+    hash_name = log_hash_for_key(alg, len(kid))
 
     entry = allowlist.get(unauth_iss) if allowlist is not None and unauth_iss else None
     pubkey_pem, key_id, key_alg = _resolve_verify_key(alg, kid, entry, submitted_key)
@@ -598,14 +612,23 @@ def parse_and_verify_checkpoint_cose(
                 "prev_commitment byte strings and no consistency_proof"
             )
     new_peak_hashes, new_is_04 = _decode_commitment(
-        commitment, what="commitment", size=mmr_size, native=native, may_be_empty=mmr_size == 0
+        commitment,
+        what="commitment",
+        size=mmr_size,
+        native=native,
+        may_be_empty=mmr_size == 0,
+        hash_name=hash_name,
     )
-    root = _root_from_peaks(new_peak_hashes).hex()
+    root = _root_from_peaks(new_peak_hashes, hash_name).hex()
     if prev_commitment or (native and prev_size > 0):
         prev_peak_hashes, prev_is_04 = _decode_commitment(
-            prev_commitment, what="prev_commitment", size=prev_size, native=native
+            prev_commitment,
+            what="prev_commitment",
+            size=prev_size,
+            native=native,
+            hash_name=hash_name,
         )
-        prev_root = _root_from_peaks(prev_peak_hashes).hex()
+        prev_root = _root_from_peaks(prev_peak_hashes, hash_name).hex()
     else:
         prev_peak_hashes, prev_is_04, prev_root = [], False, ""
 
@@ -617,6 +640,13 @@ def parse_and_verify_checkpoint_cose(
     draft04 = native and (
         new_is_04 or prev_is_04 or isinstance(raw_proof, (bytes, bytearray))
     )
+    if hash_name == "sha384" and not draft04:
+        # An MMR_SHA384 log is new in CLL -05: it has only the -04 wire form, concatenated
+        # peaks and a bstr proof, never the older CBOR peak array.
+        raise NotACheckpointError(
+            "a CNSA 2.0 checkpoint (MMR_SHA384 log) has its commitments as concatenated "
+            "48-byte peaks"
+        )
     if draft04 and prev_size == 0 and (
         not isinstance(claims.get("prev_commitment"), (bytes, bytearray)) or claims["prev_commitment"]
     ):
@@ -677,6 +707,7 @@ def parse_and_verify_checkpoint_cose(
                 mmr_size=mmr_size,
                 old_peaks=prev_peak_hashes,
                 new_peaks=new_peak_hashes,
+                hash_name=hash_name,
             )
     elif raw_proof is not None:
         consistency_proof = _decode_consistency_proof(raw_proof)
@@ -730,7 +761,8 @@ def parse_and_verify_checkpoint_cose(
         )
     # The forms accepted only since #173 need text iss and sub (-03 check 1);
     # ``scitt_cose`` reads a byte string as text too, so look at the signed claims.
-    if (mmr_size == 0 or LOG_KEY_SEP in log_id) and not all(
+    # CLL -05 asks the same of every CNSA 2.0 checkpoint.
+    if (mmr_size == 0 or LOG_KEY_SEP in log_id or hash_name == "sha384") and not all(
         isinstance(parsed["claims"].get(label), str) for label in (CWT_ISS, CWT_SUB)
     ):
         raise NotACheckpointError("CWT iss and subject must be CBOR text strings")
@@ -745,6 +777,8 @@ def parse_and_verify_checkpoint_cose(
         "issuer": issuer,
         "mmr_size": mmr_size,
         "root": root,
+        # The log's hash, which the kid's width names (CLL -05); its width is the root's.
+        "hash": hash_name,
         "prev_size": prev_size,
         "prev_root": prev_root,
         # The key that was ACTUALLY checked: an Ed25519 key in hex (the pinned

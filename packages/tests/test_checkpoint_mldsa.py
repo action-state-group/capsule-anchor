@@ -278,7 +278,9 @@ def test_the_binding_survives_a_reopened_store(tmp_path, vector):
     assert reopened.checkpoint_owner_key(vector["log_id"]) == (vector["kid_hex"], vector["alg"])
 
 
-def test_a_cnsa2_checkpoint_is_refused_by_name(client):
+def test_a_48_byte_kid_that_is_not_the_keys_sha384_thumbprint_is_refused(client):
+    # CLL -05: the CNSA 2.0 kid is the SHA-384 thumbprint; a zero kid is not (the accepted
+    # profile is in test_checkpoint_cnsa.py).
     key = mldsa.MLDSA87PrivateKey.generate()
     statement = build_signed_statement(
         b"",
@@ -290,7 +292,7 @@ def test_a_cnsa2_checkpoint_is_refused_by_name(client):
         kid=bytes(48),
     )
     status, body = _post(client, statement, _key_header(key.public_key().public_bytes_raw().hex()))
-    assert (status, body["detail"]) == (400, "CNSA 2.0 profile not supported by this witness yet")
+    assert (status, body["detail"]) == (401, "kid is not the thumbprint of the key")
 
 
 def test_a_48_byte_kid_under_ml_dsa_65_is_not_called_cnsa2(client):

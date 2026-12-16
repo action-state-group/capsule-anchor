@@ -6,6 +6,17 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The witness accepts the CNSA 2.0 checkpoint profile of CLL -05 (#164).** An ML-DSA-87
+  checkpoint with a 48-byte SHA-384 thumbprint `kid` is witnessed over an MMR_SHA384 log: 48-byte
+  peaks, SHA-384 fold and consistency proof, `root` and `prev_root` of 96 hex characters. A
+  checkpoint that mixes the two hashes, or a `log_id` that changes its hash, is refused; a
+  producer that moves to the profile starts a new log. Tested against the CLL vectors at
+  checkpointed-local-log d8ecc1cb3 (`cll-03-signature-vectors`, `mmr-sha384-vectors`). A signed
+  read of such a log uses the SHA-384 thumbprint of the key. The receipt signing algorithm is
+  unchanged.
+
 ## [0.2.0] — 2026-12-15
 
 ### Upgrading from 0.1.8
