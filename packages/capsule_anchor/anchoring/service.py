@@ -2136,8 +2136,9 @@ class AnchorerService:
 
         Enrolled submitters carry a grade and are verified under their
         pinned key, which may be rotated, so they skip this. A tip whose
-        ``key_id`` is not a 32-byte key (the legacy ``mmr-checkpoint`` path
-        stores a self-asserted label) binds nothing. Caller holds
+        ``key_id`` is not a 32-byte key, or a 48-byte SHA-384 thumbprint
+        with ``key_alg`` -50 (the legacy ``mmr-checkpoint`` path stores a
+        self-asserted label), binds nothing. Caller holds
         ``self._lock``."""
         if cp.get("grade") is not None:
             return
@@ -2154,7 +2155,8 @@ class AnchorerService:
     def _extends(cp: dict, state: dict) -> bool:
         """Whether ``cp``'s ``prev_size``/``prev_root`` are ``state``. A zero-length
         ``prev_commitment`` at size 0 is parsed as ``prev_root`` "", while the
-        empty log's stored root is 32 zero bytes: those two are the same state.
+        empty log's stored root is zero bytes of the log's hash width (32, or 48
+        for a CNSA 2.0 log): those two are the same state.
         Any other ``prev_root`` must equal the stored one."""
         if cp["prev_size"] != state["mmr_size"]:
             return False
@@ -2229,9 +2231,11 @@ class AnchorerService:
             honest-looking (i.e. copied) ``prev_*`` fields -- the
             checkpoint's own signature covers the LIE, not the truth of the
             claim. Only an independently-checkable extension proof closes
-            that gap. The witness never builds trees itself here: this calls
-            the PURE, imported ``cll.checkpoint.core.verify_consistency``
-            function, never a capsule-anchor reimplementation of MMR math.
+            that gap. The witness never builds trees itself here: a SHA-256 log
+            calls the PURE, imported ``cll.checkpoint.core.verify_consistency``;
+            ``cll`` has no SHA-384 variant, so an MMR_SHA384 log (CNSA 2.0, CLL
+            -05) goes through the module's ``verify_consistency``, the same
+            math over SHA-384 (checked against the CLL vectors).
         """
         prev = self._bound_tip(cp)
         if prev is None:

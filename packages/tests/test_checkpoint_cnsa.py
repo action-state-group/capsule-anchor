@@ -365,21 +365,43 @@ def test_a_cnsa2_log_has_only_the_concatenated_form_and_a_strict_proof(client):
     assert client.get(f"/checkpoints/{log}").status_code == 404
 
 
-@pytest.mark.parametrize("first_hash", ["sha256", "sha384"])
-def test_an_enrolled_log_cannot_change_its_hash_in_either_direction(client, monkeypatch, first_hash):
-    """The width check runs before the proof policy and the empty-prev allowance; the policy is
-    off and the second statement restarts from prev_size 0, so only that check can refuse it."""
+@pytest.fixture()
+def client_without_proof_policy(monkeypatch):
+    """An app whose proof policy is off (read at construction), so only the width check can
+    refuse a hash change: nothing here is refused for a missing proof."""
     monkeypatch.setenv("CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF", "off")
+    monkeypatch.setattr(
+        router, "_POST_LIMITER", router._SlidingWindowLimiter(max_calls=1000, window_s=60.0)
+    )
+    yield TestClient(create_app())
+    configure_submitters(SubmitterAllowlist.from_list([]))
+
+
+@pytest.mark.parametrize("empty_start", [False, True], ids=["nonempty", "empty-log"])
+@pytest.mark.parametrize("first_hash", ["sha256", "sha384"])
+def test_an_enrolled_log_cannot_change_its_hash_in_either_direction(
+    client_without_proof_policy, first_hash, empty_start
+):
+    """Both orders, from a log with entries and from the empty log (whose zero-length prev_root
+    the continuity check lets through). The second statement restarts from prev_size 0."""
+    client = client_without_proof_policy
     key, public = _signer(), _public(_signer())
-    log = f"switch-{first_hash}"
+    log = f"switch-{first_hash}-{'empty' if empty_start else 'full'}"
     configure_submitters(
         SubmitterAllowlist.from_list(
             [{"log_id": log, "pubkey_hex": public.hex(), "accumulator": "native_mmr", "alg": "ML-DSA-87"}]
         )
     )
-    sha384 = _statement(key, log_id=log, size=11, new_peaks=VECTOR_MMR.peaks(11))
-    sha256 = _sha256_first(key, log)
-    first, other = (sha256, sha384) if first_hash == "sha256" else (sha384, sha256)
+    leaf = hashlib.sha256(b"leaf").digest()
+    statements = {
+        ("sha384", False): _statement(key, log_id=log, size=11, new_peaks=VECTOR_MMR.peaks(11)),
+        ("sha384", True): _statement(key, log_id=log, size=0, new_peaks=[]),
+        ("sha256", False): _statement(key, log_id=log, size=1, new_peaks=[leaf], hash_name="sha256"),
+        ("sha256", True): _statement(key, log_id=log, size=0, new_peaks=[], hash_name="sha256"),
+    }
+    other_hash = "sha384" if first_hash == "sha256" else "sha256"
+    first = statements[(first_hash, empty_start)]
+    other = statements[(other_hash, False)]
     assert _post(client, first, None)[0] == 200
     status, body = _post(client, other, None)
     assert status == 409, body
@@ -447,3 +469,29 @@ def test_the_binding_survives_a_reopened_store(tmp_path):
     )
     owner = AnchorerService(db_path=path).checkpoint_owner_key("cnsa-reopen")
     assert owner == (ml_dsa_thumbprint(-50, public, "sha384").hex(), -50)
+
+
+@pytest.mark.parametrize("claim", ["iss", "sub"])
+def test_a_cnsa2_checkpoint_needs_text_string_iss_and_sub(client, claim):
+    key, public = _signer(), _public(_signer())
+    claims = {
+        "kind": "cll-checkpoint",
+        "log_size": 11,
+        "commitment": b"".join(VECTOR_MMR.peaks(11)),
+        "prev_size": 0,
+        "prev_commitment": b"",
+        "issued_at": "2026-12-16T00:00:00Z",
+    }
+    names = {"iss": "text-claims", "sub": "text-claims"}
+    names[claim] = names[claim].encode()
+    statement = build_signed_statement(
+        cbor2.dumps(claims, canonical=True),
+        alg="ML-DSA-87",
+        private_key_pem=key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()),
+        issuer=names["iss"],
+        subject=names["sub"],
+        content_type=_CONTENT_TYPE,
+        kid=ml_dsa_thumbprint(-50, public, "sha384"),
+    )
+    status, body = _post(client, statement, public)
+    assert status == 400 and "text strings" in json.dumps(body), body

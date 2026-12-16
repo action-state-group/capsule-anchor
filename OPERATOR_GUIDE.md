@@ -82,7 +82,8 @@ that publication for the checkpoint paths.
    48 bytes (CNSA 2.0) an MMR_SHA384 log, with 48-byte peaks, a SHA-384 fold and consistency
    proof, and a commitment only in the concatenated-peaks form. A checkpoint that mixes the
    two hashes is refused (400), and so is one for a `log_id` whose last accepted checkpoint is
-   over the other hash (409): a producer that moves to the CNSA 2.0 profile starts a new log
+   over the other hash (409 for an enrolled `log_id`; 403 `log_key_mismatch` for an unenrolled
+   one, whose `kid` changes with the hash): a producer that moves to the CNSA 2.0 profile starts a new log
    with a new `log_id`.
 3. **Consistency.** For a `log_id` this witness already knows, a checkpoint that carries a
    `consistency_proof` must (a) name, as `prev_size`/`prev_root`, exactly the size and root

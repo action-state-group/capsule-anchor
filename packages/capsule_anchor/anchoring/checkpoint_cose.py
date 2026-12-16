@@ -761,7 +761,8 @@ def parse_and_verify_checkpoint_cose(
         )
     # The forms accepted only since #173 need text iss and sub (-03 check 1);
     # ``scitt_cose`` reads a byte string as text too, so look at the signed claims.
-    if (mmr_size == 0 or LOG_KEY_SEP in log_id) and not all(
+    # CLL -05 asks the same of every CNSA 2.0 checkpoint.
+    if (mmr_size == 0 or LOG_KEY_SEP in log_id or hash_name == "sha384") and not all(
         isinstance(parsed["claims"].get(label), str) for label in (CWT_ISS, CWT_SUB)
     ):
         raise NotACheckpointError("CWT iss and subject must be CBOR text strings")
