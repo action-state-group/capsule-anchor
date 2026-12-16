@@ -390,7 +390,7 @@ unchanged behavior. `entry_hash` doubles as the CT leaf preimage hex
 whichever scheme minted that entry — historical leaves keep the scheme they were minted
 with; only new registrations of a parseable COSE_Sign1 move to `sig_structure`.
 
-In short, for a registered COSE_Sign1 statement:
+In short, for an entry whose `entry_hash_scheme` is `sig_structure`:
 
 ```text
 entry = SHA-256(Sig_structure)          # RFC 9052 section 4.4, signature excluded
