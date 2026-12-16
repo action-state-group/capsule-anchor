@@ -390,6 +390,21 @@ unchanged behavior. `entry_hash` doubles as the CT leaf preimage hex
 whichever scheme minted that entry — historical leaves keep the scheme they were minted
 with; only new registrations of a parseable COSE_Sign1 move to `sig_structure`.
 
+In short, for an entry whose `entry_hash_scheme` is `sig_structure`:
+
+```text
+entry = SHA-256(Sig_structure)          # RFC 9052 section 4.4, signature excluded
+leaf  = SHA-256(0x00 || entry)          # RFC 9162 leaf hash; the Receipt's inclusion proof is over this leaf
+```
+
+**Receipt signature algorithm.** Receipts are signed with Ed25519 and carry COSE `alg` -8
+(EdDSA) in the protected header. RFC 9864 deprecates -8 for Ed25519 in favor of -19
+([issue #92](https://github.com/action-state-group/capsule-anchor/issues/92)). The witness
+moves to -19 only after the verifiers that read these Receipts accept -19 beside -8 and have
+released, so -8 stays until then. A Receipt already issued with -8 keeps verifying after the
+move. The release note of the release that switches the witness to -19 tells users to upgrade
+`capsulectl` first. This concerns Receipts only.
+
 **Limits on `sub`.** A statement whose CWT `sub` is over 1024 bytes of UTF-8, or contains U+0000
 (NUL), is refused (400) and nothing is written: the `sub` is indexed for
 `GET /transparency/statements?subject=`. A statement registered before these limits still
