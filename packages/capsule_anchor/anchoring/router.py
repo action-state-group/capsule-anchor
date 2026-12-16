@@ -252,7 +252,9 @@ def _read_key(entry, owner, key_headers: list[str]) -> tuple[bytes | None, int |
     key_id, alg = owner
     if alg is None:
         return (bytes.fromhex(key_id), None) if sent is None else (None, None)
-    if sent is None or ml_dsa_thumbprint(alg, sent).hex() != key_id:
+    # The stored kid's width names the log's hash: 48 bytes is the CNSA 2.0 SHA-384 thumbprint.
+    hash_name = "sha384" if len(key_id) == 96 else "sha256"
+    if sent is None or ml_dsa_thumbprint(alg, sent, hash_name).hex() != key_id:
         return None, None
     return sent, alg
 

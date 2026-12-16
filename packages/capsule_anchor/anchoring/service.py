@@ -47,7 +47,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import cbor2
-from cll.checkpoint.core import verify_consistency
+from cll.checkpoint.core import height_at
+from cll.checkpoint.core import peaks as _mmr_peaks
+from cll.checkpoint.core import verify_consistency as _verify_consistency_sha256
 from pydantic import BaseModel
 from scitt_cose.statement import CWT_SUB, HDR_CWT_CLAIMS
 
@@ -441,6 +443,107 @@ MAX_LOG_KEY_BYTES = 1024
 MAX_STATEMENT_SUB_BYTES = 1024
 
 
+# -- hash-parametrised peak fold and consistency check (CLL -05) -----------------------------
+# ``cll.checkpoint.core`` folds and verifies SHA-256 logs only. CLL -05's CNSA 2.0
+# profile makes the log an MMR_SHA384 log, whose nodes are 48 bytes and hashed with
+# SHA-384, so the witness carries the same math for that one hash. SHA-256 logs still go
+# through the imported CLL function unchanged.
+
+_NODE_SIZE = {"sha256": 32, "sha384": 48}
+
+
+def fold_peaks(hash_name: str, peak_hashes: list[bytes]) -> bytes:
+    """Right-to-left pairwise fold of a commitment's peaks, no domain separator:
+    the witness's single comparable root. The empty log is ``node size`` zero bytes."""
+    if not peak_hashes:
+        return bytes(_NODE_SIZE[hash_name])
+    hashes = list(peak_hashes)
+    while len(hashes) > 1:
+        right = hashes.pop()
+        left = hashes.pop()
+        hashes.append(hashlib.new(hash_name, right + left).digest())
+    return hashes[0]
+
+
+def _containing_peak(pos: int, peak_positions: list[int]) -> int:
+    for i, peak_pos in enumerate(peak_positions):
+        if peak_pos - (2 ** (height_at(peak_pos) + 1) - 1) < pos <= peak_pos:
+            return i
+    return -1
+
+
+def _path_to_peak(root_pos: int, height: int, target_pos: int) -> list[tuple[bool, int]]:
+    """Bottom-up ``(target_is_right, parent_pos)`` from ``target_pos`` to the mountain
+    root ``root_pos`` (a node at ``target_pos`` that is already the root has no steps)."""
+    top_down: list[tuple[bool, int]] = []
+    cur_root, cur_height = root_pos, height
+    while cur_height > 0 and cur_root != target_pos:
+        left_child = cur_root - 2**cur_height
+        if target_pos <= left_child:
+            top_down.append((False, cur_root))
+            cur_root = left_child
+        else:
+            top_down.append((True, cur_root))
+            cur_root = cur_root - 1
+        cur_height -= 1
+    top_down.reverse()
+    return top_down
+
+
+def verify_consistency(
+    root_a: bytes, size_a: int, root_b: bytes, size_b: int, proof, hash_name: str = "sha256"
+) -> bool:
+    """CLL ``verify_consistency`` for a log whose hash is ``hash_name``: each old peak is
+    carried into the new peak that contains it with ``interior = H(be64(pos + 1) || left
+    || right)`` and both folded roots must match. False for any malformed input."""
+    if hash_name == "sha256":
+        return _verify_consistency_sha256(root_a, size_a, root_b, size_b, proof)
+    size = _NODE_SIZE[hash_name]
+    try:
+        if len(root_a) != size or len(root_b) != size:
+            return False
+        if proof is None or proof.v != 1 or proof.kind != "consistency":
+            return False
+        if proof.size_a != size_a or proof.size_b != size_b or not 0 <= size_a <= size_b:
+            return False
+        old_positions, new_positions = _mmr_peaks(size_a), _mmr_peaks(size_b)
+        if (
+            len(proof.old_peaks) != len(old_positions)
+            or len(proof.new_peaks) != len(new_positions)
+            or len(proof.witness) != len(old_positions)
+        ):
+            return False
+
+        def digest(value: str) -> bytes:
+            raw = bytes.fromhex(value)
+            if len(raw) != size:
+                raise ValueError("wrong digest width")
+            return raw
+
+        old_peaks = [digest(h) for h in proof.old_peaks]
+        new_peaks = [digest(h) for h in proof.new_peaks]
+        if fold_peaks(hash_name, old_peaks) != root_a or fold_peaks(hash_name, new_peaks) != root_b:
+            return False
+        for i, pos in enumerate(old_positions):
+            j = _containing_peak(pos, new_positions)
+            if j == -1:
+                return False
+            path = _path_to_peak(new_positions[j], height_at(new_positions[j]), pos)
+            siblings = proof.witness[i]
+            if len(siblings) != len(path):
+                return False
+            acc = old_peaks[i]
+            for (target_is_right, parent_pos), sibling in zip(path, siblings, strict=True):
+                sib = digest(sibling)
+                left, right = (sib, acc) if target_is_right else (acc, sib)
+                acc = hashlib.new(hash_name, (parent_pos + 1).to_bytes(8, "big") + left + right).digest()
+            if acc != new_peaks[j]:
+                return False
+        return True
+    except Exception:  # noqa: BLE001 -- any malformed proof is simply not a proof
+        return False
+
+
 class SubjectRefusedError(ValueError):
     """A Signed Statement's CWT ``sub`` cannot be indexed (400)."""
 
@@ -514,10 +617,14 @@ class ConsistencyProofRequiredError(ContinuityMismatchError):
     code = "consistency_proof_required"
 
 
-def _is_raw_key_hex(value: str) -> bool:
+def _is_raw_key_hex(value: str, key_alg: int | None = None) -> bool:
     """A stored ``key_id`` of 32 bytes in hex, as the COSE path stores it (an
-    Ed25519 key, or an ML-DSA key's thumbprint), not a self-asserted label."""
-    return len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+    Ed25519 key, or an ML-DSA key's thumbprint), not a self-asserted label. The
+    CNSA 2.0 profile's 48-byte SHA-384 thumbprint counts only with ``key_alg`` -50:
+    a 96-hex legacy label carries no ``key_alg`` and binds nothing."""
+    if not all(c in "0123456789abcdef" for c in value):
+        return False
+    return len(value) == 64 or (len(value) == 96 and key_alg == -50)
 
 
 class LogKeyMismatchError(RollbackError):
@@ -881,7 +988,8 @@ def receipt_rules() -> dict:
                     "which therefore shows in the public read of a log; mmr_size: claims log_size; prev_size: claims prev_size; root: lowercase hex of the "
                     "fold of claims commitment; prev_root: the same over claims prev_commitment (see fold); key_id: for Ed25519 (alg -8, -19) lowercase hex of the raw 32-byte key the signature was "
                     "checked under (an enrolled log's pinned key, else the kid), and for ML-DSA (-49, -50) of the "
-                    "kid, the SHA-256 thumbprint of the key (RFC 9679, RFC 9964), so key_id alone does not say which of "
+                    "kid, the SHA-256 thumbprint of the key (RFC 9679, RFC 9964; the SHA-384 thumbprint, 96 hex characters, for an ML-DSA-87 "
+                    "statement of the CNSA 2.0 profile, whose log is an MMR_SHA384 log), so key_id alone does not say which of "
                     "the two it is: read the statement's alg; timestamp: claims issued_at as "
                     "given"
                 ),
@@ -895,7 +1003,11 @@ def receipt_rules() -> dict:
                     "concatenated, tallest first, with no length prefix: split it into 32-byte peaks and "
                     "fold them the same way. The empty log (log_size 0) has a zero-length commitment, "
                     "whose root is 32 zero bytes. An absent or empty "
-                    "prev_commitment byte string gives prev_root \"\""
+                    "prev_commitment byte string gives prev_root \"\". A statement of the CNSA 2.0 profile (ML-DSA-87 with "
+                    "a 48-byte kid) is over an MMR_SHA384 log: its peaks are 48 bytes, it uses only the concatenated "
+                    "form, the fold uses SHA-384 in place of SHA-256, the empty log's root is 48 zero bytes, and "
+                    "root and prev_root are 96 hex characters. A log has one hash: a checkpoint that mixes the two "
+                    "is refused"
                 ),
                 "from_json": "the nine fields under the names the log's enrollment maps; root and prev_root "
                 "lowercased",
@@ -2008,7 +2120,9 @@ class AnchorerService:
         the next verified checkpoint is graded first-seen and binds its own
         key. Caller holds ``self._lock``."""
         tip = self._store.get_checkpoint_witness(cp["log_id"])
-        if tip is not None and cp.get("grade") is None and not _is_raw_key_hex(tip["key_id"]):
+        if tip is not None and cp.get("grade") is None and not _is_raw_key_hex(
+            tip["key_id"], tip.get("key_alg")
+        ):
             return None
         return tip
 
@@ -2123,6 +2237,18 @@ class AnchorerService:
         if prev is None:
             return CONTINUITY_GRADE_FIRST_SEEN
 
+        # One hash per log (CLL -05): a root of the other width belongs to a log of the
+        # other hash, which is a new log, whatever the proof policy or an empty prev says.
+        if len(prev["mmr_root"]) != len(cp["root"]):
+            raise ContinuityMismatchError(
+                f"checkpoint for log_id={cp['log_id']!r} is over a "
+                f"{len(cp['root']) // 2}-byte hash but this witness's last-accepted "
+                f"checkpoint is over a {len(prev['mmr_root']) // 2}-byte one -- a log has one "
+                "hash; a producer that changes it must start a NEW log_id",
+                last_accepted_mmr_size=prev["mmr_size"],
+                last_accepted_root=prev["mmr_root"],
+            )
+
         proof = cp.get("consistency_proof")
         # CLL -04: a checkpoint whose log did not grow has no proof to carry;
         # it is continuity-checked when its prev equals the state (the parser
@@ -2153,6 +2279,7 @@ class AnchorerService:
             bytes.fromhex(cp["root"]),
             cp["mmr_size"],
             proof,
+            cp.get("hash", "sha256"),
         ):
             raise ContinuityMismatchError(
                 f"checkpoint for log_id={cp['log_id']!r} consistency_proof does not bridge "
@@ -2376,7 +2503,7 @@ class AnchorerService:
         checkpoint for ``log_id``. Enrolled log ids use their pinned key
         instead (``submitters.py``), never this."""
         tip = self._store.get_checkpoint_witness(log_id)
-        if tip is None or not _is_raw_key_hex(tip["key_id"]):
+        if tip is None or not _is_raw_key_hex(tip["key_id"], tip.get("key_alg")):
             return None
         return tip["key_id"], tip.get("key_alg")
 
