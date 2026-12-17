@@ -34,7 +34,7 @@ def test_v1_digest_entry_hash_is_sha256_of_raw_bytes(client):
 
 
 def test_v1_digest_receipt_is_cose_sign1(client):
-    """Receipt must be a COSE_Sign1 (CBOR tag 18) with alg=-8 (EdDSA) and vds=1 (RFC9162)."""
+    """Receipt must be a COSE_Sign1 (CBOR tag 18) with alg=-19 (Ed25519) and vds=1 (RFC9162)."""
     resp = client.post("/v1/digest", json={"capsule_id": DIGEST_64})
     receipt_raw = base64.b64decode(resp.json()["receipt_b64"])
     tag = cbor2.loads(receipt_raw)
@@ -42,7 +42,7 @@ def test_v1_digest_receipt_is_cose_sign1(client):
     protected_bytes, unprotected, payload, _sig = tag.value
     assert payload is None  # detached payload
     protected = cbor2.loads(protected_bytes)
-    assert protected[1] == -8   # alg = EdDSA
+    assert protected[1] == -19  # alg = Ed25519 (RFC 9864)
     assert protected[395] == 1  # vds = RFC9162_SHA256
     # Inclusion proof present in unprotected map
     vdp = unprotected.get(396, {})

@@ -106,8 +106,8 @@ _LOG_KIND_SCITT = "scitt_statement"
 # Wire shape produced (draft-ietf-cose-merkle-tree-proofs-18):
 #   COSE_Sign1 = Tag(18, [protected_bstr, unprotected_map, payload, signature])
 #   protected map (then bstr-wrapped) =
-#       {1: -8, 395: 1, 15: {6: iat}, [-65537: grade], [-65538: continuity]}
-#       1   = alg  -> -8  (EdDSA / Ed25519)
+#       {1: -19, 395: 1, 15: {6: iat}, [-65537: grade], [-65538: continuity]}
+#       1   = alg  -> -19 (Ed25519, RFC 9864; receipts issued before the switch carry -8)
 #       395 = vds  ->  1  (RFC9162_SHA256 verifiable-data-structure)
 #       15  = CWT claims map (RFC 9597 label 15), always present: {6: iat}
 #             where 6 is the RFC 8392 §3.1.6 "iat" claim (an untagged
@@ -147,7 +147,7 @@ _LOG_KIND_SCITT = "scitt_statement"
 # different witness time or grade without invalidating the signature.
 # ``grade`` and ``continuity`` are OPTIONAL (``None`` omits the key entirely).
 _COSE_ALG_LABEL = 1          # protected: algorithm
-_COSE_ALG_EDDSA = -8         # EdDSA (Ed25519)
+_COSE_ALG_EDDSA = -19        # Ed25519 (RFC 9864); -8 is the deprecated EdDSA code point older receipts carry
 _COSE_VDS_LABEL = 395        # protected: verifiable-data-structure (vds)
 _COSE_VDS_RFC9162_SHA256 = 1
 _COSE_VDP_LABEL = 396        # unprotected: verifiable-data-proofs (vdp)
@@ -1015,7 +1015,7 @@ def receipt_rules() -> dict:
         },
         "leaf": "SHA-256(0x00 || entry) over the 32-byte entry: the RFC 9162 Section 2.1.1 leaf hash",
         "protected_header": {
-            "alg": f"{_COSE_ALG_LABEL}: {_COSE_ALG_EDDSA} (EdDSA, Ed25519)",
+            "alg": f"{_COSE_ALG_LABEL}: {_COSE_ALG_EDDSA} (Ed25519, RFC 9864; Receipts issued before the switch carry -8)",
             "vds": f"{_COSE_VDS_LABEL}: {_COSE_VDS_RFC9162_SHA256}",
             "kid": f"{_COSE_KID_LABEL}: the UTF-8 bytes of key.key_id",
             "cwt_claims": f"{HDR_CWT_CLAIMS}: {{{_CWT_ISS}: iss, {_CWT_SUB}: sub, {_CWT_IAT}: iat}} (RFC 9943 "

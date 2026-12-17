@@ -61,8 +61,8 @@ _PROBLEMS = {
 }
 
 # COSE Key common parameters and the OKP / Ed25519 values (RFC 9052 s7, RFC 9053 s7).
-_KTY, _KID, _ALG = 1, 2, 3
-_OKP, _EDDSA = 1, -8
+_KTY, _KID = 1, 2
+_OKP = 1
 _CRV, _X = -1, -2
 _ED25519 = 6
 _NO_KID = object()  # a protected header without the kid label
@@ -105,10 +105,12 @@ def load_retired_keys(path: str | None = None) -> list[_Key]:
 
 
 def _cose_key(key: _Key) -> dict:
+    # No alg (3): the label is optional, and a COSE_Key that names one verifies only that
+    # algorithm (RFC 9052 s7.1), so naming either -8 or -19 would stop it verifying the other
+    # generation of Receipts this witness has issued.
     return {
         _KTY: _OKP,
         _KID: key.kid.encode("utf-8"),
-        _ALG: _EDDSA,
         _CRV: _ED25519,
         _X: key.public_key,
     }

@@ -6,6 +6,15 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Receipts are signed with COSE alg -19 (Ed25519, RFC 9864) instead of -8 (#92).** Upgrade
+  `capsulectl` first: a verifier that does not accept -19 refuses the new Receipts. The verifiers
+  that read them accept -19 from agent-action-capsule go v0.31.0, checkpointed-local-log go v0.9.0
+  and `capsulectl` v0.1.16 (capsule-evidence core v0.1.18). Receipts issued before this release
+  carry -8 and keep verifying. The COSE Keys at `/.well-known/scitt-keys` no longer name an `alg`,
+  so one key verifies both generations.
+
 ### Added
 
 - **The witness accepts the CNSA 2.0 checkpoint profile of CLL -05 (#164).** An ML-DSA-87
