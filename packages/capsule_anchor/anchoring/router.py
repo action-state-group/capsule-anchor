@@ -758,6 +758,9 @@ def get_router() -> APIRouter:
         the key_id a relying party sees on a JSON ``Signature`` object: an STH,
         an ``/anchor/anchor`` receipt, a transparency-log entry).
 
+        (An ML-DSA Receipt, issued only on request or for a CNSA 2.0 checkpoint, names its own key
+        by the raw COSE Key Thumbprint as ``kid``; that key is in ``/.well-known/scitt-keys``.)
+
         A COSE Receipt names the same ``key_id`` in its protected ``kid`` (4)
         since capsule-anchor#104 (RFC 9943 Section 6); receipts issued before
         that carry no ``kid``. Either way a relying party takes the key itself
@@ -1021,6 +1024,8 @@ def get_router() -> APIRouter:
             raise HTTPException(
                 status_code=409, detail={"error": str(exc), "code": exc.code}
             ) from exc
+        except (ReceiptAlgError, ReceiptKeyUnavailableError, ReceiptReissueError) as exc:
+            raise receipt_alg_http_error(exc) from exc
         if earlier is not None:
             return _stamp_response(earlier)
         try:

@@ -44,7 +44,7 @@ from dataclasses import dataclass
 import cbor2
 from fastapi import APIRouter, Request, Response
 
-from .checkpoint_keys import ML_DSA_SIZES
+from .checkpoint_keys import ML_DSA_SIZES, ml_dsa_thumbprint
 from .router import get_service
 from .service import ReceiptReissueError, _decode_cose_sign1
 from .store import StoreUnavailable, WriterBusy
@@ -121,6 +121,10 @@ def load_retired_keys(path: str | None = None) -> list[_Key]:
             sizes = ML_DSA_SIZES.get(alg)
             if sizes is None or len(pub) != sizes[0] or not kid_raw:
                 raise ValueError(f"{RETIRED_KEYS_ENV}: bad entry {item!r}")
+            # The kid a Receipt carries is the key's thumbprint: a typo here would leave the
+            # entry matching nothing, so a withdrawn key would silently keep being served.
+            if kid_raw not in (ml_dsa_thumbprint(alg, pub), ml_dsa_thumbprint(alg, pub, "sha384")):
+                raise ValueError(f"{RETIRED_KEYS_ENV}: kid_hex is not the key's COSE Key Thumbprint: {item!r}")
         elif not isinstance(kid, str) or not kid or len(pub) != 32:
             raise ValueError(f"{RETIRED_KEYS_ENV}: bad entry {item!r}")
         if not isinstance(withdrawn, bool):

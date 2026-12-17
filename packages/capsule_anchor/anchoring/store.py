@@ -149,7 +149,7 @@ class InMemoryLogStore:
         return self._log[log_index] if 0 <= log_index < len(self._log) else None
 
     _ROLLBACK_FIELDS = (
-        "_log", "_roots", "_capsule_ids", "_statements", "_statement_origin", "_subject_index",
+        "_log", "_roots", "_capsule_ids", "_statements", "_statement_origin", "_alt_receipts", "_subject_index",
         "_checkpoint_witnesses", "_checkpoint_records", "_checkpoint_statements",
         "_checkpoint_equivocations", "_latest_sth", "_latest_sth_key", "_sth_history",
     )
@@ -274,9 +274,13 @@ class InMemoryLogStore:
             del self._alt_receipts[key]
         return len(stale)
 
-    def put_alt_receipt(self, entry_hash: str, alg: int, receipt: bytes) -> bytes:
+    def put_alt_receipt(self, entry_hash: str, alg: int, receipt: bytes) -> bytes | None:
         """Keep ``receipt`` as the Receipt of ``entry_hash`` signed under COSE ``alg`` and
-        return the one held: first write wins, so a concurrent writer's bytes are the answer."""
+        return the one held: first write wins, so a concurrent writer's bytes are the answer.
+        ``None``, storing nothing, when ``entry_hash`` has no Receipt row (pruned meanwhile), so
+        no alternative outlives the row it belongs to."""
+        if entry_hash not in self._statements:
+            return None
         return self._alt_receipts.setdefault((entry_hash, alg), receipt)
 
     def get_alt_receipt(self, entry_hash: str, alg: int) -> bytes | None:
@@ -1023,18 +1027,19 @@ class SqliteLogStore:
             )
             return deleted
 
-    def put_alt_receipt(self, entry_hash: str, alg: int, receipt: bytes) -> bytes:
+    def put_alt_receipt(self, entry_hash: str, alg: int, receipt: bytes) -> bytes | None:
         """See InMemoryLogStore.put_alt_receipt."""
         with self._lock, self._tx():
             self._conn.execute(
-                "INSERT OR IGNORE INTO alt_receipts (entry_hash, alg, receipt) VALUES (?, ?, ?)",
-                (entry_hash, alg, receipt),
+                "INSERT OR IGNORE INTO alt_receipts (entry_hash, alg, receipt) "
+                "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM submitted_statements WHERE entry_hash = ?)",
+                (entry_hash, alg, receipt, entry_hash),
             )
             row = self._conn.execute(
                 "SELECT receipt FROM alt_receipts WHERE entry_hash = ? AND alg = ?",
                 (entry_hash, alg),
             ).fetchone()
-        return bytes(row[0])
+        return None if row is None else bytes(row[0])
 
     def get_alt_receipt(self, entry_hash: str, alg: int) -> bytes | None:
         with self._lock:
@@ -2094,13 +2099,16 @@ class PostgresLogStore:
             self._transact(_run)
         return outcome["deleted"]
 
-    def put_alt_receipt(self, entry_hash: str, alg: int, receipt: bytes) -> bytes:
-        """See InMemoryLogStore.put_alt_receipt."""
+    def put_alt_receipt(self, entry_hash: str, alg: int, receipt: bytes) -> bytes | None:
+        """See InMemoryLogStore.put_alt_receipt. The insert is conditional on the Receipt row
+        still existing, in the one statement, so a prune on another instance never leaves an
+        alternative behind."""
         def _run() -> None:
             self._conn.execute(
-                "INSERT INTO alt_receipts (entry_hash, alg, receipt) VALUES (%s, %s, %s) "
+                "INSERT INTO alt_receipts (entry_hash, alg, receipt) "
+                "SELECT %s, %s, %s WHERE EXISTS (SELECT 1 FROM submitted_statements WHERE entry_hash = %s) "
                 "ON CONFLICT (entry_hash, alg) DO NOTHING",
-                (entry_hash, alg, receipt),
+                (entry_hash, alg, receipt, entry_hash),
             )
 
         with self._lock:
@@ -2109,7 +2117,7 @@ class PostgresLogStore:
                 "SELECT receipt FROM alt_receipts WHERE entry_hash = %s AND alg = %s",
                 (entry_hash, alg),
             ).fetchone()
-        return bytes(row[0])
+        return None if row is None else bytes(row[0])
 
     def get_alt_receipt(self, entry_hash: str, alg: int) -> bytes | None:
         with self._lock:

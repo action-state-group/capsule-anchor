@@ -252,6 +252,10 @@ def load_mldsa_receipt_keys(env: dict[str, str] | None = None) -> dict[int, MLDS
         path = (e.get(file_env) or "").strip()
         if not seed and path:
             seed = Path(path).read_text(encoding="ascii").strip()
+            if not seed:
+                # Configured but empty (a secret mounted before it has a value): fail startup
+                # rather than run without the key the operator named.
+                raise ValueError(f"{file_env}: {path} is empty")
         if seed:
             keys[alg] = _mldsa_key(alg, seed)
     return keys

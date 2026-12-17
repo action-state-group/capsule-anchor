@@ -1041,7 +1041,8 @@ def receipt_rules() -> dict:
             "alg": f"{_COSE_ALG_LABEL}: {_COSE_ALG_EDDSA} (Ed25519, RFC 9864; Receipts issued before the switch carry -8), "
             f"or {_COSE_ALG_ML_DSA_65} (ML-DSA-65) or {_COSE_ALG_ML_DSA_87} (ML-DSA-87) as the ml_dsa rule says",
             "vds": f"{_COSE_VDS_LABEL}: {_COSE_VDS_RFC9162_SHA256}",
-            "kid": f"{_COSE_KID_LABEL}: the UTF-8 bytes of key.key_id",
+            "kid": f"{_COSE_KID_LABEL}: for an Ed25519 Receipt the UTF-8 bytes of key.key_id; for an ML-DSA Receipt "
+            "the raw COSE Key Thumbprint of its key (the ml_dsa rule)",
             "cwt_claims": f"{HDR_CWT_CLAIMS}: {{{_CWT_ISS}: iss, {_CWT_SUB}: sub, {_CWT_IAT}: iat}} (RFC 9943 "
             "Section 6); iss is key.receipt_issuer, sub is the statement's own CWT sub or else its "
             "entry_hash, iat is this service's clock at registration",
@@ -2504,6 +2505,15 @@ class AnchorerService:
                 "this checkpoint statement was already registered; its receipt is no longer held"
             )
         receipt_bytes, leaf_index, tree_size = cached
+        # A CNSA 2.0 log's Receipt is ML-DSA-87 (capsule-anchor#201); one registered before this
+        # witness signed those is answered with a new ML-DSA-87 Receipt over its leaf, as a plain
+        # resubmission is. The log's key is the one its stored tip is bound to.
+        tip = self._store.get_checkpoint_witness(prior["log_id"])
+        if tip is not None and tip.get("key_alg") == _COSE_ALG_ML_DSA_87 and len(tip["key_id"]) == 96:
+            want = self._resolve_receipt_alg(None, {"key_alg": tip["key_alg"], "key_id": tip["key_id"]})
+            receipt_bytes = self._receipt_in_alg(
+                prior["cache_key"], prior["entry_hash"], receipt_bytes, leaf_index, tree_size, want
+            )
         return StatementRegistration(
             receipt=receipt_bytes,
             entry_hash=prior["entry_hash"],
@@ -2653,9 +2663,13 @@ class AnchorerService:
         held = self._store.get_alt_receipt(store_key, alg)
         if held is not None:
             return held
-        return self._store.put_alt_receipt(
+        stored = self._store.put_alt_receipt(
             store_key, alg, self._resign_receipt(entry_hash, receipt, leaf_index, tree_size, alg)
         )
+        if stored is None:
+            # The Receipt row this one belongs to was pruned (retention) since it was read.
+            raise ReceiptReissueError("the registration's Receipt is no longer held; retry")
+        return stored
 
     def _resign_receipt(
         self, entry_hash: str, receipt: bytes, leaf_index: int, tree_size: int, alg: int
@@ -2685,7 +2699,10 @@ class AnchorerService:
                 grade=protected.get(_COSE_GRADE_LABEL),
                 continuity=(continuity[0], continuity[1]) if continuity is not None else None,
                 iss=self.receipt_issuer,
-                sub=claims.get(_CWT_SUB),
+                # A Receipt from before capsule-anchor#104 has no sub; an ML-DSA Receipt is new
+                # and takes the entry-hash fallback RFC 9943 Section 6 needs, as a first
+                # registration does. An Ed25519 re-issue keeps what was issued.
+                sub=claims.get(_CWT_SUB) or (entry_hash if alg not in _ED25519_ALGS else None),
                 kid=kid,
                 alg=alg,
             )

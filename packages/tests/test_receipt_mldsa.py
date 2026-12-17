@@ -10,13 +10,14 @@ and CLL -04 "Key identifier").
 from __future__ import annotations
 
 import base64
+import dataclasses
+import hashlib
 import json
 from pathlib import Path
 
 import cbor2
 import pytest
 from capsule_anchor.anchoring import router
-from capsule_anchor.anchoring.checkpoint_keys import ml_dsa_thumbprint
 from capsule_anchor.anchoring.router import configure_submitters
 from capsule_anchor.anchoring.scrapi import RETIRED_KEYS_ENV
 from capsule_anchor.anchoring.service import AnchorerService
@@ -44,6 +45,17 @@ VECTORS = json.loads(
 RFC9964_KIDS = json.loads(
     (Path(__file__).parent / "vectors" / "cll-03-signature-vectors.json").read_text()
 )["rfc9964_kids"]
+
+
+class _Counting:
+    """An ML-DSA private key that records each signature it makes."""
+
+    def __init__(self, key, log):
+        self._key, self._log = key, log
+
+    def sign(self, message):
+        self._log.append(message)
+        return self._key.sign(message)
 
 
 def _opt_in() -> dict[str, str]:
@@ -114,7 +126,13 @@ def test_the_loaded_key_kid_is_the_rfc9964_appendix_a_thumbprint():
 def test_the_cnsa_key_kid_is_the_sha384_thumbprint():
     key = load_mldsa_receipt_keys({ENV_87: SEED_87})[-50]
     assert len(key.kid) == 48
-    assert key.kid == ml_dsa_thumbprint(-50, key.public_key, "sha384")
+    # Computed here from RFC 9679's rule, not by the function the witness uses.
+    cose_key = cbor2.dumps({1: 7, 3: -50, -1: key.public_key}, canonical=True)
+    assert key.kid == hashlib.sha384(cose_key).digest()
+    # And that rule, with SHA-256, gives the RFC 9964 Appendix A kid for the all-zero seed.
+    zero = load_mldsa_receipt_keys({ENV_87: "00" * 32})[-50]
+    appendix_a = next(k for k in RFC9964_KIDS if k["alg"] == -50)
+    assert hashlib.sha256(cbor2.dumps({1: 7, 3: -50, -1: zero.public_key}, canonical=True)).hexdigest() == appendix_a["kid"]
 
 
 def test_the_go_signers_vector_key_has_the_same_kid_as_ours():
@@ -274,6 +292,9 @@ def test_the_first_registration_with_opt_in_also_keeps_the_ed25519_receipt(clien
 
 def test_concurrent_opt_ins_issue_one_receipt():
     key = load_mldsa_receipt_keys({ENV_65: SEED_65})
+    signed = []
+    real = key[-49].private_key
+    key[-49] = dataclasses.replace(key[-49], private_key=_Counting(real, signed))
     svc = AnchorerService(store=InMemoryLogStore(), mldsa_receipt_keys=key)
     stmt = bytes.fromhex("0a" * 32)
     svc.register_signed_statement_full(stmt)
@@ -283,6 +304,7 @@ def test_concurrent_opt_ins_issue_one_receipt():
         got = list(pool.map(lambda _: svc.register_signed_statement_full(stmt, receipt_alg=-49), range(16)))
     assert len({r.receipt for r in got}) == 1
     assert {r.leaf_index for r in got} == {0}
+    assert len(signed) == 1  # signed once, not once per request
 
 
 def test_the_rule_in_the_service():
@@ -493,3 +515,90 @@ def test_the_registration_policy_describes_the_ml_dsa_receipts_it_issues(client)
 def test_the_registration_policy_lists_no_ml_dsa_key_without_one(client_without_keys):
     policy = client_without_keys.get("/transparency/registration-policy").json()["receipts"]
     assert policy["key"]["ml_dsa"] == []
+
+
+# --- review fixes ------------------------------------------------------------------------------
+
+
+def test_a_cnsa_checkpoint_registered_with_an_ed25519_receipt_is_answered_with_ml_dsa_87(client):
+    """One registered before this witness signed CNSA 2.0 Receipts: its stored Receipt is Ed25519."""
+    first = _cnsa(client).json()
+    svc = router.get_service()
+    stored, leaf, size = svc._store.get_statement(next(iter(svc._store._statements)))  # noqa: SLF001
+    old = svc._resign_receipt(first["entry_hash"], stored, leaf, size, -19)  # noqa: SLF001
+    svc._store._statements[next(iter(svc._store._statements))] = (old, leaf, size)  # noqa: SLF001
+    svc._store._alt_receipts.clear()  # noqa: SLF001
+    assert _alg(old) == -19
+    again = _cnsa(client).json()
+    assert _alg(again["receipt_b64"]) == -50
+    assert _cnsa(client).json()["receipt_b64"] == again["receipt_b64"]
+
+
+def test_a_cnsa_resubmission_without_the_key_is_refused_not_answered_with_ed25519(monkeypatch):
+    monkeypatch.setenv(ENV_87, SEED_87)
+    c = TestClient(create_app())
+    _cnsa(c)
+    svc = router.get_service()
+    key = next(iter(svc._store._statements))  # noqa: SLF001
+    stored, leaf, size = svc._store.get_statement(key)  # noqa: SLF001
+    svc._store._statements[key] = (svc._resign_receipt(  # noqa: SLF001
+        svc._store.get_checkpoint_statement(next(iter(svc._store._checkpoint_statements)))["entry_hash"],  # noqa: SLF001
+        stored, leaf, size, -19), leaf, size)
+    svc._mldsa_keys.clear()  # noqa: SLF001 - the operator removed the key
+    assert _cnsa(c).status_code == 501
+
+
+def test_an_alternative_is_not_stored_for_a_receipt_that_is_gone(tmp_path):
+    from capsule_anchor.anchoring.store import SqliteLogStore
+
+    for store in (InMemoryLogStore(), SqliteLogStore(str(tmp_path / "gone.db"))):
+        assert store.put_alt_receipt("ab" * 32, -49, b"x") is None
+        assert store.get_alt_receipt("ab" * 32, -49) is None
+
+
+def test_a_rolled_back_section_leaves_no_alternative():
+    store = InMemoryLogStore()
+    keys = load_mldsa_receipt_keys({ENV_65: SEED_65})
+    svc = AnchorerService(store=store, mldsa_receipt_keys=keys)
+    stmt = bytes.fromhex("0f" * 32)
+    svc.register_signed_statement_full(stmt)
+    with pytest.raises(RuntimeError), store.writer_lock():
+        svc.register_signed_statement_full(stmt, receipt_alg=-49)
+        raise RuntimeError("the section fails after the alternative was written")
+    assert store._alt_receipts == {}  # noqa: SLF001
+    assert _alg(svc.register_signed_statement_full(stmt, receipt_alg=-49).receipt) == -49
+
+
+def test_a_legacy_receipt_without_a_sub_gets_the_entry_hash_in_its_ml_dsa_receipt():
+    from capsule_anchor.anchoring.service import build_cose_receipt
+
+    keys = load_mldsa_receipt_keys({ENV_65: SEED_65})
+    svc = AnchorerService(store=InMemoryLogStore(), mldsa_receipt_keys=keys)
+    reg = svc.register_signed_statement_full(bytes.fromhex("10" * 32))
+    proof = svc.inclusion_proof_ct(reg.leaf_index, reg.tree_size)
+    bare = build_cose_receipt(  # a Receipt issued before capsule-anchor#104: no iss, sub or kid
+        tree_size=reg.tree_size, leaf_index=reg.leaf_index,
+        audit_path=[bytes.fromhex(h) for h in proof.audit_path], root=bytes.fromhex(proof.root_hash),
+        sign=svc._signer_for(-19)[0], iat=1,  # noqa: SLF001
+    )
+    svc._store._statements[reg.entry_hash] = (bare, reg.leaf_index, reg.tree_size)  # noqa: SLF001
+    alt = svc.register_signed_statement_full(bytes.fromhex("10" * 32), receipt_alg=-49).receipt
+    assert _decode(alt)[0][15][2] == reg.entry_hash
+    assert 2 not in _decode(bare)[0][15]
+
+
+def test_a_retired_ml_dsa_entry_must_name_the_keys_thumbprint(monkeypatch, tmp_path):
+    key = load_mldsa_receipt_keys({ENV_65: "09" * 32})[-49]
+    wrong = bytes([key.kid[0] ^ 1]) + key.kid[1:]  # one byte off, the right length
+    path = tmp_path / "retired.json"
+    path.write_text(json.dumps([{"alg": -49, "kid_hex": wrong.hex(), "public_key_hex": key.public_key.hex()}]))
+    monkeypatch.setenv(RETIRED_KEYS_ENV, str(path))
+    with pytest.raises(ValueError, match="Thumbprint"):
+        create_app()
+
+
+def test_an_empty_key_file_fails_startup(tmp_path):
+    f = tmp_path / "seed"
+    f.write_text("\n")
+    with pytest.raises(ValueError, match="empty"):
+        load_mldsa_receipt_keys({"CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY_FILE": str(f)})
