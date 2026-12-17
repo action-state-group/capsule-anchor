@@ -98,6 +98,49 @@ the singleton STH row is written through an atomic compare-and-swap (safe agains
 refresh timers — see HA notes below), and the rate limiter is per-instance. Remove
 `--max-instances=1` from any prior deploy commands — it was only safe with in-memory storage.
 
+## ML-DSA Receipt keys (capsule-anchor#201)
+
+Adds the post-quantum Receipt keys to a deployment that already runs the Ed25519 key. It changes nothing for
+a Receipt that does not ask for ML-DSA. The deploy itself is a separate, recorded step. Use these steps in this
+order; `capsule-witness` is the service name used above.
+
+```bash
+# 0. Record the revision to roll back to (see Rollback below).
+gcloud run services describe capsule-witness --project=PROJECT_ID --region=us-central1 \
+  --format='value(status.latestReadyRevisionName)'
+
+# 1. Generate and store one seed per key. ML-DSA-65 for the opt-in; ML-DSA-87 for CNSA 2.0 checkpoints.
+python3 -c "import os; print(os.urandom(32).hex())" | \
+  gcloud secrets create capsule-anchor-receipt-mldsa65-key --data-file=- --project=PROJECT_ID
+python3 -c "import os; print(os.urandom(32).hex())" | \
+  gcloud secrets create capsule-anchor-receipt-mldsa87-key --data-file=- --project=PROJECT_ID
+
+# 2. Add them to the service; keep every secret and variable it already has.
+gcloud run services update capsule-witness --project=PROJECT_ID --region=us-central1 \
+  --update-secrets=CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY=capsule-anchor-receipt-mldsa65-key:latest,\
+CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY=capsule-anchor-receipt-mldsa87-key:latest
+```
+
+Check after the revision is ready (replace the host):
+
+```bash
+H=https://witness.agentactioncapsule.org
+# Both keys listed, with the thumbprints Receipts will carry; the Ed25519 key is unchanged.
+curl -s $H/transparency/registration-policy | python3 -c "import json,sys; print(json.load(sys.stdin)['receipts']['key']['ml_dsa'])"
+curl -s $H/.well-known/scitt-keys | python3 -c "import sys,cbor2; print([ (k[1], k.get(3)) for k in cbor2.loads(sys.stdin.buffer.read())])"
+# A default registration is still Ed25519 (alg -19); an opt-in is ML-DSA-65 (alg -49).
+curl -s -X POST $H/register -H 'content-type: application/json' -d '{"capsule_id":"<64 hex>"}'
+curl -s -X POST $H/register -H 'content-type: application/json' -H 'Receipt-Alg: ML-DSA-65' -d '{"capsule_id":"<64 hex>"}'
+```
+
+Registering anything on the live witness is permanent (an append-only log): use a synthetic digest, as in the
+uptime section. If a check fails, send traffic back to the recorded revision (Rollback below). Removing only the
+two secrets from the service returns it to Ed25519-only Receipts; the ML-DSA Receipts already issued stay in the
+log and verify against the published keys, so keep the secrets stored and list the keys in the retired-keys file
+([KEY-MANAGEMENT.md](KEY-MANAGEMENT.md#rotating-or-withdrawing-an-ml-dsa-receipt-key)) when a key is replaced.
+The batched deploy that also carries the CNSA 2.0 checkpoint profile (#164) needs the ML-DSA-87 key set first:
+without it a CNSA 2.0 checkpoint is refused with 501.
+
 ## One service, two domains: witness.aac (primary) + anchor.aac (legacy alias)
 
 **Finalized 2026-08-28 (Steven): ONE Cloud Run service, TWO domain mappings, and "witness"

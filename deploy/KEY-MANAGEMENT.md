@@ -14,6 +14,38 @@ it. The key must be:
 The key is a 32-byte Ed25519 seed, hex-encoded, stored in Secret Manager and injected
 via the `CAPSULE_ANCHOR_SIGNING_KEY` environment variable at container start.
 
+## ML-DSA Receipt keys (capsule-anchor#201)
+
+Two optional extra signing keys let the witness issue post-quantum Receipts so a record can be
+re-anchored (AAC -07, Cross-algorithm re-anchoring). They are independent of the Ed25519 authority key
+above, which still signs every default Receipt, Signed Tree Head and countersigned root.
+
+| Key | COSE alg | Signs | `kid` | Seed env (or `_FILE` for a mounted secret) |
+|---|---|---|---|---|
+| ML-DSA-65 | -49 | a Receipt whose registration sends `Receipt-Alg: ML-DSA-65` | SHA-256 COSE Key Thumbprint, 32 bytes | `CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY` |
+| ML-DSA-87 | -50 | the Receipt of a CNSA 2.0 checkpoint, always | SHA-384 COSE Key Thumbprint, 48 bytes | `CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY` |
+
+Each is a 32-byte seed, hex, generated and stored like the Ed25519 seed (`python3 -c "import os;
+print(os.urandom(32).hex())"`, then Secret Manager). With neither set the witness behaves as before; with only
+the -49 key, a CNSA 2.0 checkpoint is refused (501) rather than receipted under another algorithm, and the
+reverse for an opt-in. A malformed seed stops startup. `GET /.well-known/scitt-keys` serves each key as an AKP
+COSE Key, and `GET /transparency/registration-policy` lists them under `receipts.key.ml_dsa`.
+
+### Rotating or withdrawing an ML-DSA Receipt key
+
+Follow the Ed25519 steps below, with the ML-DSA seed variable, and append the outgoing key to the retired-keys
+file in this form (`kid_hex` is the thumbprint a Receipt carries, from `receipts.key.ml_dsa`; `alg` marks the
+entry as ML-DSA):
+
+```json
+[{"alg": -49, "kid_hex": "<the outgoing key's kid, hex>", "public_key_hex": "<its public key, hex>", "withdrawn": false}]
+```
+
+A Receipt signed before the rotation names the old thumbprint and resolves through this file. With
+`"withdrawn": true`, `GET /entries/{id}` (`?alg=ML-DSA-65` for the ML-DSA-65 Receipt) returns the Receipt
+re-signed under the same algorithm by the key signing now, at the same leaf and `iat`; if the witness has no key
+for that algorithm the answer is 503 and nothing is signed.
+
 ## Current production path (GCP Secret Manager)
 
 ```

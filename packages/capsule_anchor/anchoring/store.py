@@ -108,6 +108,8 @@ class InMemoryLogStore:
         # entry_hash -> registration origin ("plain" | "checkpoint"), written once with the
         # receipt; GET /entries/{id} serves only "plain" (capsule-anchor#188).
         self._statement_origin: dict[str, str] = {}
+        # A second Receipt per (entry_hash, COSE alg) over the same leaf (capsule-anchor#201).
+        self._alt_receipts: dict[tuple[str, int], bytes] = {}
         # Discovery mechanism 2: subject -> [(entry_hash, capsule_id_digest), ...]
         self._subject_index: dict[str, list[tuple[str, str | None, str | None]]] = {}
         # Checkpoint witness state: log_id -> last-witnessed checkpoint fields.
@@ -268,7 +270,17 @@ class InMemoryLogStore:
         for entry_hash in stale:
             del self._statements[entry_hash]
             self._statement_origin.pop(entry_hash, None)
+        for key in [k for k in self._alt_receipts if k[0] not in self._statements]:
+            del self._alt_receipts[key]
         return len(stale)
+
+    def put_alt_receipt(self, entry_hash: str, alg: int, receipt: bytes) -> bytes:
+        """Keep ``receipt`` as the Receipt of ``entry_hash`` signed under COSE ``alg`` and
+        return the one held: first write wins, so a concurrent writer's bytes are the answer."""
+        return self._alt_receipts.setdefault((entry_hash, alg), receipt)
+
+    def get_alt_receipt(self, entry_hash: str, alg: int) -> bytes | None:
+        return self._alt_receipts.get((entry_hash, alg))
 
     # --- subject index (discovery mechanism 2) ---
     def put_subject_index(
@@ -543,6 +555,16 @@ class SqliteLogStore:
                     receipt      BLOB NOT NULL,
                     leaf_index   INTEGER NOT NULL,
                     tree_size    INTEGER NOT NULL
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS alt_receipts (
+                    entry_hash TEXT NOT NULL,
+                    alg        INTEGER NOT NULL,
+                    receipt    BLOB NOT NULL,
+                    PRIMARY KEY (entry_hash, alg)
                 )
                 """
             )
@@ -994,7 +1016,33 @@ class SqliteLogStore:
                 "(SELECT log_index FROM log_entries WHERE logged_at < ?)",
                 (cutoff.isoformat(),),
             )
-            return cur.rowcount
+            deleted = cur.rowcount
+            self._conn.execute(
+                "DELETE FROM alt_receipts WHERE entry_hash NOT IN "
+                "(SELECT entry_hash FROM submitted_statements)"
+            )
+            return deleted
+
+    def put_alt_receipt(self, entry_hash: str, alg: int, receipt: bytes) -> bytes:
+        """See InMemoryLogStore.put_alt_receipt."""
+        with self._lock, self._tx():
+            self._conn.execute(
+                "INSERT OR IGNORE INTO alt_receipts (entry_hash, alg, receipt) VALUES (?, ?, ?)",
+                (entry_hash, alg, receipt),
+            )
+            row = self._conn.execute(
+                "SELECT receipt FROM alt_receipts WHERE entry_hash = ? AND alg = ?",
+                (entry_hash, alg),
+            ).fetchone()
+        return bytes(row[0])
+
+    def get_alt_receipt(self, entry_hash: str, alg: int) -> bytes | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT receipt FROM alt_receipts WHERE entry_hash = ? AND alg = ?",
+                (entry_hash, alg),
+            ).fetchone()
+        return None if row is None else bytes(row[0])
 
     # --- subject index (discovery mechanism 2) ---
     def put_subject_index(
@@ -1559,6 +1607,14 @@ class PostgresLogStore:
                     tree_size   BIGINT NOT NULL
                 )
             """)
+            self._conn.execute("""
+                CREATE TABLE IF NOT EXISTS alt_receipts (
+                    entry_hash  TEXT NOT NULL,
+                    alg         INTEGER NOT NULL,
+                    receipt     BYTEA NOT NULL,
+                    PRIMARY KEY (entry_hash, alg)
+                )
+            """)
             # Discovery mechanism 2: subject -> registered statements. One row
             # per (subject, entry_hash) pair; ON CONFLICT DO NOTHING dedups a
             # resubmission of the same signing act.
@@ -2029,10 +2085,39 @@ class PostgresLogStore:
                 (cutoff,),
             )
             outcome["deleted"] = cur.rowcount
+            self._conn.execute(
+                "DELETE FROM alt_receipts WHERE entry_hash NOT IN "
+                "(SELECT entry_hash FROM submitted_statements)"
+            )
 
         with self._lock:
             self._transact(_run)
         return outcome["deleted"]
+
+    def put_alt_receipt(self, entry_hash: str, alg: int, receipt: bytes) -> bytes:
+        """See InMemoryLogStore.put_alt_receipt."""
+        def _run() -> None:
+            self._conn.execute(
+                "INSERT INTO alt_receipts (entry_hash, alg, receipt) VALUES (%s, %s, %s) "
+                "ON CONFLICT (entry_hash, alg) DO NOTHING",
+                (entry_hash, alg, receipt),
+            )
+
+        with self._lock:
+            self._transact(_run)
+            row = self._read(
+                "SELECT receipt FROM alt_receipts WHERE entry_hash = %s AND alg = %s",
+                (entry_hash, alg),
+            ).fetchone()
+        return bytes(row[0])
+
+    def get_alt_receipt(self, entry_hash: str, alg: int) -> bytes | None:
+        with self._lock:
+            row = self._read(
+                "SELECT receipt FROM alt_receipts WHERE entry_hash = %s AND alg = %s",
+                (entry_hash, alg),
+            ).fetchone()
+        return None if row is None else bytes(row[0])
 
     # --- subject index (discovery mechanism 2) ---
     def put_subject_index(

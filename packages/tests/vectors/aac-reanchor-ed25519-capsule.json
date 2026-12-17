@@ -1,0 +1,7 @@
+{
+ "source": "agent-action-capsule vectors/pq-mldsa/reanchor/vectors.json, case pos-ed25519-to-mldsa65 (byte copy of its capsule, capsule_receipt, statement json and the Ed25519 trusted key)",
+ "capsule": "{\"action_id\":\"reanchor-vector\",\"action_type\":\"decide\",\"canonicalization_id\":\"jcs\",\"capsule_id\":\"3190abf4f97a17b4334cc0f578b3dfa4ea861e4e86993688e9ccf96fe85c1a21\",\"developer\":\"agent@v1\",\"disposition\":{\"approver\":\"policy\",\"decision\":\"accept\",\"human_disposed\":false,\"verdict_class\":\"executed\"},\"format_version\":\"4\",\"operator\":\"EXAMPLE-OPERATOR\",\"provenance\":\"gate\",\"spec_version\":\"draft-mih-scitt-agent-action-capsule-05\",\"timestamp\":\"2026-01-15T00:00:00Z\"}",
+ "capsule_receipt": "d28447a2012719018b01a119018ca1208158268302008158206afacc7ade9306872872807ef051cebe4a0a1506c6326771126a7f6b52d098c9f65840321f5fc062601313db72513764974585cb39c5871b59622d43b811f1507a58f8c3cf115521c052dc8168d2810c4c73c2c16d9da2d3502a886825c658f769c401",
+ "statement": "{\"issued_at\":\"2029-06-01T00:00:00Z\",\"issuer\":\"reanchorer.example\",\"subject\":{\"digest\":\"3190abf4f97a17b4334cc0f578b3dfa4ea861e4e86993688e9ccf96fe85c1a21\",\"digest_alg\":\"SHA-256\",\"type\":\"agent-action-capsule\"}}",
+ "ed25519_trusted_key": "a3010120062158203998ff362c24e07e4570076c374ce481d634462131864f0abf4a2c44c5fa894c"
+}

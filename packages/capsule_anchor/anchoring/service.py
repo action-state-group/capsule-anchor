@@ -148,6 +148,9 @@ _LOG_KIND_SCITT = "scitt_statement"
 # ``grade`` and ``continuity`` are OPTIONAL (``None`` omits the key entirely).
 _COSE_ALG_LABEL = 1          # protected: algorithm
 _COSE_ALG_EDDSA = -19        # Ed25519 (RFC 9864); -8 is the deprecated EdDSA code point older receipts carry
+_COSE_ALG_ML_DSA_65 = -49    # ML-DSA-65 (RFC 9964): the explicit opt-in Receipt algorithm
+_COSE_ALG_ML_DSA_87 = -50    # ML-DSA-87: what a CNSA 2.0 checkpoint's Receipt is always signed under
+_ED25519_ALGS = (-8, -19)    # one family: -8 only on Receipts issued before the switch to -19
 _COSE_VDS_LABEL = 395        # protected: verifiable-data-structure (vds)
 _COSE_VDS_RFC9162_SHA256 = 1
 _COSE_VDP_LABEL = 396        # unprotected: verifiable-data-proofs (vdp)
@@ -177,6 +180,7 @@ def build_cose_receipt(
     iss: str | None = None,
     sub: str | None = None,
     kid: bytes | None = None,
+    alg: int = _COSE_ALG_EDDSA,
 ) -> bytes:
     """Assemble a SCITT COSE Receipt (COSE_Sign1, tag 18) -- ~the scitt-cose shape.
 
@@ -185,8 +189,10 @@ def build_cose_receipt(
       leaf_index: 0-based index of the registered statement's leaf.
       audit_path: ordered RFC6962 sibling hashes, each RAW 32 bytes.
       root:       CT Merkle root, RAW 32 bytes -- the DETACHED signed payload.
-      sign:       callable(bytes) -> bytes producing a raw Ed25519 signature over
-                  the COSE Sig_structure (the authority key).
+      sign:       callable(bytes) -> bytes producing the raw signature over the COSE
+                  Sig_structure (the authority key; ML-DSA under ``alg`` -49 or -50).
+      alg:        the COSE algorithm the Receipt is signed under: -19 (Ed25519, the
+                  default), -49 (ML-DSA-65) or -50 (ML-DSA-87), capsule-anchor#201.
       iat:        witness-observed registration time (seconds since epoch),
                   signed into the protected CWT claims map (label 15, claim 6)
                   as an untagged integer. Required: CLL -04 makes it
@@ -209,7 +215,7 @@ def build_cose_receipt(
 
     Returns the tagged COSE_Sign1 CBOR bytes. See the module-level wire spec.
     """
-    protected = {_COSE_ALG_LABEL: _COSE_ALG_EDDSA, _COSE_VDS_LABEL: _COSE_VDS_RFC9162_SHA256}
+    protected = {_COSE_ALG_LABEL: alg, _COSE_VDS_LABEL: _COSE_VDS_RFC9162_SHA256}
     claims: dict = {}
     if iss is not None:
         claims[_CWT_ISS] = iss
@@ -1014,8 +1020,26 @@ def receipt_rules() -> dict:
             },
         },
         "leaf": "SHA-256(0x00 || entry) over the 32-byte entry: the RFC 9162 Section 2.1.1 leaf hash",
+        "ml_dsa": {
+            "default": "Ed25519 (-19): a Receipt is ML-DSA only on request, or for a CNSA 2.0 checkpoint",
+            "request": "send Receipt-Alg: ML-DSA-65 on POST /register, POST /v1/digest or POST "
+            "/transparency/register-statement for an ML-DSA-65 (-49) Receipt; Receipt-Alg: Ed25519 is the "
+            "default; any other value is a 400; POST /checkpoints takes no Receipt-Alg",
+            "cnsa_2_0": "the Receipt of a CNSA 2.0 checkpoint (ML-DSA-87 with a 48-byte SHA-384 kid) is always "
+            "ML-DSA-87 (-50) with a SHA-384 thumbprint kid; without that key the registration is refused (501), "
+            "never answered under another algorithm",
+            "already_registered": "asking for ML-DSA-65 on a statement already registered returns an ML-DSA-65 "
+            "Receipt over the same leaf and registration time, and asking again returns those same bytes; the "
+            "Ed25519 Receipt stays available (GET /entries/{id}; ?alg=ML-DSA-65 reads the ML-DSA-65 one)",
+            "kid": "protected label 4: the RFC 9679 COSE Key Thumbprint of the AKP key (raw bytes: 32 with "
+            "SHA-256 for -49, 48 with SHA-384 for -50), not the text kid of an Ed25519 Receipt",
+            "signature": "ML-DSA with the empty context string (RFC 9964 Section 5): 3309 bytes for -49, 4627 for -50",
+            "key": "the AKP COSE_Key {1: 7, 2: kid, 3: alg, -1: pub} in GET /.well-known/scitt-keys (and by kid "
+            "at /.well-known/scitt-keys/{kid}); listed under key.ml_dsa here",
+        },
         "protected_header": {
-            "alg": f"{_COSE_ALG_LABEL}: {_COSE_ALG_EDDSA} (Ed25519, RFC 9864; Receipts issued before the switch carry -8)",
+            "alg": f"{_COSE_ALG_LABEL}: {_COSE_ALG_EDDSA} (Ed25519, RFC 9864; Receipts issued before the switch carry -8), "
+            f"or {_COSE_ALG_ML_DSA_65} (ML-DSA-65) or {_COSE_ALG_ML_DSA_87} (ML-DSA-87) as the ml_dsa rule says",
             "vds": f"{_COSE_VDS_LABEL}: {_COSE_VDS_RFC9162_SHA256}",
             "kid": f"{_COSE_KID_LABEL}: the UTF-8 bytes of key.key_id",
             "cwt_claims": f"{HDR_CWT_CLAIMS}: {{{_CWT_ISS}: iss, {_CWT_SUB}: sub, {_CWT_IAT}: iat}} (RFC 9943 "
@@ -1138,6 +1162,16 @@ class ConsistencyProof(BaseModel):
 SYNC_PAGE_ROWS = 5000
 
 
+class ReceiptAlgError(ValueError):
+    """The requested Receipt algorithm conflicts with the rule: an ML-DSA-65 request on a
+    CNSA 2.0 checkpoint (always ML-DSA-87), or an algorithm this witness does not issue."""
+
+
+class ReceiptKeyUnavailableError(RuntimeError):
+    """The Receipt algorithm the rule picks has no configured key. Never answered with an
+    Ed25519 Receipt instead: a downgrade the caller did not ask for (capsule-anchor#201)."""
+
+
 class ReceiptReissueError(Exception):
     """A stored Receipt does not match its tree, so it is not re-signed (capsule-anchor#191)."""
 
@@ -1159,7 +1193,10 @@ class AnchorerService:
         consistency_proof_policy: str = DEFAULT_CONSISTENCY_PROOF_POLICY,
         payload_policy: EmbeddedPayloadPolicy | None = None,
         receipt_issuer: str | None = None,
+        mldsa_receipt_keys: dict | None = None,
     ) -> None:
+        #: Optional ML-DSA Receipt keys by COSE alg (-49, -50); see ``signing_key``.
+        self._mldsa_keys = dict(mldsa_receipt_keys or {})
         #: The CWT ``iss`` every Receipt carries (RFC 9943 §6): the app passes
         #: ``did:web:<CAPSULE_ANCHOR_PUBLIC_HOST>``, the identity it publishes
         #: at ``/.well-known/did.json``. A service built without one (tests,
@@ -1687,6 +1724,7 @@ class AnchorerService:
         checkpoint_continuity: dict | None = None,
         cache_key: str | None = None,
         signed_again: bool = False,
+        receipt_alg: int | None = None,
     ) -> StatementRegistration:
         """SCITT registration with full metadata (entry-hash scheme, checkpoint witness).
 
@@ -1745,7 +1783,16 @@ class AnchorerService:
         and its own CT leaf (the leaf preimage is unchanged); ``signed_again``
         withholds ``cll-continuity`` (CLL -04: a copy signed again never
         carries it).
+
+        ``receipt_alg`` (capsule-anchor#201): ``None`` for the default Ed25519 (-19) Receipt,
+        or -49 to opt in to ML-DSA-65. A CNSA 2.0 checkpoint is always signed under ML-DSA-87
+        (-50) and refuses any other explicit choice (``ReceiptAlgError``). A chosen ML-DSA
+        algorithm with no configured key raises ``ReceiptKeyUnavailableError``, never an
+        Ed25519 Receipt in its place. An opt-in on a statement already registered returns a
+        new ML-DSA Receipt over the same leaf (stored beside the first, which stays readable);
+        asking again returns those stored bytes.
         """
+        want_alg = self._resolve_receipt_alg(receipt_alg, checkpoint_continuity)
         if len(statement_bytes) > MAX_STATEMENT_BYTES:
             raise ValueError(
                 f"statement too large: {len(statement_bytes)} bytes "
@@ -1816,6 +1863,10 @@ class AnchorerService:
             if cached is not None:
                 receipt_bytes, leaf_index, tree_size = cached
                 returned_hash = legacy_hash if cache_scheme == ENTRY_HASH_SCHEME_LEGACY else entry_hash
+                receipt_bytes = self._receipt_in_alg(
+                    legacy_hash if cache_scheme == ENTRY_HASH_SCHEME_LEGACY else store_key,
+                    returned_hash, receipt_bytes, leaf_index, tree_size, want_alg,
+                )
                 witness_info = None
                 if checkpoint_fields is not None:
                     witness_info = {**checkpoint_fields, "status": "already-registered"}
@@ -1973,12 +2024,17 @@ class AnchorerService:
             #    above for the log append) -- never the submitter's
             #    self-asserted checkpoint `issued_at`. grade is the caller's
             #    (None unless this is an enrolled checkpoint submission).
+            # The stored (primary) Receipt is Ed25519, except for a CNSA 2.0 checkpoint,
+            # whose only Receipt is ML-DSA-87 (capsule-anchor#201). An ML-DSA-65 opt-in is
+            # issued below, beside the Ed25519 one.
+            primary_alg = want_alg if want_alg == _COSE_ALG_ML_DSA_87 else _COSE_ALG_EDDSA
+            primary_sign, primary_kid = self._signer_for(primary_alg)
             receipt = build_cose_receipt(
                 tree_size=tree_size,
                 leaf_index=leaf_index,
                 audit_path=audit_path,
                 root=root,
-                sign=lambda payload: bytes.fromhex(self._attestor.attest(payload).signature),
+                sign=primary_sign,
                 iat=int(logged_at.timestamp()),
                 grade=grade,
                 continuity=continuity_assertion,
@@ -1987,7 +2043,8 @@ class AnchorerService:
                 # sub, RFC 9943 §3 and Figure 10), else the entry it covers.
                 iss=self.receipt_issuer,
                 sub=subject or entry_hash,
-                kid=self._attestor.key_id.encode("utf-8"),
+                kid=primary_kid,
+                alg=primary_alg,
             )
 
             # 3. Persist for idempotent dedup (still INSERT OR IGNORE as
@@ -2061,6 +2118,11 @@ class AnchorerService:
             # _check_checkpoint_continuity's docstring.
             if checkpoint_continuity is not None:
                 self._advance_tip(checkpoint_continuity, continuity_grade)
+
+            if want_alg != primary_alg:
+                receipt = self._receipt_in_alg(
+                    store_key, entry_hash, receipt, leaf_index, tree_size, want_alg
+                )
 
         witness_info = (
             {**checkpoint_fields, "status": witness_status} if checkpoint_fields is not None else None
@@ -2530,12 +2592,124 @@ class AnchorerService:
         with self._lock:
             return self._store.prune_statements_older_than(cutoff)
 
-    def get_public_receipt(self, entry_hash: str) -> tuple[bytes, int, int] | None:
+    # --- Receipt algorithm (capsule-anchor#201) ---------------------------------------------
+
+    def _resolve_receipt_alg(self, requested: int | None, cp: dict | None) -> int:
+        """The COSE alg a Receipt is signed under: Ed25519 (-19) by default, ML-DSA-65 (-49)
+        only on request, and ML-DSA-87 (-50) for a CNSA 2.0 checkpoint whether or not asked
+        (Sherlock's ruling on capsule-anchor#201). Raises ``ReceiptAlgError`` for a request that
+        conflicts with that, ``ReceiptKeyUnavailableError`` when the key for the result is not
+        configured, so a caller never gets a different algorithm than the rule gives."""
+        if requested not in (None, _COSE_ALG_ML_DSA_65):
+            raise ReceiptAlgError("only ML-DSA-65 can be requested as a Receipt algorithm")
+        if cp is not None and cp.get("key_alg") == _COSE_ALG_ML_DSA_87 and len(cp["key_id"]) == 96:
+            if requested is not None:
+                raise ReceiptAlgError(
+                    "a CNSA 2.0 checkpoint's Receipt is always ML-DSA-87; ML-DSA-65 cannot be requested"
+                )
+            want = _COSE_ALG_ML_DSA_87
+        else:
+            want = requested if requested is not None else _COSE_ALG_EDDSA
+        if want != _COSE_ALG_EDDSA and want not in self._mldsa_keys:
+            name = "ML-DSA-87" if want == _COSE_ALG_ML_DSA_87 else "ML-DSA-65"
+            raise ReceiptKeyUnavailableError(f"this witness has no {name} Receipt key configured")
+        return want
+
+    def _signer_for(self, alg: int):
+        """``(sign, kid)`` for Receipts under ``alg``: the authority Ed25519 key, or the
+        configured ML-DSA key with its COSE Key Thumbprint as the ``kid``."""
+        if alg in _ED25519_ALGS:
+            return (
+                lambda payload: bytes.fromhex(self._attestor.attest(payload).signature),
+                self._attestor.key_id.encode("utf-8"),
+            )
+        key = self._mldsa_keys.get(alg)
+        if key is None:
+            raise ReceiptKeyUnavailableError(f"no Receipt key is configured for COSE alg {alg}")
+        return key.sign, key.kid
+
+    @staticmethod
+    def _receipt_alg(receipt: bytes) -> int | None:
+        decoded = _decode_cose_sign1(receipt)
+        if decoded is None:
+            return None
+        try:
+            alg = cbor2.loads(decoded[0]).get(_COSE_ALG_LABEL)
+        except Exception:  # noqa: BLE001 - a malformed stored Receipt has no alg
+            return None
+        return alg if isinstance(alg, int) else None
+
+    def _receipt_in_alg(
+        self, store_key: str, entry_hash: str, receipt: bytes, leaf_index: int, tree_size: int, alg: int
+    ) -> bytes:
+        """``receipt`` when it is already under ``alg`` (Ed25519 -8 and -19 count as one),
+        else the Receipt for the same leaf under ``alg``: the stored one, or a new one signed
+        and stored now. Caller holds the writer section, so two requests never sign twice."""
+        have = self._receipt_alg(receipt)
+        if have == alg or (have in _ED25519_ALGS and alg in _ED25519_ALGS):
+            return receipt
+        if alg in _ED25519_ALGS and have is None:
+            return receipt  # the default asks for no change: whatever was stored is the answer
+        held = self._store.get_alt_receipt(store_key, alg)
+        if held is not None:
+            return held
+        return self._store.put_alt_receipt(
+            store_key, alg, self._resign_receipt(entry_hash, receipt, leaf_index, tree_size, alg)
+        )
+
+    def _resign_receipt(
+        self, entry_hash: str, receipt: bytes, leaf_index: int, tree_size: int, alg: int
+    ) -> bytes:
+        """A Receipt under ``alg`` for the leaf ``receipt`` covers: the same ``iat``, ``sub``,
+        grade and continuity, this witness's current ``iss``, and the key for ``alg``. The leaf
+        at ``leaf_index`` must be ``entry_hash``'s, so a row that does not match its tree is
+        never signed. Raises ``ReceiptReissueError`` otherwise."""
+        decoded = _decode_cose_sign1(receipt)
+        if decoded is None:
+            raise ReceiptReissueError("the stored Receipt is not a COSE_Sign1")
+        try:
+            protected = cbor2.loads(decoded[0])
+            claims = dict(protected[HDR_CWT_CLAIMS])
+            proof = self.inclusion_proof_ct(leaf_index, tree_size)
+            if proof.leaf_hash != ct.leaf_hash(bytes.fromhex(entry_hash)):
+                raise ReceiptReissueError("the leaf at the stored position is not this entry")
+            continuity = protected.get(_COSE_CONTINUITY_LABEL)
+            sign, kid = self._signer_for(alg)
+            return build_cose_receipt(
+                tree_size=tree_size,
+                leaf_index=leaf_index,
+                audit_path=[bytes.fromhex(h) for h in proof.audit_path],
+                root=bytes.fromhex(proof.root_hash),
+                sign=sign,
+                iat=claims[_CWT_IAT],
+                grade=protected.get(_COSE_GRADE_LABEL),
+                continuity=(continuity[0], continuity[1]) if continuity is not None else None,
+                iss=self.receipt_issuer,
+                sub=claims.get(_CWT_SUB),
+                kid=kid,
+                alg=alg,
+            )
+        except (ReceiptReissueError, ReceiptKeyUnavailableError, StoreUnavailable, WriterBusy):
+            raise
+        except Exception as exc:  # noqa: BLE001 - any other failure must not sign or leak detail
+            logger.warning("capsule-anchor#201: cannot sign the Receipt for %s: %r", entry_hash, exc)
+            raise ReceiptReissueError("the Receipt cannot be signed; retry") from exc
+
+    def mldsa_receipt_keys(self) -> list:
+        """The configured ML-DSA Receipt keys, by COSE alg order (-50 before -49 is irrelevant)."""
+        return [self._mldsa_keys[a] for a in sorted(self._mldsa_keys)]
+
+    def get_public_receipt(self, entry_hash: str, alg: int | None = None) -> tuple[bytes, int, int] | None:
         """The Receipt for ``GET /entries/{id}``: only one first registered by a plain
         registration. Never a checkpoint receipt (its grade and continuity are shown only to a
         read signed with the log's own key, capsule-anchor#110) and never a row from before
-        origins were recorded. Purely a read."""
-        return self._store.get_public_statement(entry_hash)
+        origins were recorded. Purely a read. ``alg`` -49 reads the ML-DSA-65 Receipt an opt-in
+        registration stored beside it (``None`` when none was issued); nothing is signed here."""
+        held = self._store.get_public_statement(entry_hash)
+        if held is None or alg is None or alg in _ED25519_ALGS:
+            return held
+        alt = self._store.get_alt_receipt(entry_hash, alg)
+        return None if alt is None else (alt, held[1], held[2])
 
     def reissue_public_receipt(
         self,
@@ -2554,38 +2728,42 @@ class AnchorerService:
         signing, the leaf at ``leaf_index`` must be ``entry_hash``'s and the Receipt's own
         signature must verify under ``old_public_key`` over the historical root, so a row that
         does not match its tree is never re-signed. Raises ``ReceiptReissueError`` otherwise."""
+        from cryptography.exceptions import InvalidSignature
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        from .checkpoint_keys import ml_dsa_public_key
 
         decoded = _decode_cose_sign1(receipt)
         if decoded is None:
             raise ReceiptReissueError("the stored Receipt is not a COSE_Sign1")
         protected_bstr, _unprotected, _payload, signature = decoded
         try:
-            protected = cbor2.loads(protected_bstr)
-            claims = dict(protected[HDR_CWT_CLAIMS])
+            alg = self._receipt_alg(receipt)
             proof = self.inclusion_proof_ct(leaf_index, tree_size)
             root = bytes.fromhex(proof.root_hash)
             if proof.leaf_hash != ct.leaf_hash(bytes.fromhex(entry_hash)):
                 raise ReceiptReissueError("the leaf at the stored position is not this entry")
-            Ed25519PublicKey.from_public_bytes(old_public_key).verify(
-                signature, cbor2.dumps(["Signature1", protected_bstr, b"", root])
-            )
-            continuity = protected.get(_COSE_CONTINUITY_LABEL)
-            return build_cose_receipt(
-                tree_size=tree_size,
-                leaf_index=leaf_index,
-                audit_path=[bytes.fromhex(h) for h in proof.audit_path],
-                root=root,
-                sign=lambda payload: bytes.fromhex(self._attestor.attest(payload).signature),
-                iat=claims[_CWT_IAT],
-                grade=protected.get(_COSE_GRADE_LABEL),
-                continuity=(continuity[0], continuity[1]) if continuity is not None else None,
-                iss=self.receipt_issuer,
-                sub=claims.get(_CWT_SUB),
-                kid=self._attestor.key_id.encode("utf-8"),
-            )
+            # The old signature must verify under its own algorithm's key (Ed25519, or the
+            # ML-DSA key the retired entry names) before anything is re-signed.
+            sig_structure = cbor2.dumps(["Signature1", protected_bstr, b"", root])
+            if alg in _ED25519_ALGS:
+                Ed25519PublicKey.from_public_bytes(old_public_key).verify(signature, sig_structure)
+                new_alg = _COSE_ALG_EDDSA
+            elif alg in (_COSE_ALG_ML_DSA_65, _COSE_ALG_ML_DSA_87):
+                try:
+                    ml_dsa_public_key(alg, old_public_key).verify(signature, sig_structure)
+                except InvalidSignature as exc:
+                    raise ReceiptReissueError("the stored Receipt does not verify under its key") from exc
+                new_alg = alg
+            else:
+                raise ReceiptReissueError("the stored Receipt names an algorithm this witness cannot re-sign")
+            # The same algorithm under the key signing now; none configured fails closed
+            # (ReceiptKeyUnavailableError is a ReceiptReissueError's sibling, mapped to 503).
+            return self._resign_receipt(entry_hash, receipt, leaf_index, tree_size, new_alg)
         except (ReceiptReissueError, StoreUnavailable, WriterBusy):
             raise
+        except ReceiptKeyUnavailableError as exc:
+            raise ReceiptReissueError(str(exc)) from exc
         except Exception as exc:  # noqa: BLE001 - any other failure must not sign or leak detail
             logger.warning("capsule-anchor#191: cannot re-issue the Receipt for %s: %r", entry_hash, exc)
             raise ReceiptReissueError("the Receipt cannot be re-issued; retry") from exc
