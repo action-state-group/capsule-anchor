@@ -18,6 +18,7 @@ from pathlib import Path
 import cbor2
 import pytest
 from capsule_anchor.anchoring import router
+from capsule_anchor.anchoring.checkpoint_keys import ml_dsa_thumbprint
 from capsule_anchor.anchoring.router import configure_submitters
 from capsule_anchor.anchoring.scrapi import RETIRED_KEYS_ENV
 from capsule_anchor.anchoring.service import AnchorerService
@@ -30,6 +31,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi.testclient import TestClient
 from scitt_cose.receipt import verify_receipt
 
+from .pg_isolation import TEST_DATABASE_URL
 from .test_checkpoint_cnsa import CASES, _key_header
 
 SEED_65 = "07" * 32
@@ -520,6 +522,7 @@ def test_the_registration_policy_lists_no_ml_dsa_key_without_one(client_without_
 # --- review fixes ------------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(TEST_DATABASE_URL is not None, reason="swaps stored rows through the in-memory store's dicts")
 def test_a_cnsa_checkpoint_registered_with_an_ed25519_receipt_is_answered_with_ml_dsa_87(client):
     """One registered before this witness signed CNSA 2.0 Receipts: its stored Receipt is Ed25519."""
     first = _cnsa(client).json()
@@ -534,6 +537,7 @@ def test_a_cnsa_checkpoint_registered_with_an_ed25519_receipt_is_answered_with_m
     assert _cnsa(client).json()["receipt_b64"] == again["receipt_b64"]
 
 
+@pytest.mark.skipif(TEST_DATABASE_URL is not None, reason="swaps stored rows through the in-memory store's dicts")
 def test_a_cnsa_resubmission_without_the_key_is_refused_not_answered_with_ed25519(monkeypatch):
     monkeypatch.setenv(ENV_87, SEED_87)
     c = TestClient(create_app())
@@ -602,3 +606,16 @@ def test_an_empty_key_file_fails_startup(tmp_path):
     f.write_text("\n")
     with pytest.raises(ValueError, match="empty"):
         load_mldsa_receipt_keys({"CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY_FILE": str(f)})
+
+
+def test_a_retired_ml_dsa_65_entry_with_the_sha384_thumbprint_is_refused(monkeypatch, tmp_path):
+    key = load_mldsa_receipt_keys({ENV_65: "09" * 32})[-49]
+    path = tmp_path / "retired.json"
+    path.write_text(json.dumps([{
+        "alg": -49,
+        "kid_hex": ml_dsa_thumbprint(-49, key.public_key, "sha384").hex(),
+        "public_key_hex": key.public_key.hex(),
+    }]))
+    monkeypatch.setenv(RETIRED_KEYS_ENV, str(path))
+    with pytest.raises(ValueError, match="Thumbprint"):
+        create_app()

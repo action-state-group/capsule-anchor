@@ -2099,17 +2099,21 @@ class PostgresLogStore:
             self._transact(_run)
         return outcome["deleted"]
 
+    # FOR KEY SHARE locks the Receipt row until this transaction ends, so a prune on another
+    # instance waits for the insert and then (its cleanup statement sees the committed row)
+    # removes it: no alternative outlives the row it belongs to.
+    _PUT_ALT_RECEIPT_SQL = (
+        "INSERT INTO alt_receipts (entry_hash, alg, receipt) "
+        "SELECT %s, %s, %s WHERE EXISTS "
+        "(SELECT 1 FROM submitted_statements WHERE entry_hash = %s FOR KEY SHARE) "
+        "ON CONFLICT (entry_hash, alg) DO NOTHING"
+    )
+
     def put_alt_receipt(self, entry_hash: str, alg: int, receipt: bytes) -> bytes | None:
         """See InMemoryLogStore.put_alt_receipt. The insert is conditional on the Receipt row
-        still existing, in the one statement, so a prune on another instance never leaves an
-        alternative behind."""
+        still existing, and holds that row against a concurrent prune until it commits."""
         def _run() -> None:
-            self._conn.execute(
-                "INSERT INTO alt_receipts (entry_hash, alg, receipt) "
-                "SELECT %s, %s, %s WHERE EXISTS (SELECT 1 FROM submitted_statements WHERE entry_hash = %s) "
-                "ON CONFLICT (entry_hash, alg) DO NOTHING",
-                (entry_hash, alg, receipt, entry_hash),
-            )
+            self._conn.execute(self._PUT_ALT_RECEIPT_SQL, (entry_hash, alg, receipt, entry_hash))
 
         with self._lock:
             self._transact(_run)
