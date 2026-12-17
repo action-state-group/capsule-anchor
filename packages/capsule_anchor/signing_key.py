@@ -192,3 +192,70 @@ def signing_key_seed_hex(key: Ed25519PrivateKey) -> str:
         serialization.NoEncryption(),
     )
     return raw.hex()
+
+
+# --- ML-DSA Receipt keys (capsule-anchor#201) -----------------------------------------------
+#
+# Optional second signing identities for Receipts: ML-DSA-65 (COSE -49) for an explicit opt-in,
+# and ML-DSA-87 (COSE -50) for a CNSA 2.0 checkpoint (CLL -05). Each is a 32-byte seed, hex, in
+# an env var or a mounted secret file, like the Ed25519 key above; none configured leaves the
+# witness exactly as it was. ML-DSA signs with the empty context string (RFC 9964 s5).
+
+ENV_MLDSA65_KEY_HEX = "CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY"
+ENV_MLDSA65_KEY_FILE = "CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY_FILE"
+ENV_MLDSA87_KEY_HEX = "CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY"
+ENV_MLDSA87_KEY_FILE = "CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY_FILE"
+
+
+@dataclass(frozen=True)
+class MLDSAReceiptKey:
+    """An ML-DSA Receipt signing key: ``alg`` is the COSE code point (-49 or -50)."""
+
+    alg: int
+    private_key: object  # cryptography MLDSA65PrivateKey | MLDSA87PrivateKey
+    public_key: bytes
+    kid: bytes  # the RFC 9679 COSE Key Thumbprint: SHA-256 for -49, SHA-384 (CNSA 2.0) for -50
+
+    def sign(self, message: bytes) -> bytes:
+        return self.private_key.sign(message)
+
+
+def _mldsa_key(alg: int, hex_seed: str) -> MLDSAReceiptKey:
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+
+    from capsule_anchor.anchoring.checkpoint_keys import ALG_ML_DSA_65, ml_dsa_thumbprint
+
+    raw = bytes.fromhex(hex_seed.strip())
+    if len(raw) != 32:
+        raise ValueError(f"an ML-DSA receipt key seed must be 32 bytes (got {len(raw)}), hex-encoded")
+    cls = mldsa.MLDSA65PrivateKey if alg == ALG_ML_DSA_65 else mldsa.MLDSA87PrivateKey
+    private = cls.from_seed_bytes(raw)
+    public = private.public_key().public_bytes_raw()
+    hash_name = "sha256" if alg == ALG_ML_DSA_65 else "sha384"
+    return MLDSAReceiptKey(alg, private, public, ml_dsa_thumbprint(alg, public, hash_name))
+
+
+def load_mldsa_receipt_keys(env: dict[str, str] | None = None) -> dict[int, MLDSAReceiptKey]:
+    """The configured ML-DSA Receipt keys by COSE alg; empty when none is configured.
+
+    Raises ``ValueError`` on a malformed seed so startup fails rather than silently signing
+    with fewer algorithms than the operator configured."""
+    from capsule_anchor.anchoring.checkpoint_keys import ALG_ML_DSA_65, ALG_ML_DSA_87
+
+    e = os.environ if env is None else env
+    keys: dict[int, MLDSAReceiptKey] = {}
+    for alg, hex_env, file_env in (
+        (ALG_ML_DSA_65, ENV_MLDSA65_KEY_HEX, ENV_MLDSA65_KEY_FILE),
+        (ALG_ML_DSA_87, ENV_MLDSA87_KEY_HEX, ENV_MLDSA87_KEY_FILE),
+    ):
+        seed = (e.get(hex_env) or "").strip()
+        path = (e.get(file_env) or "").strip()
+        if not seed and path:
+            seed = Path(path).read_text(encoding="ascii").strip()
+            if not seed:
+                # Configured but empty (a secret mounted before it has a value): fail startup
+                # rather than run without the key the operator named.
+                raise ValueError(f"{file_env}: {path} is empty")
+        if seed:
+            keys[alg] = _mldsa_key(alg, seed)
+    return keys

@@ -238,6 +238,14 @@ def create_app() -> FastAPI:
 
     payload_policy = policy_from_env(statement_limit=MAX_STATEMENT_BYTES)
 
+    # capsule-anchor#201: optional ML-DSA Receipt keys. None configured leaves Receipts
+    # Ed25519 only; a malformed seed fails startup.
+    from capsule_anchor.signing_key import load_mldsa_receipt_keys
+
+    mldsa_receipt_keys = load_mldsa_receipt_keys()
+    for _alg, _key in sorted(mldsa_receipt_keys.items()):
+        logger.info("ML-DSA Receipt key loaded: COSE alg %s, kid %s", _alg, _key.kid.hex())
+
     if database_url:
         from capsule_anchor.anchoring.store import PostgresLogStore
         _store: object = PostgresLogStore(database_url)
@@ -247,6 +255,7 @@ def create_app() -> FastAPI:
             consistency_proof_policy=consistency_proof_policy,
             payload_policy=payload_policy,
             receipt_issuer=f"did:web:{public_host}",
+            mldsa_receipt_keys=mldsa_receipt_keys,
         )
     else:
         _svc = AnchorerService(
@@ -254,6 +263,7 @@ def create_app() -> FastAPI:
             consistency_proof_policy=consistency_proof_policy,
             payload_policy=payload_policy,
             receipt_issuer=f"did:web:{public_host}",
+            mldsa_receipt_keys=mldsa_receipt_keys,
         )
     logger.info("embedded payloads: %s", payload_policy.describe()["embedded_payloads"])
     logger.info("consistency-proof policy for native checkpoint logs: %s", consistency_proof_policy)
@@ -452,6 +462,10 @@ def create_app() -> FastAPI:
             "receipt_issuer": svc.receipt_issuer,
             "selection": "select the key by the receipt's kid (or a signed tree head's signature.key_id); "
             "for a receipt without kid, try each published key until one verifies",
+            "ml_dsa": [
+                {"alg": k.alg, "kid_hex": k.kid.hex(), "public_key_hex": k.public_key.hex()}
+                for k in svc.mldsa_receipt_keys()
+            ],
             "rotation": "key_id here is the key signing now. A receipt or tree head signed by a retired "
             "key verifies only against that key as its operator publishes it (OPERATOR_GUIDE.md, Key "
             "rotation); with no published key that verifies, the receipt cannot be checked",

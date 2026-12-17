@@ -130,6 +130,10 @@ later checkpoint comes from the log's owner (capsule-anchor#110).
 
 Resubmitting a checkpoint already registered returns its original Receipt in every mode.
 
+A Receipt is Ed25519 unless the registration asks for ML-DSA-65 with `Receipt-Alg: ML-DSA-65` (needs the
+ML-DSA-65 key), and a CNSA 2.0 checkpoint's Receipt is always ML-DSA-87 (needs the ML-DSA-87 key; refused with
+501 without it). See the README and [`deploy/KEY-MANAGEMENT.md`](deploy/KEY-MANAGEMENT.md).
+
 **Who may submit.** Outside the enrolled-submitter allowlist, any key may register the
 FIRST checkpoint for a `log_id`; that key then owns it. A later `POST /checkpoints`
 checkpoint for the `log_id` signed by any other key is refused (403,

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import cbor2
 import pytest
+from capsule_anchor.signing_key import load_mldsa_receipt_keys
 from capsule_anchor.anchoring import router
 from capsule_anchor.anchoring.checkpoint_cose import (
     _decode_wire_proof,
@@ -148,9 +149,15 @@ def test_every_sha384_consistency_negative_is_refused(negative):
         )
 
 
+# The ML-DSA-87 Receipt key a CNSA 2.0 checkpoint is always receipted under (capsule-anchor#201).
+_RECEIPT_KEYS = load_mldsa_receipt_keys({"CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY": "07" * 32})
+
+
 @pytest.fixture()
 def client(monkeypatch):
     monkeypatch.setenv("CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF", "enforce")
+    # A CNSA 2.0 checkpoint is always receipted under ML-DSA-87 (capsule-anchor#201).
+    monkeypatch.setenv("CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY", "07" * 32)
     monkeypatch.setattr(
         router, "_POST_LIMITER", router._SlidingWindowLimiter(max_calls=1000, window_s=60.0)
     )
@@ -317,7 +324,7 @@ def test_a_signed_cnsa2_chain_is_accepted_and_its_digest_follows_the_published_r
 def test_a_tampered_proof_is_refused_by_the_proof_not_the_signature_and_leaves_the_tip(tmp_path):
     key, public = _signer(), _public(_signer())
     first, _ = _sha384_pair(key, "cnsa-tamper")
-    service = AnchorerService(db_path=str(tmp_path / "ct.db"))
+    service = AnchorerService(db_path=str(tmp_path / "ct.db"), mldsa_receipt_keys=_RECEIPT_KEYS)
     service.witness_checkpoint(parse_and_verify_checkpoint_cose(first, submitted_key=public))
     content = cbor2.loads(VECTOR_MMR.proof(11, 39))
     content[2][0][0] = bytes([content[2][0][0][0] ^ 1]) + content[2][0][0][1:]
@@ -370,6 +377,8 @@ def client_without_proof_policy(monkeypatch):
     """An app whose proof policy is off (read at construction), so only the width check can
     refuse a hash change: nothing here is refused for a missing proof."""
     monkeypatch.setenv("CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF", "off")
+    # A CNSA 2.0 checkpoint is always receipted under ML-DSA-87 (capsule-anchor#201).
+    monkeypatch.setenv("CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY", "07" * 32)
     monkeypatch.setattr(
         router, "_POST_LIMITER", router._SlidingWindowLimiter(max_calls=1000, window_s=60.0)
     )
@@ -429,7 +438,7 @@ def test_a_96_hex_key_id_binds_only_with_the_cnsa2_key_alg():
 
 def test_a_legacy_96_hex_label_without_key_alg_does_not_own_the_log(tmp_path):
     key, public = _signer(), _public(_signer())
-    service = AnchorerService(db_path=str(tmp_path / "ct.db"))
+    service = AnchorerService(db_path=str(tmp_path / "ct.db"), mldsa_receipt_keys=_RECEIPT_KEYS)
     service._store.put_checkpoint_witness(
         "legacy", mmr_size=4, mmr_root="0" * 64, key_id="ab" * 48, timestamp="2026-12-16T00:00:00Z"
     )
@@ -464,10 +473,10 @@ def test_the_binding_survives_a_reopened_store(tmp_path):
     key, public = _signer(), _public(_signer())
     first, _ = _sha384_pair(key, "cnsa-reopen")
     path = str(tmp_path / "ct.db")
-    AnchorerService(db_path=path).witness_checkpoint(
+    AnchorerService(db_path=path, mldsa_receipt_keys=_RECEIPT_KEYS).witness_checkpoint(
         parse_and_verify_checkpoint_cose(first, submitted_key=public)
     )
-    owner = AnchorerService(db_path=path).checkpoint_owner_key("cnsa-reopen")
+    owner = AnchorerService(db_path=path, mldsa_receipt_keys=_RECEIPT_KEYS).checkpoint_owner_key("cnsa-reopen")
     assert owner == (ml_dsa_thumbprint(-50, public, "sha384").hex(), -50)
 
 

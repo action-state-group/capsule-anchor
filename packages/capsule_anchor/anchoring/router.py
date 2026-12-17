@@ -130,6 +130,9 @@ from .service import (
     DuplicateCheckpointError,
     LogKeyMismatchError,
     NotACheckpointError,
+    ReceiptAlgError,
+    ReceiptKeyUnavailableError,
+    ReceiptReissueError,
     RollbackError,
     SubjectRefusedError,
 )
@@ -305,6 +308,39 @@ class InclusionProofRequest(BaseModel):
 class VerifyInclusionRequest(BaseModel):
     proof: MerkleProof
     anchored_root_hash: str | None = None
+
+
+#: The request header that opts a registration in to an ML-DSA Receipt (capsule-anchor#201).
+RECEIPT_ALG_HEADER = "Receipt-Alg"
+
+
+def requested_receipt_alg(request: Request) -> int | None:
+    """The COSE alg a registration asks its Receipt to be signed under: ``-49`` for
+    ``Receipt-Alg: ML-DSA-65``, ``None`` for no header or ``Ed25519`` (the default).
+    Any other value is a 400, never ignored, so no caller gets a different algorithm than
+    the one it named."""
+    values = request.headers.getlist(RECEIPT_ALG_HEADER)
+    if not values:
+        return None
+    if len(values) != 1:
+        raise HTTPException(status_code=400, detail=f"send exactly one {RECEIPT_ALG_HEADER} header")
+    value = values[0].strip()
+    if value == "ML-DSA-65":
+        return -49
+    if value == "Ed25519":
+        return None
+    raise HTTPException(
+        status_code=400, detail=f"{RECEIPT_ALG_HEADER} must be ML-DSA-65 or Ed25519"
+    )
+
+
+def receipt_alg_http_error(exc: Exception) -> HTTPException:
+    """The HTTP form of a Receipt algorithm refusal from the service."""
+    if isinstance(exc, ReceiptAlgError):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, ReceiptKeyUnavailableError):
+        return HTTPException(status_code=501, detail=str(exc))
+    return HTTPException(status_code=503, detail=str(exc))
 
 
 class RegisterStatementRequest(BaseModel):
@@ -586,6 +622,22 @@ class CheckpointReadBackResponse(BaseModel):
     tree_size: int
     equivocations: list[CheckpointEquivocation]
     continuity_grade: str | None = None
+    #: For an ML-DSA record: its public key, unpadded base64url, as stored when the record was
+    #: registered (not the key that authenticates this read); ``null`` for an Ed25519 record
+    #: (``key_id`` is the key) and for a record registered before keys were kept (#197).
+    key_b64url: str | None = None
+
+
+def _stored_key_b64url(svc, record: dict) -> str | None:
+    """The ML-DSA key stored for this record's own ``key_id`` and ``key_alg``, never the key
+    that authenticates the read (they differ after an enrollment rotation)."""
+    if record.get("key_alg") not in (-49, -50):
+        return None
+    try:
+        held = svc.get_checkpoint_key(record["key_id"])
+    except ValueError:
+        return None
+    return None if held is None else base64.urlsafe_b64encode(held[1]).rstrip(b"=").decode("ascii")
 
 
 def get_router() -> APIRouter:
@@ -722,6 +774,9 @@ def get_router() -> APIRouter:
         the key_id a relying party sees on a JSON ``Signature`` object: an STH,
         an ``/anchor/anchor`` receipt, a transparency-log entry).
 
+        (An ML-DSA Receipt, issued only on request or for a CNSA 2.0 checkpoint, names its own key
+        by the raw COSE Key Thumbprint as ``kid``; that key is in ``/.well-known/scitt-keys``.)
+
         A COSE Receipt names the same ``key_id`` in its protected ``kid`` (4)
         since capsule-anchor#104 (RFC 9943 Section 6); receipts issued before
         that carry no ``kid``. Either way a relying party takes the key itself
@@ -819,10 +874,13 @@ def get_router() -> APIRouter:
             )
 
         svc = get_service()
+        receipt_alg = requested_receipt_alg(request)
         try:
-            result = svc.register_signed_statement_full(statement_bytes)
+            result = svc.register_signed_statement_full(statement_bytes, receipt_alg=receipt_alg)
         except (CheckpointPayloadError, SubjectRefusedError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (ReceiptAlgError, ReceiptKeyUnavailableError, ReceiptReissueError) as exc:
+            raise receipt_alg_http_error(exc) from exc
         except RollbackError as exc:
             # A later mmr-checkpoint for a log_id this witness already holds:
             # the message names no size or root (capsule-anchor#110).
@@ -878,7 +936,7 @@ def get_router() -> APIRouter:
     # registers through the identical SCITT CT-log path. Same receipt shape.
     # Both routes share this one handler so /register and /v1/digest can never
     # drift apart.
-    def _register_digest(req: DigestRequest) -> RegisterStatementResponse:
+    def _register_digest(req: DigestRequest, request: Request) -> RegisterStatementResponse:
         if not _POST_LIMITER.is_allowed():
             raise HTTPException(status_code=429, detail="rate limit exceeded — try again later")
         cid = req.capsule_id.lower().strip()
@@ -889,11 +947,14 @@ def get_router() -> APIRouter:
             )
         statement_bytes = bytes.fromhex(cid)
         svc = get_service()
+        receipt_alg = requested_receipt_alg(request)
         try:
-            result = svc.register_signed_statement_full(statement_bytes)
+            result = svc.register_signed_statement_full(statement_bytes, receipt_alg=receipt_alg)
         except SubjectRefusedError as exc:
             # 32 bytes can be spelled to read as a statement with a ``sub``.
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (ReceiptAlgError, ReceiptKeyUnavailableError, ReceiptReissueError) as exc:
+            raise receipt_alg_http_error(exc) from exc
         return RegisterStatementResponse(
             receipt_b64=base64.b64encode(result.receipt).decode("ascii"),
             entry_hash=result.entry_hash,
@@ -919,7 +980,7 @@ def get_router() -> APIRouter:
         Offline verification: ``entry_hash = SHA256(bytes.fromhex(capsule_id))``
         — that is the CT log entry hash the inclusion proof covers.
         """
-        return _register_digest(req)
+        return _register_digest(req, request)
 
     @v1.get("/inclusion/{capsule_id}", response_model=InclusionResolveResponse)
     def inclusion(capsule_id: str) -> InclusionResolveResponse:
@@ -979,6 +1040,8 @@ def get_router() -> APIRouter:
             raise HTTPException(
                 status_code=409, detail={"error": str(exc), "code": exc.code}
             ) from exc
+        except (ReceiptAlgError, ReceiptKeyUnavailableError, ReceiptReissueError) as exc:
+            raise receipt_alg_http_error(exc) from exc
         if earlier is not None:
             return _stamp_response(earlier)
         try:
@@ -1050,6 +1113,8 @@ def get_router() -> APIRouter:
             raise HTTPException(
                 status_code=409, detail={"error": str(exc), "code": exc.code}
             ) from exc
+        except (ReceiptAlgError, ReceiptKeyUnavailableError, ReceiptReissueError) as exc:
+            raise receipt_alg_http_error(exc) from exc
         return _stamp_response(result)
 
     def _stamp_response(result) -> CheckpointStampResponse:
@@ -1203,6 +1268,14 @@ def get_router() -> APIRouter:
         (a new `mmr_size`/root for that `log_id`) gets a receipt reflecting
         the currently-deployed format.
         """
+        if RECEIPT_ALG_HEADER in request.headers:
+            # A CNSA 2.0 checkpoint's Receipt is always ML-DSA-87 and any other checkpoint's
+            # is Ed25519: nothing here is chosen per request (capsule-anchor#201).
+            raise HTTPException(
+                status_code=400,
+                detail=f"{RECEIPT_ALG_HEADER} is not taken on /checkpoints; a CNSA 2.0 "
+                "checkpoint's Receipt is always ML-DSA-87",
+            )
         body = await request.body()
         if not body:
             raise HTTPException(status_code=400, detail="empty checkpoint submission")
@@ -1336,6 +1409,39 @@ def get_router() -> APIRouter:
             tree_size=record["tree_size"],
             continuity_grade=record.get("continuity_grade"),
             equivocations=equivocations,
+            key_b64url=_stored_key_b64url(svc, record),
+        )
+
+    @canonical.get(
+        "/checkpoint-keys/{kid}",
+        response_class=Response,
+        responses={200: {"content": {"application/cbor": {}}}},
+    )
+    def checkpoint_key(kid: str) -> Response:
+        """The ML-DSA public key a registered checkpoint was verified under, by the checkpoint's
+        ``kid`` (its COSE Key Thumbprint, 64 hex characters, or 96 for the CNSA 2.0 profile), as an
+        AKP COSE Key ``{1: 7, 2: kid, 3: alg, -1: pub}``: the collateral data an Auditor needs
+        to redo the signature check (RFC 9943 Section 5.1.1.2; capsule-anchor#197). Public and
+        unsigned. It is the key this witness verified that checkpoint under, not a statement that
+        it is the log's producer: recompute the thumbprint (it must equal ``kid``), verify the
+        checkpoint under it, and decide independently whether to trust that key. 404 for a ``kid``
+        with no registered checkpoint, or one registered before keys were kept."""
+        kid = kid.lower()
+        if len(kid) not in (64, 96) or any(c not in "0123456789abcdef" for c in kid):
+            raise HTTPException(status_code=400, detail="kid must be 64 or 96 hex characters")
+        try:
+            held = get_service().get_checkpoint_key(kid)
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail="the stored key is not served") from exc
+        if held is None:
+            raise HTTPException(status_code=404, detail="no checkpoint was registered under this kid")
+        alg, key = held
+        import cbor2
+
+        return Response(
+            content=cbor2.dumps({1: 7, 2: bytes.fromhex(kid), 3: alg, -1: key}),
+            media_type="application/cbor",
+            headers={"Cache-Control": "public, max-age=3600"},
         )
 
     @canonical.post("/register", response_model=RegisterStatementResponse)
@@ -1354,7 +1460,7 @@ def get_router() -> APIRouter:
         no-egress CI test on the client (mirroring the existing "default
         emit never imports the checkpoint subpackage" test).
         """
-        return _register_digest(req)
+        return _register_digest(req, request)
 
     parent = APIRouter()
     parent.include_router(router)

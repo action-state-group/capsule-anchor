@@ -44,6 +44,7 @@ from dataclasses import dataclass
 import cbor2
 from fastapi import APIRouter, Request, Response
 
+from .checkpoint_keys import ML_DSA_SIZES, ml_dsa_thumbprint
 from .router import get_service
 from .service import ReceiptReissueError, _decode_cose_sign1
 from .store import StoreUnavailable, WriterBusy
@@ -69,11 +70,26 @@ _NO_KID = object()  # a protected header without the kid label
 _COSE_KID_LABEL = 4  # protected header label for a Receipt's kid (RFC 9052 s3.1)
 
 
+_AKP = 7  # COSE_Key kty for an algorithm key pair (RFC 9964), carrying an ML-DSA key
+_ALG = 3
+_PUB = -1
+
+
 @dataclass(frozen=True)
 class _Key:
+    """A Receipt verification key. ``kid`` is its text name: for an Ed25519 key the ``kid``
+    the Receipt carries, UTF-8; for an ML-DSA key (``alg`` -49 or -50) the hex of the
+    thumbprint ``kid_raw`` that the Receipt carries as raw bytes."""
+
     kid: str
     public_key: bytes
     withdrawn: bool = False
+    alg: int | None = None
+    kid_raw: bytes | None = None
+
+    @property
+    def kid_bytes(self) -> bytes:
+        return self.kid_raw if self.kid_raw is not None else self.kid.encode("utf-8")
 
 
 def load_retired_keys(path: str | None = None) -> list[_Key]:
@@ -92,19 +108,40 @@ def load_retired_keys(path: str | None = None) -> list[_Key]:
     keys: list[_Key] = []
     for item in raw:
         try:
-            kid, pub = item["kid"], bytes.fromhex(item["public_key_hex"])
+            alg = item.get("alg")
+            pub = bytes.fromhex(item["public_key_hex"])
             withdrawn = item.get("withdrawn", False)
+            # An ML-DSA entry names its thumbprint as ``kid_hex`` (the Receipt's kid is those
+            # raw bytes); an Ed25519 entry names its text ``kid``.
+            kid_raw = bytes.fromhex(item["kid_hex"]) if alg is not None else None
+            kid = kid_raw.hex() if alg is not None else item["kid"]
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ValueError(f"{RETIRED_KEYS_ENV}: bad entry {item!r}") from exc
-        if not isinstance(kid, str) or not kid or len(pub) != 32 or not isinstance(withdrawn, bool):
+        if alg is not None:
+            sizes = ML_DSA_SIZES.get(alg)
+            if sizes is None or len(pub) != sizes[0] or not kid_raw:
+                raise ValueError(f"{RETIRED_KEYS_ENV}: bad entry {item!r}")
+            # The kid a Receipt carries is the key's thumbprint: a typo here would leave the
+            # entry matching nothing, so a withdrawn key would silently keep being served.
+            # SHA-256 for ML-DSA-65, SHA-384 (the CNSA 2.0 profile) for ML-DSA-87: the hash this
+            # witness signs the kid with (signing_key.py), so no other spelling ever matches.
+            if kid_raw != ml_dsa_thumbprint(alg, pub, "sha256" if alg == -49 else "sha384"):
+                raise ValueError(f"{RETIRED_KEYS_ENV}: kid_hex is not the key's COSE Key Thumbprint: {item!r}")
+        elif not isinstance(kid, str) or not kid or len(pub) != 32:
+            raise ValueError(f"{RETIRED_KEYS_ENV}: bad entry {item!r}")
+        if not isinstance(withdrawn, bool):
             raise ValueError(f"{RETIRED_KEYS_ENV}: bad entry {item!r}")
         if any(k.kid == kid for k in keys):
             raise ValueError(f"{RETIRED_KEYS_ENV}: kid {kid!r} listed twice")
-        keys.append(_Key(kid, pub, withdrawn))
+        keys.append(_Key(kid, pub, withdrawn, alg, kid_raw))
     return keys
 
 
 def _cose_key(key: _Key) -> dict:
+    if key.alg is not None:
+        # An ML-DSA key: an AKP key naming its algorithm (RFC 9964 s6; a verifier checks the
+        # key's alg against the Receipt's), with the thumbprint the Receipts carry as kid.
+        return {_KTY: _AKP, _KID: key.kid_bytes, _ALG: key.alg, _PUB: key.public_key}
     # No alg (3): the label is optional, and a COSE_Key that names one verifies only that
     # algorithm (RFC 9052 s7.1), so naming either -8 or -19 would stop it verifying the other
     # generation of Receipts this witness has issued.
@@ -132,8 +169,9 @@ def _store_problem(exc: Exception) -> Response:
     return _problem(503, "Service Unavailable", "the log database is unavailable; retry", retry=True)
 
 
-def _b64url(kid: str) -> str:
-    return base64.urlsafe_b64encode(kid.encode("utf-8")).rstrip(b"=").decode("ascii")
+def _b64url(kid: str | bytes) -> str:
+    raw = kid if isinstance(kid, bytes) else kid.encode("utf-8")
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
 def _find_key(all_keys: list[_Key], requested: str) -> _Key | None:
@@ -144,7 +182,7 @@ def _find_key(all_keys: list[_Key], requested: str) -> _Key | None:
         if key.kid == requested:
             return key
     for key in all_keys:
-        if _b64url(key.kid) == requested:
+        if _b64url(key.kid_bytes) == requested:
             return key
     return None
 
@@ -155,7 +193,7 @@ def check_aliases(all_keys: list[_Key]) -> None:
     section 2.2 forbids such a pair)."""
     owner: dict[str, _Key] = {}
     for key in all_keys:
-        for alias in (key.kid, _b64url(key.kid)):
+        for alias in (key.kid, _b64url(key.kid_bytes)):
             seen = owner.setdefault(alias, key)
             if seen.kid != key.kid or seen.public_key != key.public_key:
                 raise ValueError(
@@ -168,10 +206,21 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
     retired = load_retired_keys() if retired_keys is None else retired_keys
     router = APIRouter(tags=["scrapi"])
 
-    def current_keys() -> list[_Key]:
+    def live_keys() -> list[_Key]:
+        """The keys this witness signs Receipts with now: Ed25519, and each configured
+        ML-DSA key (capsule-anchor#201)."""
         svc = get_service()
         current = _Key(svc.attestor.key_id, svc.authority_pubkey())
-        return [current] + [k for k in retired if k.kid != current.kid or k.public_key != current.public_key]
+        mldsa = [_Key(k.kid.hex(), k.public_key, False, k.alg, k.kid) for k in svc.mldsa_receipt_keys()]
+        return [current, *mldsa]
+
+    def current_keys() -> list[_Key]:
+        live = live_keys()
+        return live + [
+            k
+            for k in retired
+            if not any(k.kid == c.kid and k.public_key == c.public_key for c in live)
+        ]
 
     # Fail startup on an ambiguous set: the retired file plus the key signing now.
     check_aliases(current_keys())
@@ -196,11 +245,15 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             raise ReceiptReissueError("the stored Receipt is malformed") from exc
         if kid is not _NO_KID and not isinstance(kid, bytes):  # present but mistyped, null included
             raise ReceiptReissueError("the stored Receipt is malformed")
-        name = kid.decode("utf-8", errors="replace") if kid is not _NO_KID else None
         for key in retired:
-            # The current key is looked up only for a withdrawn kid, so a Receipt that names
+            # The current keys are looked up only for a withdrawn kid, so a Receipt that names
             # no withdrawn key is served without it.
-            if key.withdrawn and key.kid == name and key.public_key != keys()[0].public_key:
+            if (
+                key.withdrawn
+                and kid is not _NO_KID
+                and key.kid_bytes == kid
+                and not any(k.kid_bytes == kid and k.public_key == key.public_key for k in live_keys())
+            ):
                 return key
         return None
 
@@ -209,15 +262,20 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
         response_class=Response,
         responses={200: {"content": {COSE_CONTENT_TYPE: {}}}, **_PROBLEMS},
     )
-    def resolve_receipt(entry_id: str, request: Request) -> Response:
+    def resolve_receipt(entry_id: str, request: Request, alg: str | None = None) -> Response:
         """Resolve the Receipt for an EntryID (SCRAPI s2.4): 200 with the COSE Receipt,
         400 for an id that is not 64 hex, 404 when none exists (unknown, pruned by
-        retention, or not a plain registration)."""
+        retention, or not a plain registration). By default the Ed25519 Receipt; with
+        ``?alg=ML-DSA-65`` the ML-DSA-65 Receipt an opt-in registration issued (404 when
+        none was). Nothing is signed by a read (capsule-anchor#201)."""
         eid = entry_id.lower()
         if len(eid) != 64 or any(c not in "0123456789abcdef" for c in eid):
             return _problem(400, "Bad Request", "the EntryID must be 64 hex characters")
+        if alg not in (None, "Ed25519", "ML-DSA-65"):
+            return _problem(400, "Bad Request", "alg must be Ed25519 or ML-DSA-65")
         try:
-            cached = get_service().get_public_receipt(eid)
+            svc = get_service()
+            cached = svc.get_public_receipt(eid, -49) if alg == "ML-DSA-65" else svc.get_public_receipt(eid)
         except (StoreUnavailable, WriterBusy) as exc:
             return _store_problem(exc)
         if cached is None:

@@ -405,6 +405,33 @@ resources name no `alg`, so one key verifies Receipts of either generation. Veri
 read these Receipts must be on a release that accepts -19 (upgrade `capsulectl` first). This concerns
 Receipts only.
 
+**Checkpoint keys ([#197](https://github.com/action-state-group/capsule-anchor/issues/197)).** An ML-DSA checkpoint's
+`kid` is only a thumbprint, so the witness keeps the public key it verified the checkpoint under and serves it at
+`GET /checkpoint-keys/{kid}` (an AKP COSE Key; `kid` in hex, 64 characters, or 96 under the CNSA 2.0 profile) and as
+`key_b64url` on the signed `GET /checkpoints/{log_id}`. An Auditor recomputes the thumbprint (it must equal `kid`),
+verifies the checkpoint under the key, and decides for itself whether that key is the log's producer: the witness
+asserts no identity. A checkpoint registered before keys were kept answers 404 until a new registration verifies
+under the same key.
+
+**ML-DSA Receipts, for re-anchoring ([#201](https://github.com/action-state-group/capsule-anchor/issues/201)).**
+Ed25519 (-19) stays the default. A witness with an ML-DSA-65 Receipt key signs a Receipt under COSE
+`alg` -49 when a registration sends `Receipt-Alg: ML-DSA-65` (on `POST /register`, `POST /v1/digest` or
+`POST /transparency/register-statement`); any other value is a 400, and a witness without the key answers
+501, never an Ed25519 Receipt in its place. Opting in on a statement already registered returns a new
+ML-DSA-65 Receipt over the same leaf and registration time, and the same bytes on each later request; the
+Ed25519 Receipt stays readable at `GET /entries/{id}` (`?alg=ML-DSA-65` reads the other one) and still
+verifies. The Receipt of a CNSA 2.0 checkpoint (ML-DSA-87, SHA-384 `kid`) is always ML-DSA-87 (-50) with no
+opt-in, and is refused (501) when the witness has no ML-DSA-87 key; `POST /checkpoints` takes no
+`Receipt-Alg`. An ML-DSA Receipt's protected `kid` (label 4) is the key's RFC 9679 COSE Key Thumbprint as raw
+bytes (32 bytes with SHA-256 for -49; 48 with SHA-384 for -50), and the signature uses the empty ML-DSA
+context (RFC 9964 Section 5). The key is served in `GET /.well-known/scitt-keys` (and by `kid` at
+`/.well-known/scitt-keys/{kid}`) as an AKP COSE Key `{1: 7, 2: kid, 3: alg, -1: pub}`, and listed in
+`GET /transparency/registration-policy` (`receipts.key.ml_dsa`), which also states these rules
+(`receipts.ml_dsa`). To re-anchor an Ed25519-era record, register a Re-anchor Statement (AAC -07,
+Cross-algorithm re-anchoring) as its JCS text on `POST /transparency/register-statement` with the opt-in:
+the leaf entry is the SHA-256 of that text, as AAC's `reanchor.Verify` expects. Keys and rotation:
+[`deploy/KEY-MANAGEMENT.md`](deploy/KEY-MANAGEMENT.md).
+
 **Limits on `sub`.** A statement whose CWT `sub` is over 1024 bytes of UTF-8, or contains U+0000
 (NUL), is refused (400) and nothing is written: the `sub` is indexed for
 `GET /transparency/statements?subject=`. A statement registered before these limits still
