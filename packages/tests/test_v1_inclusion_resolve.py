@@ -94,7 +94,7 @@ def test_resolve_receipt_is_cose_sign1_over_the_root(client):
     tag = cbor2.loads(base64.b64decode(body["receipt_b64"]))
     assert getattr(tag, "tag", None) == 18  # COSE_Sign1
     protected = cbor2.loads(tag.value[0])
-    assert protected[1] == -8   # EdDSA
+    assert protected[1] == -19  # Ed25519 (RFC 9864)
     assert protected[395] == 1  # vds = RFC9162_SHA256
 
 

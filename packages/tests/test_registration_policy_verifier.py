@@ -127,7 +127,7 @@ def _verify_receipt(policy: dict, pub: Ed25519PublicKey, statement: bytes, reg: 
     protected_bstr, unprotected, payload, signature = receipt.value
     assert payload is None  # detached
     protected = cbor2.loads(protected_bstr)
-    assert protected[1] == -8
+    assert protected[1] == -19
     assert protected[vds["label"]] == vds["value"]
     assert protected[4] == rules["key"]["key_id"].encode("utf-8")
     assert protected[15][1] == rules["key"]["receipt_issuer"]

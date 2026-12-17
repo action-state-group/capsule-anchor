@@ -397,13 +397,13 @@ entry = SHA-256(Sig_structure)          # RFC 9052 section 4.4, signature exclud
 leaf  = SHA-256(0x00 || entry)          # RFC 9162 leaf hash; the Receipt's inclusion proof is over this leaf
 ```
 
-**Receipt signature algorithm.** Receipts are signed with Ed25519 and carry COSE `alg` -8
-(EdDSA) in the protected header. RFC 9864 deprecates -8 for Ed25519 in favor of -19
-([issue #92](https://github.com/action-state-group/capsule-anchor/issues/92)). The witness
-moves to -19 only after the verifiers that read these Receipts accept -19 beside -8 and have
-released, so -8 stays until then. A Receipt already issued with -8 keeps verifying after the
-move. The release note of the release that switches the witness to -19 tells users to upgrade
-`capsulectl` first. This concerns Receipts only.
+**Receipt signature algorithm.** Receipts are signed with Ed25519 and carry COSE `alg` -19
+(Ed25519, RFC 9864) in the protected header. Receipts issued before the witness moved to -19
+carry -8 (EdDSA, deprecated for Ed25519 by RFC 9864; [issue #92](https://github.com/action-state-group/capsule-anchor/issues/92))
+and keep verifying: a verifier reads the `alg` and accepts both. The COSE Keys served by the SCRAPI key
+resources name no `alg`, so one key verifies Receipts of either generation. Verifiers that
+read these Receipts must be on a release that accepts -19 (upgrade `capsulectl` first). This concerns
+Receipts only.
 
 **Limits on `sub`.** A statement whose CWT `sub` is over 1024 bytes of UTF-8, or contains U+0000
 (NUL), is refused (400) and nothing is written: the `sub` is indexed for

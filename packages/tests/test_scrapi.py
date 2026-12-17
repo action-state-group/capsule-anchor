@@ -197,7 +197,7 @@ def test_entries_store_failure_is_problem_details_with_retry_after(client, monke
 
 
 def _key_for(cose_key: dict) -> bytes:
-    assert cose_key[1] == 1 and cose_key[-1] == 6 and cose_key[3] == -8
+    assert cose_key[1] == 1 and cose_key[-1] == 6 and 3 not in cose_key  # no alg: one key verifies -8 and -19 Receipts
     return cose_key[-2]
 
 
@@ -223,6 +223,27 @@ def test_a_receipt_verifies_with_the_key_picked_by_its_kid(client):
         pub = Ed25519PublicKey.from_public_bytes(_key_for(cbor2.loads(resp.content)))
         pem = pub.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
         assert verify_receipt(receipt, leaf_entry_hex=reg["entry_hash"], log_public_key_pem=pem).ok
+
+
+def test_one_discovered_key_verifies_both_receipt_generations(client, monkeypatch):
+    # Receipts issued before the switch carry alg -8; new ones carry -19. The key resource names no
+    # alg, so the same discovered key verifies both.
+    from capsule_anchor.anchoring import service
+
+    def issue(alg, cid):
+        monkeypatch.setattr(service, "_COSE_ALG_EDDSA", alg)
+        reg = client.post("/register", json={"capsule_id": cid}).json()
+        return reg, client.get(f"/entries/{reg['entry_hash']}").content
+
+    old_reg, old = issue(-8, "ab" * 32)
+    new_reg, new = issue(-19, "cd" * 32)
+    assert cbor2.loads(cbor2.loads(old).value[0])[1] == -8
+    assert cbor2.loads(cbor2.loads(new).value[0])[1] == -19
+    kid = cbor2.loads(cbor2.loads(new).value[0])[4]
+    for form in (kid.decode(), base64.urlsafe_b64encode(kid).rstrip(b"=").decode()):
+        pub = _key_for(cbor2.loads(client.get(f"/.well-known/scitt-keys/{form}").content))
+        for reg, receipt in ((old_reg, old), (new_reg, new)):
+            assert _verify(receipt, reg["entry_hash"], pub).ok
 
 
 def test_unknown_kid_is_404_problem_details(client):

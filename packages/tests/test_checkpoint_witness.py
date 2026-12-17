@@ -242,7 +242,7 @@ def test_checkpoint_end_to_end_offline_verify(client, key):
     protected_bstr, unprotected, payload, signature = tag.value
     assert payload is None  # detached: the root is the signed payload
     protected = cbor2.loads(protected_bstr)
-    assert protected[1] == -8  # EdDSA
+    assert protected[1] == -19  # Ed25519 (RFC 9864)
     assert protected[395] == 1  # RFC9162_SHA256
 
     vdp = unprotected[396]
