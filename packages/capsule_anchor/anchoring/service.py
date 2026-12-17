@@ -2583,7 +2583,10 @@ class AnchorerService:
         Raises ``ValueError`` for a stored key that is not the thumbprint's: never served."""
         from .checkpoint_keys import HASH_BY_KID_LEN, ml_dsa_thumbprint
 
-        held = self._store.get_checkpoint_key(kid_hex)
+        # Under the service lock: a registration that rolls back after writing its key must
+        # not be seen half-done (the in-memory store lets a concurrent read see a write early).
+        with self._lock:
+            held = self._store.get_checkpoint_key(kid_hex)
         if held is None:
             return None
         alg, key = held

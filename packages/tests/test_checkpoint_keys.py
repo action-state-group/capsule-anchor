@@ -223,3 +223,20 @@ def test_the_registration_policy_says_what_the_key_is_and_is_not():
     policy = c.get("/transparency/registration-policy").json()
     text = str(policy)
     assert "checkpoint-keys" in text and "producer" in text
+
+
+def test_a_read_waits_for_the_registration_that_is_writing_the_key():
+    import threading
+
+    svc = AnchorerService(store=InMemoryLogStore())
+    pub = bytes(1952)
+    kid = ml_dsa_thumbprint(-49, pub).hex()
+    svc._store.put_checkpoint_key(kid, -49, pub)  # noqa: SLF001
+    out = []
+    with svc._lock:  # noqa: SLF001 - a registration in its section
+        t = threading.Thread(target=lambda: out.append(svc.get_checkpoint_key(kid)))
+        t.start()
+        t.join(0.3)
+        assert t.is_alive() and not out  # the read waits for the section to end
+    t.join(5)
+    assert out == [(-49, pub)]
