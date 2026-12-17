@@ -7,6 +7,11 @@
   SHA-384 thumbprint `kid`. Either is refused (501), never downgraded to Ed25519, when its key
   (`CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY`, `CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY`) is not configured. The keys are
   served as AKP COSE Keys at `/.well-known/scitt-keys` and listed in the registration policy.
+- **The witness keeps and serves the ML-DSA public key a checkpoint was verified under (#197).** An ML-DSA `kid`
+  is only a thumbprint, so an Auditor needs the key to redo the signature check. `GET /checkpoint-keys/{kid}`
+  returns it as an AKP COSE Key, and the signed `GET /checkpoints/{log_id}` carries it as `key_b64url`, looked up
+  by the record's own key. It is the key this witness verified under, not a claim that it is the log's producer.
+  A checkpoint registered before this change has none until a new registration verifies under the same key.
 
 ### Upgrading
 

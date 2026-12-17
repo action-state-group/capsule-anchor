@@ -409,8 +409,9 @@ def _ed25519_pubkey_pem(raw: bytes) -> bytes:
 def _resolve_verify_key(alg, kid: bytes, entry, submitted_key: bytes | None):
     """Pick the key this statement is checked under, in the order CLL -03
     gives (algorithm, key fits it, ``kid`` identifies it). Returns
-    ``(public key PEM, stored key_id, key_alg)``; ``key_alg`` is the ML-DSA
-    code point, or ``None`` for an Ed25519 key."""
+    ``(public key PEM, stored key_id, key_alg, ml_dsa_public_key)``; ``key_alg`` is the
+    ML-DSA code point, or ``None`` for an Ed25519 key, and the last item the raw ML-DSA public
+    key actually verified under (the pinned one for an enrolled log), ``None`` for Ed25519."""
     if alg not in ML_DSA_SIZES:
         if submitted_key is not None:
             raise NotACheckpointError(f"{KEY_HEADER} is only for an ML-DSA statement")
@@ -422,7 +423,7 @@ def _resolve_verify_key(alg, kid: bytes, entry, submitted_key: bytes | None):
         if alg == ALG_ED25519 and kid != raw:
             raise CheckpointSignatureError("kid is not the key that verifies this checkpoint")
         try:
-            return _ed25519_pubkey_pem(raw), raw.hex(), None
+            return _ed25519_pubkey_pem(raw), raw.hex(), None, None
         except Exception as exc:  # noqa: BLE001 -- 32 arbitrary bytes always parse as SOME Ed25519 key, but stay defensive
             raise NotACheckpointError(f"kid is not a valid Ed25519 public key: {exc}") from exc
 
@@ -447,7 +448,7 @@ def _resolve_verify_key(alg, kid: bytes, entry, submitted_key: bytes | None):
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
     pem = key.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
-    return pem, kid.hex(), alg
+    return pem, kid.hex(), alg, raw
 
 
 def parse_and_verify_checkpoint_cose(
@@ -537,7 +538,7 @@ def parse_and_verify_checkpoint_cose(
     hash_name = log_hash_for_key(alg, len(kid))
 
     entry = allowlist.get(unauth_iss) if allowlist is not None and unauth_iss else None
-    pubkey_pem, key_id, key_alg = _resolve_verify_key(alg, kid, entry, submitted_key)
+    pubkey_pem, key_id, key_alg, producer_key = _resolve_verify_key(alg, kid, entry, submitted_key)
 
     from scitt_cose.statement import CWT_ISS, CWT_SUB, parse_signed_statement
 
@@ -786,6 +787,9 @@ def parse_and_verify_checkpoint_cose(
         "key_id": key_id,
         # Not part of the signing body; binds the log to the key's algorithm.
         "key_alg": key_alg,
+        # The raw ML-DSA public key the signature verified under (None for Ed25519): kept by
+        # the service beside the registration, for Auditors (capsule-anchor#197).
+        "producer_key": producer_key,
         "timestamp": issued_at,
         # Not part of _CHECKPOINT_RECORD_FIELDS / the signing body -- purely
         # informational, served on the stamp for an enrolled submitter only.

@@ -405,6 +405,14 @@ resources name no `alg`, so one key verifies Receipts of either generation. Veri
 read these Receipts must be on a release that accepts -19 (upgrade `capsulectl` first). This concerns
 Receipts only.
 
+**Checkpoint keys ([#197](https://github.com/action-state-group/capsule-anchor/issues/197)).** An ML-DSA checkpoint's
+`kid` is only a thumbprint, so the witness keeps the public key it verified the checkpoint under and serves it at
+`GET /checkpoint-keys/{kid}` (an AKP COSE Key; `kid` in hex, 64 characters, or 96 under the CNSA 2.0 profile) and as
+`key_b64url` on the signed `GET /checkpoints/{log_id}`. An Auditor recomputes the thumbprint (it must equal `kid`),
+verifies the checkpoint under the key, and decides for itself whether that key is the log's producer: the witness
+asserts no identity. A checkpoint registered before keys were kept answers 404 until a new registration verifies
+under the same key.
+
 **ML-DSA Receipts, for re-anchoring ([#201](https://github.com/action-state-group/capsule-anchor/issues/201)).**
 Ed25519 (-19) stays the default. A witness with an ML-DSA-65 Receipt key signs a Receipt under COSE
 `alg` -49 when a registration sends `Receipt-Alg: ML-DSA-65` (on `POST /register`, `POST /v1/digest` or

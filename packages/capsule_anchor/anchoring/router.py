@@ -622,6 +622,22 @@ class CheckpointReadBackResponse(BaseModel):
     tree_size: int
     equivocations: list[CheckpointEquivocation]
     continuity_grade: str | None = None
+    #: For an ML-DSA record: its public key, unpadded base64url, as stored when the record was
+    #: registered (not the key that authenticates this read); ``null`` for an Ed25519 record
+    #: (``key_id`` is the key) and for a record registered before keys were kept (#197).
+    key_b64url: str | None = None
+
+
+def _stored_key_b64url(svc, record: dict) -> str | None:
+    """The ML-DSA key stored for this record's own ``key_id`` and ``key_alg``, never the key
+    that authenticates the read (they differ after an enrollment rotation)."""
+    if record.get("key_alg") not in (-49, -50):
+        return None
+    try:
+        held = svc.get_checkpoint_key(record["key_id"])
+    except ValueError:
+        return None
+    return None if held is None else base64.urlsafe_b64encode(held[1]).rstrip(b"=").decode("ascii")
 
 
 def get_router() -> APIRouter:
@@ -1393,6 +1409,39 @@ def get_router() -> APIRouter:
             tree_size=record["tree_size"],
             continuity_grade=record.get("continuity_grade"),
             equivocations=equivocations,
+            key_b64url=_stored_key_b64url(svc, record),
+        )
+
+    @canonical.get(
+        "/checkpoint-keys/{kid}",
+        response_class=Response,
+        responses={200: {"content": {"application/cbor": {}}}},
+    )
+    def checkpoint_key(kid: str) -> Response:
+        """The ML-DSA public key a registered checkpoint was verified under, by the checkpoint's
+        ``kid`` (its COSE Key Thumbprint, 64 hex characters, or 96 for the CNSA 2.0 profile), as an
+        AKP COSE Key ``{1: 7, 2: kid, 3: alg, -1: pub}``: the collateral data an Auditor needs
+        to redo the signature check (RFC 9943 Section 5.1.1.2; capsule-anchor#197). Public and
+        unsigned. It is the key this witness verified that checkpoint under, not a statement that
+        it is the log's producer: recompute the thumbprint (it must equal ``kid``), verify the
+        checkpoint under it, and decide independently whether to trust that key. 404 for a ``kid``
+        with no registered checkpoint, or one registered before keys were kept."""
+        kid = kid.lower()
+        if len(kid) not in (64, 96) or any(c not in "0123456789abcdef" for c in kid):
+            raise HTTPException(status_code=400, detail="kid must be 64 or 96 hex characters")
+        try:
+            held = get_service().get_checkpoint_key(kid)
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail="the stored key is not served") from exc
+        if held is None:
+            raise HTTPException(status_code=404, detail="no checkpoint was registered under this kid")
+        alg, key = held
+        import cbor2
+
+        return Response(
+            content=cbor2.dumps({1: 7, 2: bytes.fromhex(kid), 3: alg, -1: key}),
+            media_type="application/cbor",
+            headers={"Cache-Control": "public, max-age=3600"},
         )
 
     @canonical.post("/register", response_model=RegisterStatementResponse)

@@ -110,6 +110,8 @@ class InMemoryLogStore:
         self._statement_origin: dict[str, str] = {}
         # A second Receipt per (entry_hash, COSE alg) over the same leaf (capsule-anchor#201).
         self._alt_receipts: dict[tuple[str, int], bytes] = {}
+        # The ML-DSA public key a checkpoint was verified under, by the key's kid hex (#197).
+        self._checkpoint_keys: dict[str, tuple[int, bytes]] = {}
         # Discovery mechanism 2: subject -> [(entry_hash, capsule_id_digest), ...]
         self._subject_index: dict[str, list[tuple[str, str | None, str | None]]] = {}
         # Checkpoint witness state: log_id -> last-witnessed checkpoint fields.
@@ -149,7 +151,7 @@ class InMemoryLogStore:
         return self._log[log_index] if 0 <= log_index < len(self._log) else None
 
     _ROLLBACK_FIELDS = (
-        "_log", "_roots", "_capsule_ids", "_statements", "_statement_origin", "_alt_receipts", "_subject_index",
+        "_log", "_roots", "_capsule_ids", "_statements", "_statement_origin", "_alt_receipts", "_checkpoint_keys", "_subject_index",
         "_checkpoint_witnesses", "_checkpoint_records", "_checkpoint_statements",
         "_checkpoint_equivocations", "_latest_sth", "_latest_sth_key", "_sth_history",
     )
@@ -285,6 +287,15 @@ class InMemoryLogStore:
 
     def get_alt_receipt(self, entry_hash: str, alg: int) -> bytes | None:
         return self._alt_receipts.get((entry_hash, alg))
+
+    def put_checkpoint_key(self, kid_hex: str, alg: int, public_key: bytes) -> None:
+        """Keep the ML-DSA public key (COSE ``alg``) a checkpoint was verified under, by the
+        key's ``kid`` (its thumbprint, hex). One row per distinct key, first write wins; never
+        pruned: it is the collateral data of the retained log, not the receipt cache (#197)."""
+        self._checkpoint_keys.setdefault(kid_hex, (alg, public_key))
+
+    def get_checkpoint_key(self, kid_hex: str) -> tuple[int, bytes] | None:
+        return self._checkpoint_keys.get(kid_hex)
 
     # --- subject index (discovery mechanism 2) ---
     def put_subject_index(
@@ -569,6 +580,15 @@ class SqliteLogStore:
                     alg        INTEGER NOT NULL,
                     receipt    BLOB NOT NULL,
                     PRIMARY KEY (entry_hash, alg)
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS checkpoint_keys (
+                    kid        TEXT PRIMARY KEY,
+                    alg        INTEGER NOT NULL,
+                    public_key BLOB NOT NULL
                 )
                 """
             )
@@ -1040,6 +1060,21 @@ class SqliteLogStore:
                 (entry_hash, alg),
             ).fetchone()
         return None if row is None else bytes(row[0])
+
+    def put_checkpoint_key(self, kid_hex: str, alg: int, public_key: bytes) -> None:
+        """See InMemoryLogStore.put_checkpoint_key."""
+        with self._lock, self._tx():
+            self._conn.execute(
+                "INSERT OR IGNORE INTO checkpoint_keys (kid, alg, public_key) VALUES (?, ?, ?)",
+                (kid_hex, alg, public_key),
+            )
+
+    def get_checkpoint_key(self, kid_hex: str) -> tuple[int, bytes] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT alg, public_key FROM checkpoint_keys WHERE kid = ?", (kid_hex,)
+            ).fetchone()
+        return None if row is None else (int(row[0]), bytes(row[1]))
 
     def get_alt_receipt(self, entry_hash: str, alg: int) -> bytes | None:
         with self._lock:
@@ -1620,6 +1655,13 @@ class PostgresLogStore:
                     PRIMARY KEY (entry_hash, alg)
                 )
             """)
+            self._conn.execute("""
+                CREATE TABLE IF NOT EXISTS checkpoint_keys (
+                    kid         TEXT PRIMARY KEY,
+                    alg         INTEGER NOT NULL,
+                    public_key  BYTEA NOT NULL
+                )
+            """)
             # Discovery mechanism 2: subject -> registered statements. One row
             # per (subject, entry_hash) pair; ON CONFLICT DO NOTHING dedups a
             # resubmission of the same signing act.
@@ -2122,6 +2164,24 @@ class PostgresLogStore:
                 (entry_hash, alg),
             ).fetchone()
         return None if row is None else bytes(row[0])
+
+    def put_checkpoint_key(self, kid_hex: str, alg: int, public_key: bytes) -> None:
+        """See InMemoryLogStore.put_checkpoint_key."""
+        with self._lock:
+            self._transact(
+                lambda: self._conn.execute(
+                    "INSERT INTO checkpoint_keys (kid, alg, public_key) VALUES (%s, %s, %s) "
+                    "ON CONFLICT (kid) DO NOTHING",
+                    (kid_hex, alg, public_key),
+                )
+            )
+
+    def get_checkpoint_key(self, kid_hex: str) -> tuple[int, bytes] | None:
+        with self._lock:
+            row = self._read(
+                "SELECT alg, public_key FROM checkpoint_keys WHERE kid = %s", (kid_hex,)
+            ).fetchone()
+        return None if row is None else (int(row[0]), bytes(row[1]))
 
     def get_alt_receipt(self, entry_hash: str, alg: int) -> bytes | None:
         with self._lock:

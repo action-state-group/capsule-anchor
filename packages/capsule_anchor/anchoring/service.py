@@ -1037,6 +1037,17 @@ def receipt_rules() -> dict:
             "key": "the AKP COSE_Key {1: 7, 2: kid, 3: alg, -1: pub} in GET /.well-known/scitt-keys (and by kid "
             "at /.well-known/scitt-keys/{kid}); listed under key.ml_dsa here",
         },
+        "checkpoint_keys": {
+            "what": "GET /checkpoint-keys/{kid} (the checkpoint's kid in hex, 64 or 96 characters) returns, as "
+            "an AKP COSE_Key, the ML-DSA public key this witness verified a registered checkpoint under (RFC 9943 "
+            "Section 5.1.1.2: collateral data, since an ML-DSA kid is only a thumbprint); GET /checkpoints/{log_id} "
+            "carries it as key_b64url for the record's own key",
+            "trust": "the witness asserts no producer identity (CLL -05: a first registration may come from an "
+            "impersonator): an Auditor recomputes the thumbprint (it must equal kid), verifies the checkpoint "
+            "under the key, and decides for itself whether that key is the log's producer",
+            "older_records": "a checkpoint registered before keys were kept has none until a new registration "
+            "verifies under the same kid; 404 until then",
+        },
         "protected_header": {
             "alg": f"{_COSE_ALG_LABEL}: {_COSE_ALG_EDDSA} (Ed25519, RFC 9864; Receipts issued before the switch carry -8), "
             f"or {_COSE_ALG_ML_DSA_65} (ML-DSA-65) or {_COSE_ALG_ML_DSA_87} (ML-DSA-87) as the ml_dsa rule says",
@@ -2091,6 +2102,17 @@ class AnchorerService:
             if subject is not None:
                 self._store.put_subject_index(subject, entry_hash, payload_digest, payload_form)
 
+            # 3c. Keep the ML-DSA public key this checkpoint was verified under, in the same
+            #     section as its Receipt (it rolls back with it): an ML-DSA kid is only a
+            #     thumbprint, so an Auditor cannot redo the signature check without the key
+            #     (RFC 9943 Section 5.1.1.2, CLL -05; capsule-anchor#197).
+            if checkpoint_continuity is not None and checkpoint_continuity.get("producer_key"):
+                self._store.put_checkpoint_key(
+                    checkpoint_continuity["key_id"],
+                    checkpoint_continuity["key_alg"],
+                    checkpoint_continuity["producer_key"],
+                )
+
             # 4. Advance the persisted STH to cover the new entry.
             #    This keeps GET /anchor/sth always current after any registration;
             #    the background refresh task also handles the idle-log case.
@@ -2554,6 +2576,20 @@ class AnchorerService:
                     "continuity_grade": result.continuity_grade,
                 },
             )
+
+    def get_checkpoint_key(self, kid_hex: str) -> tuple[int, bytes] | None:
+        """The ``(alg, public key)`` an ML-DSA checkpoint with this ``kid`` (hex) was verified
+        under, or ``None`` (none was registered, or it was registered before the key was kept).
+        Raises ``ValueError`` for a stored key that is not the thumbprint's: never served."""
+        from .checkpoint_keys import HASH_BY_KID_LEN, ml_dsa_thumbprint
+
+        held = self._store.get_checkpoint_key(kid_hex)
+        if held is None:
+            return None
+        alg, key = held
+        if ml_dsa_thumbprint(alg, key, HASH_BY_KID_LEN[len(kid_hex) // 2]).hex() != kid_hex:
+            raise ValueError("the stored key does not match its kid")
+        return held
 
     def get_checkpoint_readback(self, log_id: str) -> dict | None:
         """Read-only resolve for ``GET /checkpoints/{log_id}``.
