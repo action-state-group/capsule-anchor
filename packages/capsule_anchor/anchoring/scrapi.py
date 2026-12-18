@@ -43,6 +43,7 @@ from dataclasses import dataclass
 
 import cbor2
 from fastapi import APIRouter, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from .checkpoint_keys import ML_DSA_SIZES, ml_dsa_thumbprint
 from .checkpoint_cose import parse_and_verify_checkpoint_cose
@@ -58,6 +59,7 @@ from .service import (
     CheckpointSignatureError,
     EntryConflictError,
     NotACheckpointError,
+    ReceiptKeyUnavailableError,
     ReceiptReissueError,
     _decode_cose_sign1,
 )
@@ -72,7 +74,7 @@ _RETRY_AFTER_S = 5
 logger = logging.getLogger("capsule_anchor")
 _PROBLEMS = {
     code: {"content": {PROBLEM_CONTENT_TYPE: {}}, "description": "RFC 9290 concise problem details"}
-    for code in (400, 401, 404, 409, 413, 429, 503)
+    for code in (400, 401, 404, 409, 413, 429, 501, 503)
 }
 
 # COSE Key common parameters and the OKP / Ed25519 values (RFC 9052 s7, RFC 9053 s7).
@@ -374,12 +376,16 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
                     429, "Too Many Requests", "rate limit exceeded for this submitter; try again later", retry=True
                 )
         try:
-            result = get_service().register_entry(body)
+            result = await run_in_threadpool(get_service().register_entry, body, cp)
         except EntryConflictError as exc:
             return _problem(409, "Conflict", str(exc))
+        except ReceiptKeyUnavailableError as exc:
+            return _problem(501, "Not Implemented", str(exc))
         except (StoreUnavailable, WriterBusy) as exc:
             return _store_problem(exc)
-        receipt, failure = _served_receipt(result.entry_hash, (result.receipt, result.leaf_index, result.tree_size))
+        receipt, failure = await run_in_threadpool(
+            _served_receipt, result.entry_hash, (result.receipt, result.leaf_index, result.tree_size)
+        )
         if failure is not None:
             return failure
         return Response(

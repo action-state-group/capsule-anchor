@@ -2173,7 +2173,7 @@ class AnchorerService:
             receipt_grade=grade,
         )
 
-    def register_entry(self, statement_bytes: bytes) -> StatementRegistration:
+    def register_entry(self, statement_bytes: bytes, cp: dict | None = None) -> StatementRegistration:
         """``POST /entries`` (capsule-anchor#207): register ``statement_bytes`` exactly as posted
         under the legacy rule, entry = SHA-256 of the bytes and CT leaf = those 32 octets, so a
         checkpoint statement's Receipt covers its History anchor (interop profile v1 6.2.2).
@@ -2181,7 +2181,21 @@ class AnchorerService:
         The caller has already verified the statement. This never touches a log's checkpoint
         witness state or the subject index. Idempotent: the same bytes return the stored Receipt.
         A row the public GET /entries/{id} could not serve (a checkpoint or pre-origin row under
-        the same hash) raises ``EntryConflictError``; nothing is appended."""
+        the same hash) raises ``EntryConflictError``; nothing is appended.
+
+        ``cp`` is the verified checkpoint: a CNSA 2.0 one is answered under ML-DSA-87 as every
+        checkpoint Receipt is (``ReceiptKeyUnavailableError`` when that key is not configured),
+        and the Receipt's ``sub`` is the statement's own CWT subject (RFC 9943 Section 6)."""
+        want_alg = self._resolve_receipt_alg(None, cp)
+        decoded = _decode_cose_sign1(statement_bytes)
+        subject = None
+        if decoded is not None:
+            try:
+                protected = cbor2.loads(decoded[0]) if decoded[0] else {}
+            except Exception:  # noqa: BLE001 - already verified; defensive only
+                protected = {}
+            if isinstance(protected, dict):
+                subject = _peek_unauthenticated_subject(protected)
         if len(statement_bytes) > MAX_STATEMENT_BYTES:
             raise ValueError(f"statement too large: {len(statement_bytes)} bytes (max {MAX_STATEMENT_BYTES})")
         entry_hash = _legacy_entry_hash(statement_bytes)
@@ -2205,7 +2219,7 @@ class AnchorerService:
             tree_size = self._tree.size
             audit_path = [bytes.fromhex(h) for h in self._tree.audit_path(leaf_index, tree_size)]
             root = bytes.fromhex(self._tree.root(tree_size))
-            sign, kid = self._signer_for(_COSE_ALG_EDDSA)
+            sign, kid = self._signer_for(want_alg)
             receipt = build_cose_receipt(
                 tree_size=tree_size,
                 leaf_index=leaf_index,
@@ -2216,9 +2230,9 @@ class AnchorerService:
                 grade=None,
                 continuity=None,
                 iss=self.receipt_issuer,
-                sub=entry_hash,
+                sub=subject or entry_hash,
                 kid=kid,
-                alg=_COSE_ALG_EDDSA,
+                alg=want_alg,
             )
             self._store.put_statement(entry_hash, receipt, leaf_index, tree_size, origin=ORIGIN_ENTRY)
             self._sign_and_persist_sth()

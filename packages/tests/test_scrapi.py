@@ -724,7 +724,7 @@ def test_post_entries_is_rate_limited(client, monkeypatch):
 
 @pytest.mark.parametrize("exc,status", [(StoreUnavailable("down"), 503), (WriterBusy("busy"), 429)])
 def test_post_entries_store_failure_is_problem_details(client, monkeypatch, exc, status):
-    def boom(_b):
+    def boom(*_a):
         raise exc
 
     monkeypatch.setattr(get_service(), "register_entry", boom)
@@ -780,7 +780,9 @@ def test_post_entries_after_register_statement_covers_the_anchor(client):
     posted = client.post("/entries", content=cose, headers=_COSE)
     assert posted.status_code == 201
     assert _witness_verify(client, posted.content, anchor).ok
-    assert client.get(f"/entries/{reg.json()['entry_hash']}").status_code in (200, 404)
+    served = client.get(f"/entries/{reg.json()['entry_hash']}")
+    assert served.status_code == 200
+    assert served.content == base64.b64decode(reg.json()["receipt_b64"])
     assert client.get(f"/entries/{anchor}").content == posted.content
 
 
@@ -789,3 +791,28 @@ def test_the_published_policy_names_post_entries(client):
     registered = policy["receipts"]["entry"]["registered_bytes"]
     assert "exactly as posted" in registered["POST /entries"]
     assert "legacy rule" in registered["POST /entries"]
+
+
+def test_post_entries_shares_an_enrolled_issuers_rate_budget_with_checkpoints(client):
+    key = Ed25519PrivateKey.generate()
+    _enroll(client, log_id="entries-budget/v1", pubkey=key.public_key().public_bytes_raw(), rate_limit_per_min=1)
+    first = _checkpoint_cose(key, log_id="entries-budget/v1", mmr_size=10, new_peaks=_peaks_for("bu-10"))
+    second = _checkpoint_cose(key, log_id="entries-budget/v1", mmr_size=11, new_peaks=_peaks_for("bu-11"))
+    assert client.post("/entries", content=first, headers=_COSE).status_code == 201
+    size = get_service().get_sth().tree_size
+    resp = client.post("/entries", content=second, headers=_COSE)
+    assert resp.status_code == 429 and resp.headers["retry-after"]
+    assert get_service().get_sth().tree_size == size
+    status, _ = _post_checkpoint(client, second)
+    assert status == 429
+
+
+def test_post_entries_signs_the_statements_own_subject(client):
+    key = Ed25519PrivateKey.generate()
+    cose = _checkpoint_cose(
+        key, log_id="entries-sub/v1", mmr_size=10, new_peaks=_peaks_for("su-10"), subject="entries-sub/v1"
+    )
+    resp = client.post("/entries", content=cose, headers=_COSE)
+    assert resp.status_code == 201
+    protected = cbor2.loads(cbor2.loads(resp.content).value[0])
+    assert protected[15][2] == "entries-sub/v1"

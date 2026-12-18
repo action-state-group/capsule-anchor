@@ -619,3 +619,31 @@ def test_a_retired_ml_dsa_65_entry_with_the_sha384_thumbprint_is_refused(monkeyp
     monkeypatch.setenv(RETIRED_KEYS_ENV, str(path))
     with pytest.raises(ValueError, match="Thumbprint"):
         create_app()
+
+
+# --- POST /entries (capsule-anchor#207) for a CNSA 2.0 checkpoint -------------------------------
+
+
+def _cnsa_entry(client):
+    pub = bytes.fromhex(CASES["cnsa2-ml-dsa-87-cp1"]["key"]["pub"])
+    cose = bytes.fromhex(CASES["cnsa2-ml-dsa-87-cp1"]["cose_hex"])
+    return cose, client.post("/entries", content=cose, headers={"Content-Type": "application/cose", **_key_header(pub)})
+
+
+def test_post_entries_gives_a_cnsa_checkpoint_an_ml_dsa_87_receipt_over_its_anchor(client):
+    cose, resp = _cnsa_entry(client)
+    assert resp.status_code == 201, resp.text
+    protected, _sig = _decode(resp.content)
+    key = load_mldsa_receipt_keys({ENV_87: SEED_87})[-50]
+    assert protected[1] == -50 and protected[4] == key.kid
+    anchor = hashlib.sha256(cose).hexdigest()
+    assert verify_receipt(resp.content, leaf_entry_hex=anchor, log_public_key_pem=_pem(key.public_key, -50)).ok
+    # The signed sub is the statement's own CWT subject (RFC 9943 Section 6), not the entry hash.
+    assert protected[15][2] != anchor
+
+
+def test_post_entries_for_a_cnsa_checkpoint_without_the_key_is_501_and_registers_nothing(client_without_keys):
+    cose, resp = _cnsa_entry(client_without_keys)
+    assert resp.status_code == 501
+    assert client_without_keys.get(f"/entries/{hashlib.sha256(cose).hexdigest()}").status_code == 404
+    assert client_without_keys.get("/anchor/transparency-log").json() == []
