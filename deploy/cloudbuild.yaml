@@ -18,6 +18,11 @@ substitutions:
   # Secret Manager secret name for the Postgres connection URL. Required.
   # The service refuses to start without it (see app.py fail-closed check).
   _DATABASE_SECRET: "capsule-anchor-database-url"
+  # Receipt signing keys for ML-DSA-65 (opt-in) and ML-DSA-87 (CNSA 2.0 checkpoints), capsule-anchor#201.
+  # Without a secret the witness refuses that Receipt with 501, but the deploy below lists both, so
+  # create them first (deploy/DEPLOY.md, "ML-DSA Receipt keys").
+  _MLDSA65_KEY_SECRET: "capsule-anchor-receipt-mldsa65-key"
+  _MLDSA87_KEY_SECRET: "capsule-anchor-receipt-mldsa87-key"
   _TAG: "latest"
   # Safe to scale out with the Postgres backend: registrations serialize on
   # a Postgres advisory lock (PostgresLogStore.writer_lock, capsule-anchor#109),
@@ -59,7 +64,9 @@ steps:
       - "--platform=managed"
       - "--port=8000"
       - "--set-env-vars=CAPSULE_ANCHOR_HOST=0.0.0.0,CAPSULE_ANCHOR_PORT=8000"
-      - "--set-secrets=CAPSULE_ANCHOR_SIGNING_KEY=${_SIGNING_KEY_SECRET}:latest,CAPSULE_ANCHOR_DATABASE_URL=${_DATABASE_SECRET}:latest"
+      # --update-secrets, not --set-secrets: --set-secrets replaces the whole list and would drop any other
+      # mount (the retired-keys file, deploy/KEY-MANAGEMENT.md). Name every key the service needs here.
+      - "--update-secrets=CAPSULE_ANCHOR_SIGNING_KEY=${_SIGNING_KEY_SECRET}:latest,CAPSULE_ANCHOR_DATABASE_URL=${_DATABASE_SECRET}:latest,CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY=${_MLDSA65_KEY_SECRET}:latest,CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY=${_MLDSA87_KEY_SECRET}:latest"
       - "--max-instances=${_MAX_INSTANCES}"
       - "--allow-unauthenticated"
       - "--no-use-http2"

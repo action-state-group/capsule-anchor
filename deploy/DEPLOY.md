@@ -75,6 +75,15 @@ echo -n "postgresql://anchor:STRONG_PASSWORD@/capsule_anchor?host=/cloudsql/PROJ
 python3 -c "import os; print(os.urandom(32).hex())" | \
   gcloud secrets create capsule-anchor-signing-key --data-file=- --project=PROJECT_ID
 
+# 1b. The two ML-DSA Receipt keys (see "ML-DSA Receipt keys" below). Create them before the first deploy:
+#     the deploy lists them, and Cloud Run refuses a secret that does not exist.
+python3 -c "import os; print(os.urandom(32).hex())" | \
+  gcloud secrets create capsule-anchor-receipt-mldsa65-key --data-file=- --project=PROJECT_ID
+python3 -c "import os; print(os.urandom(32).hex())" | \
+  gcloud secrets create capsule-anchor-receipt-mldsa87-key --data-file=- --project=PROJECT_ID
+# The Cloud Run runtime service account reads every secret above (roles/secretmanager.secretAccessor on each).
+# Grant it to that account only; the Cloud Build account just passes the secret names.
+
 # 2. Deploy with Cloud SQL + secrets
 gcloud run deploy capsule-witness \
   --source . \
@@ -84,9 +93,11 @@ gcloud run deploy capsule-witness \
   --allow-unauthenticated \
   --add-cloudsql-instances=PROJECT_ID:us-central1:capsule-anchor-pg \
   --set-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=witness.agentactioncapsule.org,CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce,CAPSULE_ANCHOR_PUBLIC_LOG=rekor \
-  --set-secrets=\
+  --update-secrets=\
 CAPSULE_ANCHOR_SIGNING_KEY=capsule-anchor-signing-key:latest,\
-CAPSULE_ANCHOR_DATABASE_URL=capsule-anchor-database-url:latest
+CAPSULE_ANCHOR_DATABASE_URL=capsule-anchor-database-url:latest,\
+CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY=capsule-anchor-receipt-mldsa65-key:latest,\
+CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY=capsule-anchor-receipt-mldsa87-key:latest
 ```
 
 **[anchor-did-from-host]: `CAPSULE_ANCHOR_PUBLIC_HOST` is now required** — the service fails
@@ -102,31 +113,37 @@ refresh timers — see HA notes below), and the rate limiter is per-instance. Re
 
 Adds the post-quantum Receipt keys to a deployment that already runs the Ed25519 key. It changes nothing for
 a Receipt that does not ask for ML-DSA. The deploy itself is a separate, recorded step. `capsule-witness` is the
-service name used above. Order matters:
+service name used above. A new deployment does not need this section: Quick deploy above creates both secrets
+before its first deploy. Order matters:
 
-1. **Deploy the revision that carries this change first** (Quick deploy above or the cloudbuild deploy), with or
-   without the keys: they are optional, and without them the witness issues Ed25519 Receipts exactly as before.
-   Only a CNSA 2.0 checkpoint is refused (501) until the ML-DSA-87 key is set, so if this deploy also carries
-   the CNSA 2.0 profile (#164), do step 2 in the same `gcloud run deploy` by adding both secrets to its
-   `--set-secrets`.
-2. **A deploy's `--set-secrets` replaces the whole list.** Every deploy command from then on, including
-   `deploy/cloudbuild.yaml`'s and the Quick deploy above, must list the two ML-DSA secrets next to the signing key
-   and the database URL, or that revision silently drops them (and with them the ML-DSA Receipts and CNSA 2.0
-   checkpoints, which then answer 501). `deploy/cloudbuild.yaml` does not list them yet: do not deploy through it
-   until it does.
+1. **Create the two secrets, and give the Cloud Run runtime service account `secretAccessor` on them, before
+   any deploy that lists them** (steps 1 and 2 below). Cloud Run refuses a deploy that names a missing secret.
+2. **Then deploy the revision that carries this change**, through `deploy/cloudbuild.yaml` or the Quick deploy
+   command above: both list the signing key, the database URL and the two ML-DSA secrets with `--update-secrets`,
+   which also leaves other mounts (the retired-keys file) in place. A plain `--set-secrets` replaces the whole
+   list, so any hand-written deploy command must name all four or that revision silently drops the ML-DSA keys
+   (and with them the ML-DSA Receipts and CNSA 2.0 checkpoints, which then answer 501). The keys are optional in
+   the application: without them the witness issues Ed25519 Receipts exactly as before, and only a CNSA 2.0
+   checkpoint is refused (501) until the ML-DSA-87 key is set.
 
 ```bash
 # 0. Record the revision to roll back to (see Rollback below).
 gcloud run services describe capsule-witness --project=PROJECT_ID --region=us-central1 \
   --format='value(status.latestReadyRevisionName)'
 
-# 1. Generate and store one seed per key. ML-DSA-65 for the opt-in; ML-DSA-87 for CNSA 2.0 checkpoints.
+# 1. Generate and store one seed per key (skip this if Quick deploy already created them). ML-DSA-65 for the opt-in; ML-DSA-87 for CNSA 2.0 checkpoints.
 python3 -c "import os; print(os.urandom(32).hex())" | \
   gcloud secrets create capsule-anchor-receipt-mldsa65-key --data-file=- --project=PROJECT_ID
 python3 -c "import os; print(os.urandom(32).hex())" | \
   gcloud secrets create capsule-anchor-receipt-mldsa87-key --data-file=- --project=PROJECT_ID
 
-# 2. Add them to the running service; --update-secrets keeps the ones it has.
+# 2. Let the Cloud Run runtime service account read them (it already reads the signing key and the database URL).
+gcloud secrets add-iam-policy-binding capsule-anchor-receipt-mldsa65-key --project=PROJECT_ID \
+  --member=serviceAccount:RUNTIME_SERVICE_ACCOUNT --role=roles/secretmanager.secretAccessor
+gcloud secrets add-iam-policy-binding capsule-anchor-receipt-mldsa87-key --project=PROJECT_ID \
+  --member=serviceAccount:RUNTIME_SERVICE_ACCOUNT --role=roles/secretmanager.secretAccessor
+
+# 3. Add them to the running service without a deploy; --update-secrets keeps the ones it has.
 gcloud run services update capsule-witness --project=PROJECT_ID --region=us-central1 \
   --update-secrets=CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY=capsule-anchor-receipt-mldsa65-key:latest,\
 CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY=capsule-anchor-receipt-mldsa87-key:latest
@@ -179,7 +196,7 @@ gcloud run deploy capsule-witness \
   --source . --project=PROJECT_ID --region=us-central1 --port=8000 --allow-unauthenticated \
   --add-cloudsql-instances=PROJECT_ID:us-central1:capsule-anchor-pg \
   --set-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=witness.agentactioncapsule.org,CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce,CAPSULE_ANCHOR_PUBLIC_LOG=rekor \
-  --set-secrets=CAPSULE_ANCHOR_SIGNING_KEY=capsule-anchor-signing-key:latest,CAPSULE_ANCHOR_DATABASE_URL=capsule-anchor-database-url:latest
+  --update-secrets=CAPSULE_ANCHOR_SIGNING_KEY=capsule-anchor-signing-key:latest,CAPSULE_ANCHOR_DATABASE_URL=capsule-anchor-database-url:latest,CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY=capsule-anchor-receipt-mldsa65-key:latest,CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY=capsule-anchor-receipt-mldsa87-key:latest
 
 # Map BOTH hostnames onto the one capsule-witness service:
 gcloud beta run domain-mappings create --service=capsule-witness \
