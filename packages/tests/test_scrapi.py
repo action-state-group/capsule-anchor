@@ -831,3 +831,17 @@ def test_entries_location_follows_x_forwarded_proto(client):
         assert route({"X-Forwarded-Proto": "https, http"}).headers["location"] == f"https://testserver/entries/{anchor}"
         # Anything but http or https is ignored.
         assert route({"X-Forwarded-Proto": "javascript"}).headers["location"] == f"http://testserver/entries/{anchor}"
+
+
+def test_entries_location_over_an_https_origin_and_without_the_query():
+    https = TestClient(create_app(), base_url="https://testserver")
+    _key, cose = _statement("loc-https")
+    anchor = hashlib.sha256(cose).hexdigest()
+    want_https, want_http = f"https://testserver/entries/{anchor}", f"http://testserver/entries/{anchor}"
+    assert https.post("/entries", content=cose, headers=_COSE).headers["location"] == want_https
+    for header, want in ((None, want_https), ("javascript", want_https), ("http", want_http), ("https", want_https)):
+        headers = {} if header is None else {"X-Forwarded-Proto": header}
+        assert https.get(f"/entries/{anchor}", headers=headers).headers["location"] == want
+    # A read with a query is answered with the canonical, query-free Location.
+    resp = https.get(f"/entries/{anchor}?alg=Ed25519")
+    assert resp.status_code == 200 and resp.headers["location"] == want_https
