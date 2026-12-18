@@ -37,6 +37,18 @@ from .test_checkpoints_and_register_witness_host import (
 CID = "5c" * 32
 
 
+@pytest.fixture(autouse=True)
+def _own_post_limiter(monkeypatch):
+    """Registrations here draw on a limiter of this module's own, not the shared 300/min budget
+    later test modules in the same run use."""
+    from capsule_anchor.anchoring import router as anchor_router
+    from capsule_anchor.anchoring import scrapi as scrapi_module
+
+    own = anchor_router._SlidingWindowLimiter(max_calls=300, window_s=60.0)
+    monkeypatch.setattr(anchor_router, "_POST_LIMITER", own)
+    monkeypatch.setattr(scrapi_module, "_POST_LIMITER", own)
+
+
 @pytest.fixture()
 def client():
     return TestClient(create_app())
