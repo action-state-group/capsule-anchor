@@ -169,6 +169,16 @@ def _cose_key(key: _Key) -> dict:
     }
 
 
+def _entry_location(request: Request, entry_id: str) -> str:
+    """The URL of ``GET /entries/{entry_id}`` as the caller reached this service. Behind a
+    TLS-terminating proxy (Cloud Run) the request's own scheme is http, so ``X-Forwarded-Proto``
+    (http or https only; the first value when a chain is listed) says which one the caller used
+    (capsule-anchor#209). It changes only this header, never a decision."""
+    forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    url = request.url_for("resolve_receipt", entry_id=entry_id)
+    return str(url.replace(scheme=forwarded)) if forwarded in ("http", "https") else str(url)
+
+
 def _problem(status: int, title: str, detail: str, retry: bool = False) -> Response:
     headers = {"Retry-After": str(_RETRY_AFTER_S)} if retry else {}
     return Response(
@@ -305,7 +315,7 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
         return Response(
             content=receipt,
             media_type=COSE_CONTENT_TYPE,
-            headers={"Location": str(request.url)},
+            headers={"Location": _entry_location(request, eid)},
         )
 
     def _served_receipt(eid: str, cached: tuple[bytes, int, int]) -> tuple[bytes, Response | None]:
@@ -395,7 +405,7 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             content=receipt,
             status_code=201,
             media_type=COSE_CONTENT_TYPE,
-            headers={"Location": str(request.url_for("resolve_receipt", entry_id=result.entry_hash))},
+            headers={"Location": _entry_location(request, result.entry_hash)},
         )
 
     @router.get(
