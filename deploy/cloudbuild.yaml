@@ -5,15 +5,17 @@
 #
 # Usage:
 #   gcloud builds submit --config deploy/cloudbuild.yaml \
-#     --substitutions \
-#       _REGION=us-central1,\
-#       _REGISTRY=us-central1-docker.pkg.dev/PROJECT_ID/anchor,\
-#       _SIGNING_KEY_SECRET=capsule-anchor-signing-key
+#     --substitutions=_REGION=us-central1,_REGISTRY=us-central1-docker.pkg.dev/PROJECT_ID/anchor,_SIGNING_KEY_SECRET=capsule-anchor-signing-key
+#
+# Deploys to the existing hosted service (_SERVICE, default capsule-witness) and keeps its other env vars
+# and secret mounts. A NEW service must first get CAPSULE_ANCHOR_PUBLIC_HOST (the app refuses to start
+# without it), CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF and CAPSULE_ANCHOR_PUBLIC_LOG: see deploy/DEPLOY.md,
+# Quick deploy.
 
 substitutions:
   _REGION: ""
   _REGISTRY: ""
-  _SERVICE: "capsule-anchor"
+  _SERVICE: "capsule-witness"
   _SIGNING_KEY_SECRET: "capsule-anchor-signing-key"
   # Secret Manager secret name for the Postgres connection URL. Required.
   # The service refuses to start without it (see app.py fail-closed check).
@@ -63,7 +65,7 @@ steps:
       - "--region=${_REGION}"
       - "--platform=managed"
       - "--port=8000"
-      - "--set-env-vars=CAPSULE_ANCHOR_HOST=0.0.0.0,CAPSULE_ANCHOR_PORT=8000"
+      - "--update-env-vars=CAPSULE_ANCHOR_HOST=0.0.0.0,CAPSULE_ANCHOR_PORT=8000"
       # --update-secrets, not --set-secrets: --set-secrets replaces the whole list and would drop any other
       # mount (the retired-keys file, deploy/KEY-MANAGEMENT.md). Name every key the service needs here.
       - "--update-secrets=CAPSULE_ANCHOR_SIGNING_KEY=${_SIGNING_KEY_SECRET}:latest,CAPSULE_ANCHOR_DATABASE_URL=${_DATABASE_SECRET}:latest,CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY=${_MLDSA65_KEY_SECRET}:latest,CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY=${_MLDSA87_KEY_SECRET}:latest"

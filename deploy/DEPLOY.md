@@ -306,12 +306,12 @@ GCP KMS path, and historical-receipt verification.
 
 ```bash
 gcloud builds submit --config deploy/cloudbuild.yaml \
-  --substitutions \
-    _REGION=us-central1,\
-    _REGISTRY=us-central1-docker.pkg.dev/PROJECT_ID/anchor,\
-    _SIGNING_KEY_SECRET=capsule-anchor-signing-key \
+  --substitutions=_REGION=us-central1,_REGISTRY=us-central1-docker.pkg.dev/PROJECT_ID/anchor,_SIGNING_KEY_SECRET=capsule-anchor-signing-key \
   --project=PROJECT_ID
 ```
+
+It updates the existing `capsule-witness` service (`_SERVICE`) and keeps the env vars and secret mounts it already has, so
+the service must exist with `CAPSULE_ANCHOR_PUBLIC_HOST` set (Quick deploy above).
 
 ## Uptime monitoring
 
