@@ -37,6 +37,18 @@ from .test_checkpoints_and_register_witness_host import (
 CID = "5c" * 32
 
 
+@pytest.fixture(autouse=True)
+def _own_post_limiter(monkeypatch):
+    """Registrations here draw on a limiter of this module's own, not the shared 300/min budget
+    later test modules in the same run use."""
+    from capsule_anchor.anchoring import router as anchor_router
+    from capsule_anchor.anchoring import scrapi as scrapi_module
+
+    own = anchor_router._SlidingWindowLimiter(max_calls=300, window_s=60.0)
+    monkeypatch.setattr(anchor_router, "_POST_LIMITER", own)
+    monkeypatch.setattr(scrapi_module, "_POST_LIMITER", own)
+
+
 @pytest.fixture()
 def client():
     return TestClient(create_app())
@@ -605,3 +617,202 @@ def test_a_mistyped_kid_or_a_failing_current_key_lookup_is_503_when_a_key_is_wit
     monkeypatch.setattr(new, "authority_pubkey", timeout)
     resp = client.get(f"/entries/{reg['entry_hash']}")
     assert resp.status_code == 503 and "kms" not in repr(_problem(resp))
+
+
+# --- POST /entries (capsule-anchor#207) ---------------------------------------
+
+import hashlib  # noqa: E402
+
+from capsule_anchor.anchoring import scrapi as _scrapi_module  # noqa: E402
+from capsule_anchor.anchoring.store import ORIGIN_CHECKPOINT  # noqa: E402
+
+_COSE = {"Content-Type": "application/cose"}
+
+
+def _statement(seed: str = "e1", *, log_id: str | None = None):
+    key = Ed25519PrivateKey.generate()
+    cose = _checkpoint_cose(
+        key, log_id=log_id or f"entries-{seed}/v1", mmr_size=10, new_peaks=_peaks_for(f"entries-{seed}-10")
+    )
+    return key, cose
+
+
+def _witness_verify(client, receipt: bytes, entry_hex: str):
+    return _verify(receipt, entry_hex, get_service().authority_pubkey())
+
+
+def test_post_entries_returns_a_receipt_whose_leaf_is_the_anchor(client):
+    _key, cose = _statement("ok")
+    anchor = hashlib.sha256(cose).hexdigest()
+    resp = client.post("/entries", content=cose, headers=_COSE)
+    assert resp.status_code == 201
+    assert resp.headers["content-type"] == "application/cose"
+    assert resp.headers["location"].endswith(f"/entries/{anchor}")
+    # The leaf is the 32 raw octets of the anchor (interop profile v1 6.2.2), not a Sig_structure digest.
+    assert _witness_verify(client, resp.content, anchor).ok
+    assert not _witness_verify(client, resp.content, hashlib.sha256(b"other").hexdigest()).ok
+    # Read back under the same id, byte for byte.
+    got = client.get(f"/entries/{anchor}")
+    assert got.status_code == 200 and got.content == resp.content
+
+
+def test_post_entries_is_idempotent_and_appends_one_leaf(client):
+    _key, cose = _statement("idem")
+    first = client.post("/entries", content=cose, headers=_COSE)
+    size = get_service().get_sth().tree_size
+    again = client.post("/entries", content=cose, headers=_COSE)
+    assert again.status_code == 201 and again.content == first.content
+    assert get_service().get_sth().tree_size == size
+
+
+def test_post_entries_refuses_what_is_not_a_checkpoint_statement(client):
+    size = get_service().get_sth().tree_size
+    for body in (b"\x00" * 40, cbor2.dumps({"a": 1}), cbor2.dumps(cbor2.CBORTag(18, [b"", {}, b"x", b"s" * 64]))):
+        assert client.post("/entries", content=body, headers=_COSE).status_code == 400
+    assert client.post("/entries", content=b"", headers=_COSE).status_code == 400
+    assert get_service().get_sth().tree_size == size
+
+
+def test_post_entries_refuses_a_wrong_media_type(client):
+    _key, cose = _statement("ct")
+    for headers in ({"Content-Type": "application/json"}, {}):
+        assert client.post("/entries", content=cose, headers=headers).status_code == 400
+
+
+def test_post_entries_refuses_a_body_over_the_cap(client):
+    from capsule_anchor.anchoring.service import MAX_STATEMENT_BYTES
+
+    resp = client.post("/entries", content=b"\x00" * (MAX_STATEMENT_BYTES + 1), headers=_COSE)
+    assert resp.status_code == 413
+    assert -1 in _problem(resp)
+
+
+def test_post_entries_refuses_a_signature_that_does_not_verify(client):
+    _key, cose = _statement("badsig")
+    tampered = cose[:-1] + bytes([cose[-1] ^ 1])
+    size = get_service().get_sth().tree_size
+    assert client.post("/entries", content=tampered, headers=_COSE).status_code == 401
+    assert get_service().get_sth().tree_size == size
+
+
+def test_post_entries_refuses_another_key_for_an_enrolled_issuer(client):
+    key = Ed25519PrivateKey.generate()
+    _enroll(client, log_id="entries-enrolled/v1", pubkey=key.public_key().public_bytes_raw())
+    good = _checkpoint_cose(key, log_id="entries-enrolled/v1", mmr_size=10, new_peaks=_peaks_for("en-10"))
+    assert client.post("/entries", content=good, headers=_COSE).status_code == 201
+    other = Ed25519PrivateKey.generate()
+    forged = _checkpoint_cose(other, log_id="entries-enrolled/v1", mmr_size=11, new_peaks=_peaks_for("en-11"))
+    assert client.post("/entries", content=forged, headers=_COSE).status_code == 401
+
+
+@pytest.mark.parametrize("headers", [{"Checkpoint-Key": "not-a-key"}])
+def test_post_entries_maps_a_malformed_key_header_to_400(client, headers):
+    _key, cose = _statement("hdr")
+    assert client.post("/entries", content=cose, headers={**_COSE, **headers}).status_code == 400
+
+
+def test_post_entries_is_rate_limited(client, monkeypatch):
+    class _Closed:
+        def is_allowed(self, key: str = "global") -> bool:
+            return False
+
+    monkeypatch.setattr(_scrapi_module, "_POST_LIMITER", _Closed())
+    _key, cose = _statement("rl")
+    resp = client.post("/entries", content=cose, headers=_COSE)
+    assert resp.status_code == 429 and resp.headers["retry-after"]
+
+
+@pytest.mark.parametrize("exc,status", [(StoreUnavailable("down"), 503), (WriterBusy("busy"), 429)])
+def test_post_entries_store_failure_is_problem_details(client, monkeypatch, exc, status):
+    def boom(*_a):
+        raise exc
+
+    monkeypatch.setattr(get_service(), "register_entry", boom)
+    _key, cose = _statement("store")
+    resp = client.post("/entries", content=cose, headers=_COSE)
+    assert resp.status_code == status and resp.headers["retry-after"]
+
+
+def test_post_entries_refuses_bytes_a_non_public_row_already_holds(client):
+    _key, cose = _statement("conflict")
+    anchor = hashlib.sha256(cose).hexdigest()
+    get_service()._store.put_statement(anchor, b"r", 0, 1, origin=ORIGIN_CHECKPOINT)
+    size = get_service().get_sth().tree_size
+    assert client.post("/entries", content=cose, headers=_COSE).status_code == 409
+    assert get_service().get_sth().tree_size == size
+
+
+def test_post_entries_moves_no_checkpoint_state_and_leaves_checkpoints_alone(client):
+    key = Ed25519PrivateKey.generate()
+    _enroll(client, log_id="entries-state/v1", pubkey=key.public_key().public_bytes_raw())
+    cose = _checkpoint_cose(key, log_id="entries-state/v1", mmr_size=10, new_peaks=_peaks_for("st-10"))
+    assert client.post("/entries", content=cose, headers=_COSE).status_code == 201
+    # The log's first checkpoint is still its first: no witness state was written by /entries.
+    status, body = _post_checkpoint(client, cose)
+    assert status == 200, body
+    assert body["continuity_grade"] == "first-seen"
+
+
+def test_register_statement_does_not_answer_from_an_entries_row(client):
+    _key, cose = _statement("order")
+    anchor = hashlib.sha256(cose).hexdigest()
+    posted = client.post("/entries", content=cose, headers=_COSE)
+    assert posted.status_code == 201
+    reg = client.post(
+        "/transparency/register-statement", json={"signed_statement_b64": base64.b64encode(cose).decode()}
+    )
+    assert reg.status_code == 200, reg.text
+    body = reg.json()
+    # A fresh sig_structure registration, not the legacy-hash fallback onto the /entries row.
+    assert body["entry_hash_scheme"] == "sig_structure"
+    assert body["entry_hash"] != anchor
+    # And the /entries Receipt is still what its id serves.
+    assert client.get(f"/entries/{anchor}").content == posted.content
+
+
+def test_post_entries_after_register_statement_covers_the_anchor(client):
+    _key, cose = _statement("order2")
+    anchor = hashlib.sha256(cose).hexdigest()
+    reg = client.post(
+        "/transparency/register-statement", json={"signed_statement_b64": base64.b64encode(cose).decode()}
+    )
+    assert reg.status_code == 200
+    posted = client.post("/entries", content=cose, headers=_COSE)
+    assert posted.status_code == 201
+    assert _witness_verify(client, posted.content, anchor).ok
+    served = client.get(f"/entries/{reg.json()['entry_hash']}")
+    assert served.status_code == 200
+    assert served.content == base64.b64decode(reg.json()["receipt_b64"])
+    assert client.get(f"/entries/{anchor}").content == posted.content
+
+
+def test_the_published_policy_names_post_entries(client):
+    policy = client.get("/transparency/registration-policy").json()
+    registered = policy["receipts"]["entry"]["registered_bytes"]
+    assert "exactly as posted" in registered["POST /entries"]
+    assert "legacy rule" in registered["POST /entries"]
+
+
+def test_post_entries_shares_an_enrolled_issuers_rate_budget_with_checkpoints(client):
+    key = Ed25519PrivateKey.generate()
+    _enroll(client, log_id="entries-budget/v1", pubkey=key.public_key().public_bytes_raw(), rate_limit_per_min=1)
+    first = _checkpoint_cose(key, log_id="entries-budget/v1", mmr_size=10, new_peaks=_peaks_for("bu-10"))
+    second = _checkpoint_cose(key, log_id="entries-budget/v1", mmr_size=11, new_peaks=_peaks_for("bu-11"))
+    assert client.post("/entries", content=first, headers=_COSE).status_code == 201
+    size = get_service().get_sth().tree_size
+    resp = client.post("/entries", content=second, headers=_COSE)
+    assert resp.status_code == 429 and resp.headers["retry-after"]
+    assert get_service().get_sth().tree_size == size
+    status, _ = _post_checkpoint(client, second)
+    assert status == 429
+
+
+def test_post_entries_signs_the_statements_own_subject(client):
+    key = Ed25519PrivateKey.generate()
+    cose = _checkpoint_cose(
+        key, log_id="entries-sub/v1", mmr_size=10, new_peaks=_peaks_for("su-10"), subject="entries-sub/v1"
+    )
+    resp = client.post("/entries", content=cose, headers=_COSE)
+    assert resp.status_code == 201
+    protected = cbor2.loads(cbor2.loads(resp.content).value[0])
+    assert protected[15][2] == "entries-sub/v1"

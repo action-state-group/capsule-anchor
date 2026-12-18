@@ -43,10 +43,26 @@ from dataclasses import dataclass
 
 import cbor2
 from fastapi import APIRouter, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from .checkpoint_keys import ML_DSA_SIZES, ml_dsa_thumbprint
-from .router import get_service
-from .service import ReceiptReissueError, _decode_cose_sign1
+from .checkpoint_cose import parse_and_verify_checkpoint_cose
+from .checkpoint_keys import KEY_HEADER, decode_key_header
+from .router import (
+    _POST_LIMITER,
+    _submitter_rate_limit_ok,
+    get_service,
+    get_submitters,
+)
+from .service import (
+    MAX_STATEMENT_BYTES,
+    CheckpointSignatureError,
+    EntryConflictError,
+    NotACheckpointError,
+    ReceiptKeyUnavailableError,
+    ReceiptReissueError,
+    _decode_cose_sign1,
+)
 from .store import StoreUnavailable, WriterBusy
 
 COSE_CONTENT_TYPE = "application/cose"
@@ -58,7 +74,7 @@ _RETRY_AFTER_S = 5
 logger = logging.getLogger("capsule_anchor")
 _PROBLEMS = {
     code: {"content": {PROBLEM_CONTENT_TYPE: {}}, "description": "RFC 9290 concise problem details"}
-    for code in (400, 404, 429, 503)
+    for code in (400, 401, 404, 409, 413, 429, 501, 503)
 }
 
 # COSE Key common parameters and the OKP / Ed25519 values (RFC 9052 s7, RFC 9053 s7).
@@ -280,6 +296,21 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             return _store_problem(exc)
         if cached is None:
             return _problem(404, "Not Found", "no Receipt exists for this EntryID")
+        if alg == "Ed25519" and get_service()._receipt_alg(cached[0]) not in (-8, -19):  # noqa: SLF001
+            # A CNSA 2.0 checkpoint's only Receipt is ML-DSA-87 (POST /entries): never served as Ed25519.
+            return _problem(404, "Not Found", "no Ed25519 Receipt exists for this EntryID")
+        receipt, failure = _served_receipt(eid, cached)
+        if failure is not None:
+            return failure
+        return Response(
+            content=receipt,
+            media_type=COSE_CONTENT_TYPE,
+            headers={"Location": str(request.url)},
+        )
+
+    def _served_receipt(eid: str, cached: tuple[bytes, int, int]) -> tuple[bytes, Response | None]:
+        """The Receipt a read of ``eid`` serves: as stored, or re-signed at the same leaf when a
+        withdrawn key signed it. Returns ``(receipt, None)`` or ``(b"", problem response)``."""
         receipt = cached[0]
         try:
             withdrawn = _withdrawn_signer(receipt)
@@ -288,16 +319,83 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
                     eid, receipt, cached[1], cached[2], withdrawn.public_key
                 )
         except (StoreUnavailable, WriterBusy) as exc:
-            return _store_problem(exc)
+            return b"", _store_problem(exc)
         except ReceiptReissueError as exc:
-            return _problem(503, "Service Unavailable", str(exc), retry=True)
+            return b"", _problem(503, "Service Unavailable", str(exc), retry=True)
         except Exception:  # noqa: BLE001 - nothing unexpected here may leak detail or serve a suspect Receipt
             logger.exception("capsule-anchor#191: re-issue failed for %s", eid)
-            return _problem(503, "Service Unavailable", "the Receipt cannot be re-issued; retry", retry=True)
+            return b"", _problem(503, "Service Unavailable", "the Receipt cannot be re-issued; retry", retry=True)
+        return receipt, None
+
+    @router.post(
+        "/entries",
+        response_class=Response,
+        status_code=201,
+        responses={201: {"content": {COSE_CONTENT_TYPE: {}}}, **_PROBLEMS},
+    )
+    async def register_entry(request: Request) -> Response:
+        """Register a checkpoint statement for its History anchor (SCRAPI s2.3,
+        capsule-anchor#207). The body is the COSE_Sign1 CLL checkpoint statement exactly as
+        signed, content type ``application/cose``. The entry is SHA-256 of those bytes (the
+        anchor of interop profile v1 6.2.2) and the Receipt is returned with 201; posting the
+        same bytes again returns the same Receipt. Checkpoint-only, signature verified under the
+        issuer's resolved key as ``POST /checkpoints`` does (an enrolled log's pinned key, else
+        the key the statement names), refused with 400 for anything else, 401 for a signature
+        that does not verify, 413 over the size cap, 429 over the rate limits, 409 when the
+        bytes are held by a route that does not resolve publicly. Moves no log's checkpoint
+        state; the Receipt reads back at ``GET /entries/{id}``."""
+        if (request.headers.get("content-type") or "").split(";")[0].strip().lower() != COSE_CONTENT_TYPE:
+            return _problem(400, "Bad Request", f"the Content-Type must be {COSE_CONTENT_TYPE}")
+        if not _POST_LIMITER.is_allowed():
+            return _problem(429, "Too Many Requests", "rate limit exceeded; try again later", retry=True)
+        declared = request.headers.get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > MAX_STATEMENT_BYTES:
+            return _problem(413, "Content Too Large", f"statement too large (max {MAX_STATEMENT_BYTES} bytes)")
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_STATEMENT_BYTES:
+                return _problem(413, "Content Too Large", f"statement too large (max {MAX_STATEMENT_BYTES} bytes)")
+        if not body:
+            return _problem(400, "Bad Request", "empty statement")
+        try:
+            try:
+                submitted_key = decode_key_header(request.headers.getlist(KEY_HEADER))
+            except ValueError as exc:
+                raise NotACheckpointError(str(exc)) from exc
+            cp = parse_and_verify_checkpoint_cose(
+                body, allowlist=get_submitters(), submitted_key=submitted_key
+            )
+        except NotACheckpointError as exc:
+            return _problem(400, "Bad Request", str(exc))
+        except CheckpointSignatureError as exc:
+            return _problem(401, "Unauthorized", str(exc))
+        if cp.get("grade") is not None:
+            enrolled = get_submitters().get(cp.get("issuer", cp["log_id"]))
+            if enrolled is not None and not _submitter_rate_limit_ok(
+                enrolled.log_id, enrolled.rate_limit_per_min
+            ):
+                return _problem(
+                    429, "Too Many Requests", "rate limit exceeded for this submitter; try again later", retry=True
+                )
+        try:
+            result = await run_in_threadpool(get_service().register_entry, body, cp)
+        except EntryConflictError as exc:
+            return _problem(409, "Conflict", str(exc))
+        except ReceiptKeyUnavailableError as exc:
+            return _problem(501, "Not Implemented", str(exc))
+        except (StoreUnavailable, WriterBusy) as exc:
+            return _store_problem(exc)
+        receipt, failure = await run_in_threadpool(
+            _served_receipt, result.entry_hash, (result.receipt, result.leaf_index, result.tree_size)
+        )
+        if failure is not None:
+            return failure
         return Response(
             content=receipt,
+            status_code=201,
             media_type=COSE_CONTENT_TYPE,
-            headers={"Location": str(request.url)},
+            headers={"Location": str(request.url_for("resolve_receipt", entry_id=result.entry_hash))},
         )
 
     @router.get(
