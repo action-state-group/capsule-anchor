@@ -68,6 +68,7 @@ from .payload_policy import EmbeddedPayloadPolicy, stored_payload
 from .ct_cache import CachedTree
 from .store import (
     ORIGIN_CHECKPOINT,
+    ORIGIN_ENTRY,
     ORIGIN_PLAIN,
     WRITER_LOCK_TIMEOUT_S,
     InMemoryLogStore,
@@ -963,7 +964,8 @@ def receipt_rules() -> dict:
         },
         "entry": {
             "scheme": "apply the rule the registration response's entry_hash_scheme names; entry_hash is "
-            "the hex of the 32-byte entry",
+            "the hex of the 32-byte entry. POST /entries returns the bare Receipt (no response body to carry "
+            "a scheme): its entry is always the legacy rule, SHA-256 of the posted bytes",
             ENTRY_HASH_SCHEME_SIG_STRUCTURE: (
                 "entry = SHA-256 of the RFC 9052 Section 4.4 Sig_structure [\"Signature1\", protected, h'', "
                 "payload], built from the registered COSE_Sign1's own protected header bytes and embedded "
@@ -981,6 +983,8 @@ def receipt_rules() -> dict:
                 "rule); see checkpoint_record",
                 "POST /register and POST /v1/digest": "the 32 raw bytes of the submitted capsule_id or digest "
                 "(legacy rule)",
+                "POST /entries": "the posted COSE_Sign1 checkpoint statement, exactly as posted (legacy rule): "
+                "entry = SHA-256 of those bytes, the History anchor of the checkpoint (capsule-anchor#207)",
             },
             "checkpoint_record": {
                 "digest": "SHA-256 of the JSON of the nine-field record {v, kind, log_id, mmr_size, root, "
@@ -1182,6 +1186,10 @@ class ReceiptAlgError(ValueError):
 class ReceiptKeyUnavailableError(RuntimeError):
     """The Receipt algorithm the rule picks has no configured key. Never answered with an
     Ed25519 Receipt instead: a downgrade the caller did not ask for (capsule-anchor#201)."""
+
+
+class EntryConflictError(RuntimeError):
+    """``POST /entries`` for bytes whose entry hash a route that is not publicly resolvable already holds."""
 
 
 class ReceiptReissueError(Exception):
@@ -1870,7 +1878,10 @@ class AnchorerService:
             if cached is None and cache_key is None and entry_hash != legacy_hash:
                 # Dual-lookup window: bytes registered BEFORE the entry_hash
                 # migration are keyed under the legacy (full-envelope) scheme.
-                cached = self._store.get_statement(legacy_hash)
+                # A row POST /entries wrote is the exact-bytes entry of a different registration
+                # (capsule-anchor#207): it never answers this route.
+                if self._store.get_statement_origin(legacy_hash) != ORIGIN_ENTRY:
+                    cached = self._store.get_statement(legacy_hash)
                 cache_scheme = ENTRY_HASH_SCHEME_LEGACY
             if cached is not None:
                 receipt_bytes, leaf_index, tree_size = cached
@@ -2160,6 +2171,64 @@ class AnchorerService:
             subject=subject,
             continuity_grade=continuity_grade,
             receipt_grade=grade,
+        )
+
+    def register_entry(self, statement_bytes: bytes) -> StatementRegistration:
+        """``POST /entries`` (capsule-anchor#207): register ``statement_bytes`` exactly as posted
+        under the legacy rule, entry = SHA-256 of the bytes and CT leaf = those 32 octets, so a
+        checkpoint statement's Receipt covers its History anchor (interop profile v1 6.2.2).
+
+        The caller has already verified the statement. This never touches a log's checkpoint
+        witness state or the subject index. Idempotent: the same bytes return the stored Receipt.
+        A row the public GET /entries/{id} could not serve (a checkpoint or pre-origin row under
+        the same hash) raises ``EntryConflictError``; nothing is appended."""
+        if len(statement_bytes) > MAX_STATEMENT_BYTES:
+            raise ValueError(f"statement too large: {len(statement_bytes)} bytes (max {MAX_STATEMENT_BYTES})")
+        entry_hash = _legacy_entry_hash(statement_bytes)
+        with self._writer_section():
+            logged_at = _now()
+            held = self._store.get_public_statement(entry_hash)
+            if held is not None:
+                receipt, leaf_index, tree_size = held
+                return StatementRegistration(
+                    receipt=receipt,
+                    entry_hash=entry_hash,
+                    leaf_index=leaf_index,
+                    tree_size=tree_size,
+                    entry_hash_scheme=ENTRY_HASH_SCHEME_LEGACY,
+                    receipt_grade=_receipt_grade(receipt),
+                )
+            if self._store.get_statement(entry_hash) is not None:
+                raise EntryConflictError("these bytes are already registered by a route that does not resolve publicly")
+            entry = self._append_log(_LOG_KIND_SCITT, statement_bytes, logged_at)
+            leaf_index = entry.log_index
+            tree_size = self._tree.size
+            audit_path = [bytes.fromhex(h) for h in self._tree.audit_path(leaf_index, tree_size)]
+            root = bytes.fromhex(self._tree.root(tree_size))
+            sign, kid = self._signer_for(_COSE_ALG_EDDSA)
+            receipt = build_cose_receipt(
+                tree_size=tree_size,
+                leaf_index=leaf_index,
+                audit_path=audit_path,
+                root=root,
+                sign=sign,
+                iat=int(logged_at.timestamp()),
+                grade=None,
+                continuity=None,
+                iss=self.receipt_issuer,
+                sub=entry_hash,
+                kid=kid,
+                alg=_COSE_ALG_EDDSA,
+            )
+            self._store.put_statement(entry_hash, receipt, leaf_index, tree_size, origin=ORIGIN_ENTRY)
+            self._sign_and_persist_sth()
+        return StatementRegistration(
+            receipt=receipt,
+            entry_hash=entry_hash,
+            leaf_index=leaf_index,
+            tree_size=tree_size,
+            entry_hash_scheme=ENTRY_HASH_SCHEME_LEGACY,
+            receipt_grade=None,
         )
 
     def _check_checkpoint_consistency(self, cp: dict) -> str:

@@ -275,6 +275,7 @@ def test_the_policy_states_the_rules_issue_124_asks_for(client):
     assert "entry_hash_scheme" in receipts["entry"]["scheme"]
     assert set(receipts["entry"]["registered_bytes"]) == {
         "POST /transparency/register-statement", "POST /checkpoints", "POST /register and POST /v1/digest",
+        "POST /entries",
     }
     assert receipts["leaf"].startswith("SHA-256(0x00 || entry)")
     assert receipts["verifiable_data_structure"] == {

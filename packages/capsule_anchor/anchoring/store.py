@@ -60,6 +60,9 @@ from capsule_anchor.contracts.types import (
 # receipt and never relabelled by a later registration of the same digest.
 ORIGIN_PLAIN = "plain"
 ORIGIN_CHECKPOINT = "checkpoint"
+# POST /entries (capsule-anchor#207): the exact posted bytes registered under the legacy rule. Publicly
+# resolvable like a plain registration, but never answers register-statement's legacy-hash fallback.
+ORIGIN_ENTRY = "entry"
 
 
 class LogIndexTaken(Exception):
@@ -249,9 +252,13 @@ class InMemoryLogStore:
         """Like ``get_statement``, only for a receipt first written by a plain
         registration. A checkpoint receipt, and a row written before origins were
         recorded, are never returned (capsule-anchor#188)."""
-        if self._statement_origin.get(entry_hash) != ORIGIN_PLAIN:
+        if self._statement_origin.get(entry_hash) not in (ORIGIN_PLAIN, ORIGIN_ENTRY):
             return None
         return self._statements.get(entry_hash)
+
+    def get_statement_origin(self, entry_hash: str) -> str | None:
+        """How ``entry_hash``'s receipt was first registered (``None`` when unknown or recorded before origins)."""
+        return self._statement_origin.get(entry_hash)
 
     def prune_statements_older_than(self, cutoff: datetime) -> int:
         """Delete cached receipts (the ``submitted_statements`` re-issue
@@ -1010,12 +1017,20 @@ class SqliteLogStore:
         with self._lock:
             row = self._conn.execute(
                 "SELECT receipt, leaf_index, tree_size FROM submitted_statements "
-                "WHERE entry_hash = ? AND origin = ?",
-                (entry_hash, ORIGIN_PLAIN),
+                "WHERE entry_hash = ? AND origin IN (?, ?)",
+                (entry_hash, ORIGIN_PLAIN, ORIGIN_ENTRY),
             ).fetchone()
         if row is None:
             return None
         return (bytes(row[0]), int(row[1]), int(row[2]))
+
+    def get_statement_origin(self, entry_hash: str) -> str | None:
+        """See InMemoryLogStore.get_statement_origin."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT origin FROM submitted_statements WHERE entry_hash = ?", (entry_hash,)
+            ).fetchone()
+        return None if row is None or row[0] is None else str(row[0])
 
     def get_statement(self, entry_hash: str) -> tuple[bytes, int, int] | None:
         with self._lock:
@@ -2101,13 +2116,22 @@ class PostgresLogStore:
         with self._lock:
             cur = self._read(
                 "SELECT receipt, leaf_index, tree_size FROM submitted_statements "
-                "WHERE entry_hash = %s AND origin = %s",
-                (entry_hash, ORIGIN_PLAIN),
+                "WHERE entry_hash = %s AND origin IN (%s, %s)",
+                (entry_hash, ORIGIN_PLAIN, ORIGIN_ENTRY),
             )
             row = cur.fetchone()
         if row is None:
             return None
         return (bytes(row[0]), int(row[1]), int(row[2]))
+
+    def get_statement_origin(self, entry_hash: str) -> str | None:
+        """See InMemoryLogStore.get_statement_origin."""
+        with self._lock:
+            cur = self._read(
+                "SELECT origin FROM submitted_statements WHERE entry_hash = %s", (entry_hash,)
+            )
+            row = cur.fetchone()
+        return None if row is None or row[0] is None else str(row[0])
 
     def get_statement(self, entry_hash: str) -> tuple[bytes, int, int] | None:
         with self._lock:
