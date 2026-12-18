@@ -647,3 +647,10 @@ def test_post_entries_for_a_cnsa_checkpoint_without_the_key_is_501_and_registers
     assert resp.status_code == 501
     assert client_without_keys.get(f"/entries/{hashlib.sha256(cose).hexdigest()}").status_code == 404
     assert client_without_keys.get("/anchor/transparency-log").json() == []
+
+
+def test_a_cnsa_entry_is_not_served_as_an_ed25519_receipt(client):
+    cose, resp = _cnsa_entry(client)
+    anchor = hashlib.sha256(cose).hexdigest()
+    assert client.get(f"/entries/{anchor}").content == resp.content
+    assert client.get(f"/entries/{anchor}?alg=Ed25519").status_code == 404

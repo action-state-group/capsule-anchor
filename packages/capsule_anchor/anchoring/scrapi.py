@@ -296,6 +296,9 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             return _store_problem(exc)
         if cached is None:
             return _problem(404, "Not Found", "no Receipt exists for this EntryID")
+        if alg == "Ed25519" and get_service()._receipt_alg(cached[0]) not in (-8, -19):  # noqa: SLF001
+            # A CNSA 2.0 checkpoint's only Receipt is ML-DSA-87 (POST /entries): never served as Ed25519.
+            return _problem(404, "Not Found", "no Ed25519 Receipt exists for this EntryID")
         receipt, failure = _served_receipt(eid, cached)
         if failure is not None:
             return failure
