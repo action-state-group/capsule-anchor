@@ -92,7 +92,7 @@ gcloud run deploy capsule-witness \
   --port=8000 \
   --allow-unauthenticated \
   --add-cloudsql-instances=PROJECT_ID:us-central1:capsule-anchor-pg \
-  --set-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=witness.agentactioncapsule.org,CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce,CAPSULE_ANCHOR_PUBLIC_LOG=rekor \
+  --update-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=witness.agentactioncapsule.org,CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce,CAPSULE_ANCHOR_PUBLIC_LOG=rekor \
   --update-secrets=\
 CAPSULE_ANCHOR_SIGNING_KEY=capsule-anchor-signing-key:latest,\
 CAPSULE_ANCHOR_DATABASE_URL=capsule-anchor-database-url:latest,\
@@ -123,8 +123,9 @@ before its first deploy. Order matters:
    which also leaves other mounts (the retired-keys file) in place. A plain `--set-secrets` replaces the whole
    list, so any hand-written deploy command must name all four or that revision silently drops the ML-DSA keys
    (and with them the ML-DSA Receipts and CNSA 2.0 checkpoints, which then answer 501). The keys are optional in
-   the application: without them the witness issues Ed25519 Receipts exactly as before, and only a CNSA 2.0
-   checkpoint is refused (501) until the ML-DSA-87 key is set.
+   the application: without them the witness issues Ed25519 Receipts exactly as before, and a Receipt that needs
+   a missing key is refused (501): a CNSA 2.0 checkpoint without the ML-DSA-87 key, a registration that sends
+   `Receipt-Alg: ML-DSA-65` without the ML-DSA-65 key.
 
 ```bash
 # 0. Record the revision to roll back to (see Rollback below).
@@ -143,7 +144,8 @@ gcloud secrets add-iam-policy-binding capsule-anchor-receipt-mldsa65-key --proje
 gcloud secrets add-iam-policy-binding capsule-anchor-receipt-mldsa87-key --project=PROJECT_ID \
   --member=serviceAccount:RUNTIME_SERVICE_ACCOUNT --role=roles/secretmanager.secretAccessor
 
-# 3. Add them to the running service without a deploy; --update-secrets keeps the ones it has.
+# 3. Add them to the running service without rebuilding the image; --update-secrets keeps the ones it has. This
+#    still creates a new revision: take it through the recorded deploy step and the Rollback below.
 gcloud run services update capsule-witness --project=PROJECT_ID --region=us-central1 \
   --update-secrets=CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY=capsule-anchor-receipt-mldsa65-key:latest,\
 CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY=capsule-anchor-receipt-mldsa87-key:latest
@@ -195,7 +197,7 @@ are codebase/infra identifiers, not the service name. Only the Cloud Run **servi
 gcloud run deploy capsule-witness \
   --source . --project=PROJECT_ID --region=us-central1 --port=8000 --allow-unauthenticated \
   --add-cloudsql-instances=PROJECT_ID:us-central1:capsule-anchor-pg \
-  --set-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=witness.agentactioncapsule.org,CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce,CAPSULE_ANCHOR_PUBLIC_LOG=rekor \
+  --update-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=witness.agentactioncapsule.org,CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce,CAPSULE_ANCHOR_PUBLIC_LOG=rekor \
   --update-secrets=CAPSULE_ANCHOR_SIGNING_KEY=capsule-anchor-signing-key:latest,CAPSULE_ANCHOR_DATABASE_URL=capsule-anchor-database-url:latest,CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY=capsule-anchor-receipt-mldsa65-key:latest,CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY=capsule-anchor-receipt-mldsa87-key:latest
 
 # Map BOTH hostnames onto the one capsule-witness service:
