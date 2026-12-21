@@ -85,16 +85,14 @@ keep the content yourself. The policy is published at
 
 ## Quick start
 
-capsule-anchor is not published to a package registry: install it from this
-repository. Three steps to run it on your own machine:
+Three steps to run it on your own machine:
 
 **1. Install:**
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-GH=https://github.com/action-state-group
-pip install "git+$GH/capsule-anchor"
+pip install capsule-anchor
 ```
 
 **2. Start it locally**, with a new signing key and in-memory storage:
@@ -107,6 +105,7 @@ print(secrets.token_hex(32))')
 # Local only: in-memory storage loses
 # the log on restart.
 CAPSULE_ANCHOR_SIGNING_KEY=$KEY \
+CAPSULE_ANCHOR_HOST=127.0.0.1 \
 CAPSULE_ANCHOR_PUBLIC_HOST=localhost \
 CAPSULE_ANCHOR_INSECURE_IN_MEMORY=1 \
 capsule-anchor
