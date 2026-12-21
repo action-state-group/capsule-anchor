@@ -78,6 +78,47 @@ keep the content yourself. The policy is published at
 
 ---
 
+## Quick start
+
+capsule-anchor is not published to a package registry: install it from this
+repository. Three steps to run it on your own machine:
+
+**1. Install:**
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+GH=https://github.com/action-state-group
+pip install "git+$GH/capsule-anchor"
+```
+
+**2. Start it locally**, with a new signing key and in-memory storage:
+
+```bash
+# A signing key: keep it, it is your
+# service's identity.
+KEY=$(python3 -c 'import secrets
+print(secrets.token_hex(32))')
+# Local only: in-memory storage loses
+# the log on restart.
+CAPSULE_ANCHOR_SIGNING_KEY=$KEY \
+CAPSULE_ANCHOR_PUBLIC_HOST=localhost \
+CAPSULE_ANCHOR_INSECURE_IN_MEMORY=1 \
+capsule-anchor
+```
+
+**3. Check it**, from a second terminal:
+
+```bash
+curl -s localhost:8000/health
+```
+
+It answers `"ok":true` with the service's `key_id` and `"storage":"memory"`.
+
+To run it for real, see [Self-host](#self-host).
+
+---
+
 ## Public instance
 
 ```
@@ -162,9 +203,11 @@ documentation.
 
 ---
 
-## Quick start with capsule-emit
+<a id="quick-start-with-capsule-emit"></a>
 
-[`capsule-emit`](https://github.com/action-state-group/capsule-emit) contacts no
+## Point capsule-evidence at a witness
+
+[`capsule-evidence`](https://github.com/action-state-group/capsule-evidence) contacts no
 witness until you name one: there is no default. Name this service (the public
 instance, or your own) for its checkpoint witnessing:
 
@@ -175,7 +218,9 @@ python your_script.py
 
 or pass `witness_url=` to `seal()`. The per-record `/register` route is the
 legacy opt-in: `AAC_ANCHOR_URL=https://your-host/v1/digest`, or
-`seal(payload, anchor_url=...)`. See capsule-emit's README for both.
+`seal(payload, anchor_url=...)`. See
+[capsule-evidence's README](https://github.com/action-state-group/capsule-evidence#readme)
+for both.
 
 ---
 
@@ -727,42 +772,8 @@ to our domain, so you must set it to the hostname you actually serve from.
 
 ### pip
 
-capsule-anchor is not published to a package registry: install it from this
-repository. Three steps to try it on your own machine:
-
-**1. Install:**
-
-```bash
-python3 -m venv .venv
-. .venv/bin/activate
-GH=https://github.com/action-state-group
-pip install "git+$GH/capsule-anchor"
-```
-
-**2. Start it locally**, with a new signing key and in-memory storage:
-
-```bash
-# A signing key: keep it, it is your
-# service's identity.
-KEY=$(python3 -c 'import secrets
-print(secrets.token_hex(32))')
-# Local only: in-memory storage loses
-# the log on restart.
-CAPSULE_ANCHOR_SIGNING_KEY=$KEY \
-CAPSULE_ANCHOR_PUBLIC_HOST=localhost \
-CAPSULE_ANCHOR_INSECURE_IN_MEMORY=1 \
-capsule-anchor
-```
-
-**3. Check it**, from a second terminal:
-
-```bash
-curl -s localhost:8000/health
-```
-
-It answers `"ok":true` with the service's `key_id` and `"storage":"memory"`.
-
-For a real deployment, set `CAPSULE_ANCHOR_PUBLIC_HOST` to the hostname you
+The three steps in [Quick start](#quick-start) install it with pip and run it
+locally. For a real deployment, set `CAPSULE_ANCHOR_PUBLIC_HOST` to the hostname you
 actually serve from and `CAPSULE_ANCHOR_DATABASE_URL` to a Postgres connection
 URL; without one the service refuses to start. See
 [`deploy/DEPLOY.md`](deploy/DEPLOY.md).
@@ -895,4 +906,10 @@ foundation donation when the ecosystem matures.
 
 ## License
 
-Apache 2.0 — see [LICENSE](LICENSE).
+Apache 2.0 — see [LICENSE](LICENSE). Contributions follow
+[CONTRIBUTING.md](CONTRIBUTING.md) and the
+[Developer Certificate of Origin](CONTRIBUTING.md#developer-certificate-of-origin-dco)
+(sign off with `git commit -s`; no CLA). How the project is run is in
+[GOVERNANCE.md](GOVERNANCE.md); the maintainers are listed in
+[MAINTAINERS.md](MAINTAINERS.md), and security reports go through
+[SECURITY.md](SECURITY.md).
