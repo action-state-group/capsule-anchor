@@ -28,7 +28,9 @@ COSE Receipt back.</p>
 </p>
 
 <p align="center"><b>New here?</b> To record what your agent did, start with
-<a href="https://github.com/action-state-group/capsule-evidence">capsule-evidence</a>.</p>
+<a href="https://github.com/action-state-group/capsule-evidence">capsule-evidence</a>.
+To verify records, ask for records or implement the spec, start with
+<a href="https://github.com/action-state-group/agent-action-capsule">agent-action-capsule</a>.</p>
 
 **For AI agents:** [llms.txt](https://agentactioncapsule.org/llms.txt) indexes
 the project's documentation as plain text.
@@ -219,12 +221,23 @@ instance, or your own) for its checkpoint witnessing:
 # the public instance, or your own host
 W=https://witness.agentactioncapsule.org
 export CAPSULE_WITNESS_URL=$W
+# A SQL ledger sends only to a witness
+# whose key is in this file
+export CAPSULE_WITNESS_DIRECTORY=witnesses.json
 python your_script.py
 ```
 
-or pass `witness_url=` to `seal()`. The per-record `/register` route is the
-legacy opt-in: `AAC_ANCHOR_URL=https://your-host/v1/digest`, or
-`seal(payload, anchor_url=...)`. See
+or pass `witness_url=` to `seal()`. On a SQL ledger, which is capsule-evidence's
+default, the URL alone is not enough: it sends a checkpoint only to a witness whose
+key is in the `witnesses.json` that `CAPSULE_WITNESS_DIRECTORY` names, and a witness
+with no key there gets nothing. capsule-evidence's own
+[`witnesses.json`](https://github.com/action-state-group/capsule-evidence/blob/main/witnesses.json)
+lists the public instance; for your own host, add its key in the same format.
+
+The per-record `/register` route is the legacy opt-in. Turn it on with
+`CAPSULE_ANCHOR=legacy-on` or `seal(payload, anchor=True)`, and name the endpoint
+with `AAC_ANCHOR_URL=https://your-host/v1/digest` or `anchor_url=`. The endpoint
+alone registers nothing. See
 [capsule-evidence's README](https://github.com/action-state-group/capsule-evidence#readme)
 for both.
 
@@ -801,7 +814,8 @@ to our domain, so you must set it to the hostname you actually serve from.
 ### pip
 
 The three steps in [Quick start](#quick-start) install it with pip and run it
-locally. For a real deployment, set `CAPSULE_ANCHOR_PUBLIC_HOST` to the hostname you
+locally. For a real deployment, install the Postgres store with
+`pip install 'capsule-anchor[postgres]'` (it needs psycopg), set `CAPSULE_ANCHOR_PUBLIC_HOST` to the hostname you
 actually serve from and `CAPSULE_ANCHOR_DATABASE_URL` to a Postgres connection
 URL; without one the service refuses to start. See
 [`deploy/DEPLOY.md`](deploy/DEPLOY.md).
@@ -863,7 +877,7 @@ and a durable store. The `INSECURE_*` env vars below are dev-only escape hatches
 | `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` | — | JSON list of `{"kid", "public_key_hex"}` for keys that signed Receipts before a rotation; served by the SCRAPI key resources. An entry may add `"withdrawn": true`: `GET /entries/{id}` then re-signs a Receipt that key signed with the current key at the same leaf. |
 | `CAPSULE_ANCHOR_STORE_EMBEDDED_PAYLOADS` | `off` | `on` keeps a Signed Statement's embedded payload as submitted, up to the cap; `off` stores it detached (its SHA-256). |
 | `CAPSULE_ANCHOR_EMBEDDED_PAYLOAD_MAX_BYTES` | `1024` | The cap for `on`; a larger payload is stored detached. |
-| `AAC_ANCHOR_URL` | — | Consumed by `capsule-evidence` to point at this instance. |
+| `AAC_ANCHOR_URL` | — | Consumed by `capsule-evidence` to point at this instance; used only with `CAPSULE_ANCHOR=legacy-on` or `anchor=True`. |
 | `CAPSULE_ANCHOR_INSECURE_EPHEMERAL_KEY` | — | **Dev only.** Set `1` to allow startup without a signing key. |
 | `CAPSULE_ANCHOR_INSECURE_IN_MEMORY` | — | **Dev only.** Set `1` to allow startup without `CAPSULE_ANCHOR_DATABASE_URL`. |
 
@@ -893,7 +907,7 @@ capsule-evidence
 ```
 
 The `AAC_ANCHOR_URL` environment variable or `anchor_url=` parameter in
-`capsule-evidence` lets you repoint at any `capsule-anchor` instance — the
+`capsule-evidence`, with `CAPSULE_ANCHOR=legacy-on` or `anchor=True`, lets you repoint at any `capsule-anchor` instance — the
 public one, a private self-hosted deployment, or a local instance for
 development. This is the per-capsule `anchor=`/`/register` path — since 0.5.0
 (released as `capsule-emit`, its former name), `capsule-evidence`'s witnessing path is the per-stream CLL checkpoint
