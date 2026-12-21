@@ -222,22 +222,26 @@ instance, or your own) for its checkpoint witnessing:
 W=https://witness.agentactioncapsule.org
 export CAPSULE_WITNESS_URL=$W
 # A SQL ledger sends only to a witness
-# whose key is in this file
-export CAPSULE_WITNESS_DIRECTORY=witnesses.json
+# whose key is in a witnesses.json:
+# save capsule-evidence's, which lists
+# the public instance
+curl -fsSLo witnesses.json \
+  https://raw.githubusercontent.com/action-state-group/capsule-evidence/main/witnesses.json
+export CAPSULE_WITNESS_DIRECTORY=$PWD/witnesses.json
 python your_script.py
 ```
 
 or pass `witness_url=` to `seal()`. On a SQL ledger, which is capsule-evidence's
 default, the URL alone is not enough: it sends a checkpoint only to a witness whose
 key is in the `witnesses.json` that `CAPSULE_WITNESS_DIRECTORY` names, and a witness
-with no key there gets nothing. capsule-evidence's own
-[`witnesses.json`](https://github.com/action-state-group/capsule-evidence/blob/main/witnesses.json)
-lists the public instance; for your own host, add its key in the same format.
+with no key there gets nothing. The file the block saves is capsule-evidence's own
+[`witnesses.json`](https://github.com/action-state-group/capsule-evidence/blob/main/witnesses.json),
+which lists the public instance; for your own host, add its key in the same format.
 
 The per-record `/register` route is the legacy opt-in. Turn it on with
 `CAPSULE_ANCHOR=legacy-on` or `seal(payload, anchor=True)`, and name the endpoint
-with `AAC_ANCHOR_URL=https://your-host/v1/digest` or `anchor_url=`. The endpoint
-alone registers nothing. See
+with `AAC_ANCHOR_URL=https://your-host` or `anchor_url=`: the host's base URL, since
+the client adds its own paths. The endpoint alone registers nothing. See
 [capsule-evidence's README](https://github.com/action-state-group/capsule-evidence#readme)
 for both.
 
