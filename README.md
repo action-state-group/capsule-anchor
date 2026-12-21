@@ -10,17 +10,22 @@
   </picture>
 </p>
 
-# capsule-anchor
+<h1 align="center">capsule-anchor</h1>
 
-**A neutral SCITT Transparency Service** — submit a digest, get an
-[RFC 9162](https://www.rfc-editor.org/rfc/rfc9162) Certificate-Transparency
-COSE Receipt back.
+<p align="center"><b>A neutral SCITT Transparency Service</b> — submit a digest, get an
+<a href="https://www.rfc-editor.org/rfc/rfc9162">RFC 9162</a> Certificate-Transparency
+COSE Receipt back.</p>
 
-[![CI](https://github.com/action-state-group/capsule-anchor/actions/workflows/python.yml/badge.svg)](https://github.com/action-state-group/capsule-anchor/actions/workflows/python.yml)
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+<p align="center">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/action-state-group/capsule-anchor"></a>
+  <a href="https://github.com/action-state-group/capsule-anchor/actions/workflows/python.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/action-state-group/capsule-anchor/python.yml?branch=main&label=build"></a>
+</p>
 
----
-
+<p align="center">
+  <a href="https://agentactioncapsule.org">agentactioncapsule.org</a> ·
+  <a href="https://agentactioncapsule.org/docs/specifications.html">Read the drafts</a> ·
+  <a href="https://agentactioncapsule.org/docs/verify-a-capsule.html">Verify a capsule</a>
+</p>
 
 <p align="center"><b>New here?</b> To record what your agent did, start with
 <a href="https://github.com/action-state-group/capsule-evidence">capsule-evidence</a>.</p>
@@ -131,7 +136,7 @@ The policy is published in [`OPERATOR_GUIDE.md`](OPERATOR_GUIDE.md#registration-
 
 **One service, two vocabularies of route.** `witness.agentactioncapsule.org` is the
 checkpoint/CLL-primary name: `POST /checkpoints` is the default route every
-`capsule-emit` client registers against; `POST /register` is the explicit opt-in,
+`capsule-evidence` client registers against; `POST /register` is the explicit opt-in,
 plain-SCITT-interop digest route. `anchor.agentactioncapsule.org` (and
 `ts.agentactioncapsule.org`) CNAME onto the exact same Cloud Run service — same signing
 key, same database, no server-side role flag — and keep answering the legacy routes
@@ -156,8 +161,8 @@ key its own `kid` names is signed and receipted, for any `log_id`. For ML-DSA-65
 `kid` is the key's thumbprint and the key is sent in a `Checkpoint-Key` header. A stored `key_id`
 alone does not say which kind it is: read the statement's `alg` (see
 [`OPERATOR_GUIDE.md`](OPERATOR_GUIDE.md#registration-policy)). A NAMED external log can
-additionally be **enrolled** — a config-driven allowlist (`packages/capsule_anchor/config/
-checkpoint_submitters.json`, committed, never hand-edited on the deployed box) pins a specific
+additionally be **enrolled** — a config-driven allowlist (`packages/capsule_anchor/config/checkpoint_submitters.json`,
+committed, never hand-edited on the deployed box) pins a specific
 `log_id` (the CWT `iss`) to a specific Ed25519 or ML-DSA key. For an enrolled `log_id`, verification uses
 ONLY the pinned key, so a stranger cannot mint a stamp
 for an enrolled identity by self-signing with an arbitrary key. Every other `log_id` is
@@ -186,8 +191,8 @@ Currently enrolled (`packages/capsule_anchor/config/checkpoint_submitters.json`)
 
 | We say | The route | What it does |
 |---|---|---|
-| **checkpoint witnessing** (default) | `POST /checkpoints` | Registers a CLL checkpoint (a signed snapshot of your whole log). This is the only route a default `capsule-emit` client ever calls — it structurally cannot register anything else (see below). |
-| **record registration (legacy)** — opt-in route on the witness host (SCITT-interop) | `POST /register` (canonical) / `POST /v1/digest` (legacy alias) | Registers ONE record's digest and returns a full SCITT Receipt for it — the plain-SCITT-interop case. Never called by any default `capsule-emit` path; pinned by a no-egress CI test on the client. |
+| **checkpoint witnessing** (default) | `POST /checkpoints` | Registers a CLL checkpoint (a signed snapshot of your whole log). This is the only route a default `capsule-evidence` client ever calls — it structurally cannot register anything else (see below). |
+| **record registration (legacy)** — opt-in route on the witness host (SCITT-interop) | `POST /register` (canonical) / `POST /v1/digest` (legacy alias) | Registers ONE record's digest and returns a full SCITT Receipt for it — the plain-SCITT-interop case. Never called by any default `capsule-evidence` path; pinned by a no-egress CI test on the client. |
 
 A bundle (capsule + inclusion proof + stamped checkpoint) is already per-record proof —
 `/register` exists for verifiers that require a per-record SCITT Receipt specifically, not
@@ -195,10 +200,10 @@ as an upgrade path from a checkpoint stamp.
 
 **Privacy is enforced at the route level, not the host level.** Both `/checkpoints` and
 `/register` are always reachable on this one service; there is no host-level allow-list
-that hides `/register`. What keeps a default `capsule-emit` process's egress
+that hides `/register`. What keeps a default `capsule-evidence` process's egress
 checkpoint-only is (1) `/checkpoints` itself refuses any non-checkpoint artifact with a
 named error before any signature check or log write, and (2) the client never calls
-`/register` from its default `emit()` path — a fact enforced by a CI test, not just
+`/register` from its default `seal()` path — a fact enforced by a CI test, not just
 documentation.
 
 ---
@@ -212,7 +217,9 @@ witness until you name one: there is no default. Name this service (the public
 instance, or your own) for its checkpoint witnessing:
 
 ```bash
-export CAPSULE_WITNESS_URL=https://witness.agentactioncapsule.org   # or your own host
+# the public instance, or your own host
+W=https://witness.agentactioncapsule.org
+export CAPSULE_WITNESS_URL=$W
 python your_script.py
 ```
 
@@ -250,11 +257,18 @@ each path.
 Three patterns are defined for binding the `iss` claim in a Capsule's CWT protected header
 to a verifiable signing key:
 
-| # | Pattern | What the TS verifies | Stable identifier | Trust anchor |
-|---|---------|----------------------|-------------------|--------------|
-| 1 | **did:web** | Resolves `iss` as a DID URI at registration/verification time to obtain the current signing key; verifies COSE signature against that key. | DID URI (resolution is live — no pinned cert expiry). | DID document (resolution-at-verification). |
-| 2 | **x5chain** | Validates the certificate chain in the COSE `x5chain` protected header; leaf's public key MUST match the signing key; chain MUST terminate at a configured CA trust root. | `iss` distinguished name or subject URI (RP decision). | Pinned CA trust root. |
-| 3 | **SPIFFE SVID** | Variant of x5chain: the leaf certificate MUST carry a SPIFFE ID URI in its Subject Alternative Name; `iss` MUST equal that SPIFFE ID URI; chain terminates at a SPIFFE trust bundle (not a generic CA store). | SPIFFE ID URI (`spiffe://trust-domain/path`) — persists across SPIRE-managed certificate renewals. | SPIFFE trust bundle. |
+1. **did:web**
+   - *What the TS verifies:* Resolves `iss` as a DID URI at registration/verification time to obtain the current signing key; verifies COSE signature against that key.
+   - *Stable identifier:* DID URI (resolution is live — no pinned cert expiry).
+   - *Trust anchor:* DID document (resolution-at-verification).
+2. **x5chain**
+   - *What the TS verifies:* Validates the certificate chain in the COSE `x5chain` protected header; leaf's public key MUST match the signing key; chain MUST terminate at a configured CA trust root.
+   - *Stable identifier:* `iss` distinguished name or subject URI (RP decision).
+   - *Trust anchor:* Pinned CA trust root.
+3. **SPIFFE SVID**
+   - *What the TS verifies:* Variant of x5chain: the leaf certificate MUST carry a SPIFFE ID URI in its Subject Alternative Name; `iss` MUST equal that SPIFFE ID URI; chain terminates at a SPIFFE trust bundle (not a generic CA store).
+   - *Stable identifier:* SPIFFE ID URI (`spiffe://trust-domain/path`) — persists across SPIRE-managed certificate renewals.
+   - *Trust anchor:* SPIFFE trust bundle.
 
 All three patterns share the same verification entry point: establish the issuer's current
 public key, then verify the COSE signature. They differ in how the key is obtained and
@@ -288,10 +302,19 @@ for content-addressing the DER cert bytes — is expected to land in a dedicated
 ### `/checkpoints` — checkpoint witnessing (default, witness host)
 
 ```bash
-curl -s -X POST https://witness.agentactioncapsule.org/checkpoints \
-  -H 'Content-Type: application/cll-checkpoint+json' \
-  -d '{"v":1,"kind":"mmr_checkpoint","log_id":"...","mmr_size":100,"root":"<64-hex>","prev_size":0,"prev_root":"","key_id":"<64-hex pubkey>","timestamp":"2026-08-27T00:00:00Z","signature":"<hex>"}' \
-  | python3 -m json.tool
+W=https://witness.agentactioncapsule.org
+CT=application/cll-checkpoint+json
+curl -s -X POST $W/checkpoints \
+  -H "Content-Type: $CT" \
+  -d @- <<'EOF' | python3 -m json.tool
+{"v":1,"kind":"mmr_checkpoint",
+ "log_id":"...","mmr_size":100,
+ "root":"<64-hex>",
+ "prev_size":0,"prev_root":"",
+ "key_id":"<64-hex pubkey>",
+ "timestamp":"2026-08-27T00:00:00Z",
+ "signature":"<hex>"}
+EOF
 ```
 
 The body is a COSE_Sign1 checkpoint (the default wire form). The JSON form shown
@@ -353,7 +376,7 @@ Accepts a CLL (Checkpointed Local Log, `draft-mih-scitt-checkpointed-local-log`)
 400** (`NotACheckpointError`) before any signature check or log write; a checkpoint whose
 `signature` doesn't verify against `key_id` is refused with **401** and never
 signed. This is what makes the route's rejection policy — not a host-level gate —
-the thing that keeps a default `capsule-emit` process's egress checkpoint-only.
+the thing that keeps a default `capsule-evidence` process's egress checkpoint-only.
 
 Returns:
 
@@ -415,9 +438,12 @@ anti-equivocation lever a single witness's own claim cannot provide.
 ### `/register` — record registration (legacy: `/v1/digest`), opt-in route (SCITT-interop)
 
 ```bash
-curl -s -X POST https://witness.agentactioncapsule.org/register \
+W=https://witness.agentactioncapsule.org
+D=$(echo -n hello | sha256sum \
+  | awk '{print $1}')
+curl -s -X POST $W/register \
   -H 'Content-Type: application/json' \
-  -d '{"capsule_id": "'"$(echo -n hello | sha256sum | awk '{print $1}')"'"}' \
+  -d '{"capsule_id": "'"$D"'"}' \
   | python3 -m json.tool
 ```
 
@@ -438,15 +464,18 @@ leaf the inclusion proof covers, reconstructable from the `capsule_id` alone.
 
 `POST /v1/digest` is the same handler under its legacy name, kept for existing callers
 registered against `anchor.agentactioncapsule.org`. **This route is opt-in** — a
-default `capsule-emit` client never calls it; see
+default `capsule-evidence` client never calls it; see
 [Witness host: checkpoints vs. registration](#witness-host-checkpoints-vs-registration).
 
 ### SCITT Signed Statement registration
 
 ```bash
-curl -s -X POST https://anchor.agentactioncapsule.org/transparency/register-statement \
+A=https://anchor.agentactioncapsule.org
+curl -s -X POST \
+  $A/transparency/register-statement \
   -H 'Content-Type: application/json' \
-  -d '{"signed_statement_b64": "<base64-COSE_Sign1>"}' \
+  -d '{"signed_statement_b64":
+"<base64-COSE_Sign1>"}' \
   | python3 -m json.tool
 ```
 
@@ -535,7 +564,7 @@ migration — only the identifier surface for new registrations changed shape.
 
 Not to be confused with `/checkpoints` above — this is a SEPARATE, older mechanism: a
 checkpoint capsule — a signed snapshot of one log's MMR peak set, e.g. from
-[`capsule-emit`'s `checkpoint` module](https://github.com/action-state-group/capsule-emit)
+[`capsule-evidence`'s `checkpoint` module](https://github.com/action-state-group/capsule-evidence/blob/main/docs/checkpoint.md)
 — wrapped as a Signed Statement, so it registers through the SAME
 `/transparency/register-statement` endpoint above with zero new routes. What's different
 is WITNESS behavior: a statement whose payload self-declares `"artifact_type":
@@ -835,7 +864,7 @@ and a durable store. The `INSECURE_*` env vars below are dev-only escape hatches
 | `CAPSULE_ANCHOR_RETIRED_KEYS_FILE` | — | JSON list of `{"kid", "public_key_hex"}` for keys that signed Receipts before a rotation; served by the SCRAPI key resources. An entry may add `"withdrawn": true`: `GET /entries/{id}` then re-signs a Receipt that key signed with the current key at the same leaf. |
 | `CAPSULE_ANCHOR_STORE_EMBEDDED_PAYLOADS` | `off` | `on` keeps a Signed Statement's embedded payload as submitted, up to the cap; `off` stores it detached (its SHA-256). |
 | `CAPSULE_ANCHOR_EMBEDDED_PAYLOAD_MAX_BYTES` | `1024` | The cap for `on`; a larger payload is stored detached. |
-| `AAC_ANCHOR_URL` | — | Consumed by `capsule-emit` to point at this instance. |
+| `AAC_ANCHOR_URL` | — | Consumed by `capsule-evidence` to point at this instance. |
 | `CAPSULE_ANCHOR_INSECURE_EPHEMERAL_KEY` | — | **Dev only.** Set `1` to allow startup without a signing key. |
 | `CAPSULE_ANCHOR_INSECURE_IN_MEMORY` | — | **Dev only.** Set `1` to allow startup without `CAPSULE_ANCHOR_DATABASE_URL`. |
 
@@ -844,28 +873,31 @@ For Cloud Run, use the unix-socket URL form with `--add-cloudsql-instances`. See
 
 ---
 
-## Pairing with capsule-emit
+<a id="pairing-with-capsule-emit"></a>
+
+## Pairing with capsule-evidence
 
 `capsule-anchor` is the server-side counterpart to
-[`capsule-emit`](https://github.com/action-state-group/capsule-emit), the
+[`capsule-evidence`](https://github.com/action-state-group/capsule-evidence) (formerly `capsule-emit`), the
 producer library for the
 [Agent Action Capsule](https://github.com/action-state-group/agent-action-capsule)
 profile.
 
 ```
-capsule-emit  →  POST /checkpoints  →  capsule-anchor  →  COSE Receipt
-                 (or the opt-in POST /register)
-                                          ↓
-                                  RFC 9162 CT log (append-only)
-                                          ↓
-                               agent-action-capsule verify (offline)
+capsule-evidence
+  → POST /checkpoints
+    (or the opt-in POST /register)
+  → capsule-anchor → COSE Receipt
+  → RFC 9162 CT log (append-only)
+  → agent-action-capsule verify
+    (offline)
 ```
 
 The `AAC_ANCHOR_URL` environment variable or `anchor_url=` parameter in
-`capsule-emit` lets you repoint at any `capsule-anchor` instance — the
+`capsule-evidence` lets you repoint at any `capsule-anchor` instance — the
 public one, a private self-hosted deployment, or a local instance for
-development. This is the per-capsule `anchor=`/`/register` path — since 0.5.0,
-`capsule-emit`'s witnessing path is the per-stream CLL checkpoint
+development. This is the per-capsule `anchor=`/`/register` path — since 0.5.0
+(released as `capsule-emit`, its former name), `capsule-evidence`'s witnessing path is the per-stream CLL checkpoint
 (`CAPSULE_WITNESS_URL`, which has no default: name the witness you use);
 see [Witness host: checkpoints vs. registration](#witness-host-checkpoints-vs-registration).
 
