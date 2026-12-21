@@ -1,3 +1,15 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/aac-mark-dark.svg">
+    <img src="docs/assets/aac-mark.svg" alt="Agent Action Capsule mark" width="80">
+  </picture>
+  &nbsp;&nbsp;&nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/aac-secretary-bird-dark.svg">
+    <img src="docs/assets/aac-secretary-bird.svg" alt="secretary bird" title="secretary bird" width="88">
+  </picture>
+</p>
+
 # capsule-anchor
 
 **A neutral SCITT Transparency Service** — submit a digest, get an
@@ -8,6 +20,36 @@ COSE Receipt back.
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
 ---
+
+
+<p align="center"><b>New here?</b> To record what your agent did, start with
+<a href="https://github.com/action-state-group/capsule-evidence">capsule-evidence</a>.</p>
+
+**For AI agents:** [llms.txt](https://agentactioncapsule.org/llms.txt) indexes
+the project's documentation as plain text.
+
+## Part of Agent Action Capsule
+
+Agent Action Capsule is [proposed to AAIF](https://github.com/aaif/project-proposals/issues/80)
+as one project with four verbs: **RECORD** what an agent did, **ASK** another party for exactly
+the records you need, **VERIFY** them offline without trusting the sender, and **SHOW** them to
+a person. Six repositories carry it:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/aac-six-repositories-dark.svg">
+    <img src="docs/assets/aac-six-repositories.svg" width="440" alt="Four verbs, six repositories. RECORD seals what an agent did, through a hook in its harness: capsule-evidence. ASK asks the other party for exactly the records it needs: agent-action-capsule, capsule-evidence. VERIFY checks records offline, without trusting the sender: agent-action-capsule, checkpointed-local-log, scitt-cose, scitt-payload-binding, capsule-anchor. SHOW lets a person read the same records: the viewers in capsule-evidence and scitt-cose. Highlighted: capsule-anchor, this repository.">
+  </picture>
+</p>
+
+| Repository | Use it when |
+|---|---|
+| [capsule-evidence](https://github.com/action-state-group/capsule-evidence) (start here) | **RECORD, ASK, SHOW.** You run an agent and want a capsule for each action it takes, sealed through a hook in its harness ([adapters for agent frameworks](https://github.com/action-state-group/capsule-evidence/tree/main/docs/adapters)), or you need to answer another party's request for records. |
+| [agent-action-capsule](https://github.com/action-state-group/agent-action-capsule) | **ASK, VERIFY.** You check capsules someone else made, ask another party for records, or implement the format yourself: verifiers in Python, TypeScript, Go and Rust, and the conformance vectors. |
+| [checkpointed-local-log](https://github.com/action-state-group/checkpointed-local-log) | **VERIFY.** Lower-level plumbing: use it directly only when you build your own log layer. An append-only log whose signed checkpoints witnesses check; capsule-evidence already uses it. |
+| [scitt-cose](https://github.com/action-state-group/scitt-cose) | **VERIFY, SHOW.** Lower-level plumbing: use it directly only when you build your own receipt layer. A transparency log's receipt that a record is included in it, in the SCITT format (RFC 9943), and a viewer for the records. |
+| [scitt-payload-binding](https://github.com/action-state-group/scitt-payload-binding) | **VERIFY.** Lower-level plumbing: use it directly only when you build your own canonicalization layer. A record declares which canonicalization produced its digest, so anyone holding the content can recompute it. |
+| [capsule-anchor](https://github.com/action-state-group/capsule-anchor) (**this repository**) | **VERIFY.** You want to run your own Transparency Service that witnesses checkpoints. Optional: anyone can run it, and using it is not required. |
 
 ## What it does
 
@@ -685,15 +727,45 @@ to our domain, so you must set it to the hostname you actually serve from.
 
 ### pip
 
+capsule-anchor is not published to a package registry: install it from this
+repository. Three steps to try it on your own machine:
+
+**1. Install:**
+
 ```bash
-pip install capsule-anchor
-
-# Generate a signing key — keep it, it is your service's identity
-python3 -c "import os; print(os.urandom(32).hex())"
-
-CAPSULE_ANCHOR_SIGNING_KEY=<your-hex-seed> CAPSULE_ANCHOR_PUBLIC_HOST=your-domain.example.com capsule-anchor
-# Service listening on http://localhost:8000
+python3 -m venv .venv
+. .venv/bin/activate
+GH=https://github.com/action-state-group
+pip install "git+$GH/capsule-anchor"
 ```
+
+**2. Start it locally**, with a new signing key and in-memory storage:
+
+```bash
+# A signing key: keep it, it is your
+# service's identity.
+KEY=$(python3 -c 'import secrets
+print(secrets.token_hex(32))')
+# Local only: in-memory storage loses
+# the log on restart.
+CAPSULE_ANCHOR_SIGNING_KEY=$KEY \
+CAPSULE_ANCHOR_PUBLIC_HOST=localhost \
+CAPSULE_ANCHOR_INSECURE_IN_MEMORY=1 \
+capsule-anchor
+```
+
+**3. Check it**, from a second terminal:
+
+```bash
+curl -s localhost:8000/health
+```
+
+It answers `"ok":true` with the service's `key_id` and `"storage":"memory"`.
+
+For a real deployment, set `CAPSULE_ANCHOR_PUBLIC_HOST` to the hostname you
+actually serve from and `CAPSULE_ANCHOR_DATABASE_URL` to a Postgres connection
+URL; without one the service refuses to start. See
+[`deploy/DEPLOY.md`](deploy/DEPLOY.md).
 
 ### Docker
 
