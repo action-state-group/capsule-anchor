@@ -33,10 +33,30 @@ reuse a tag.
 
 ## 3. Publish
 
-capsule-anchor is installed from the repository at a tag. Publishing to PyPI is not set up yet; a
-publish workflow is open as
-[capsule-anchor#57](https://github.com/action-state-group/capsule-anchor/pull/57). Until it
-merges, a release is the tag.
+Pushing the `v*` tag runs
+[`.github/workflows/publish-python.yml`](.github/workflows/publish-python.yml), which publishes
+`capsule-anchor` to [PyPI](https://pypi.org/project/capsule-anchor/) by OIDC trusted publishing
+(no API token). Its `build` job, which holds no publishing rights, checks that the tag is `v` plus
+the `pyproject.toml` version and that its commit is on `main`, builds the sdist and wheel, runs
+`twine check`, installs the wheel in a clean venv, starts the installed `capsule-anchor` and
+requires `/health` to answer. Its `publish` job, in the `pypi` environment, uploads exactly those
+files. Check the run, then `pip install capsule-anchor==<version>` in a clean venv. PyPI never
+accepts a version's files twice, so a bad publish is fixed by the next version. The upload sends
+the wheel and the sdist as two files: check that the release page on PyPI lists both, and if a run
+failed after only one arrived, re-run it (it skips the file already there).
+
+One-time setup, done by people signed in to the accounts:
+
+- **PyPI trusted publisher** (the project owner, on pypi.org, "Publishing", pending publisher for
+  `capsule-anchor`): owner `action-state-group`, repository `capsule-anchor`, workflow
+  `publish-python.yml`, environment `pypi`.
+- **GitHub environment `pypi`** (a repository admin): deployment branches and tags limited to
+  `main` and tags matching `v*`.
+
+The first release, 0.3.0, was tagged before this workflow existed, and a tag is never moved. It
+is published by running the workflow by hand on `main` (`gh workflow run publish-python.yml
+--ref main`), once the trusted publisher and the environment exist: that run checks out the existing `v0.3.0` tag and refuses any commit other than the
+release commit `aabc6c8`.
 
 ## 4. Deploy the public witness (a separate approval)
 
