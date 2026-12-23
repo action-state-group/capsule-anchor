@@ -916,6 +916,7 @@ def test_another_signings_registered_record_does_not_hold_the_tip_back(tmp_path,
     from .test_checkpoint_continuity import _Log, _proof_claim
 
     svc = _store_service(tmp_path, db)
+    svc.consistency_proof_policy = "warn"  # A carries no proof and is recorded "registered"
     key = Ed25519PrivateKey.generate()
     log = _Log("registered-other")
     s1, s2 = log.grow_leaves(2), log.grow_leaves(2)
