@@ -23,7 +23,10 @@ py="$dir/venv/bin/python"
 "$py" -c 'import importlib.metadata as m; print("local witness packages: " + " ".join(f"{n}=={m.version(n)}" for n in ("fastapi", "opentelemetry-api")))'
 
 # Go ignores a certificate's common name, so the name the URL uses is in the SAN.
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
+# ec_param_enc: LibreSSL (macOS's /usr/bin/openssl) otherwise writes the curve's
+# explicit parameters, which Go refuses ("x509: invalid ECDSA parameters").
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+  -pkeyopt ec_param_enc:named_curve -nodes -days 2 \
   -subj /CN=localhost -addext "subjectAltName=DNS:localhost" \
   -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>/dev/null
 # The system roots stay in the bundle, so other HTTPS in the job keeps working
