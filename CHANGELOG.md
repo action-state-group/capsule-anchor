@@ -6,6 +6,70 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-23
+
+### Upgrading from 0.3.0
+
+- **A checkpoint without a consistency proof is now refused by default.** A client that sends none
+  after its log's first checkpoint gets 409, `code: consistency_proof_required`. To keep accepting
+  it, set `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=warn`; such a checkpoint is then registered and
+  listed, but never becomes the log's state.
+- Set the ML-DSA-87 key before deploying this together with the CNSA 2.0 checkpoint profile (#164): a CNSA 2.0
+  checkpoint is otherwise refused with 501. Steps: `deploy/DEPLOY.md`.
+
+### Changed
+
+- **The consistency-proof policy now defaults to `enforce`.** A native CLL checkpoint without a
+  `consistency_proof`, for a log this witness already holds a checkpoint for, is refused with 409,
+  `code: consistency_proof_required`. To keep accepting it, set
+  `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=warn`. A deployment that already sets the variable is
+  unaffected.
+
+### Added
+
+- **The witness signs Receipts with ML-DSA, so a record can be re-anchored post-quantum (#201).** Ed25519 (-19)
+  stays the default. A registration that sends `Receipt-Alg: ML-DSA-65` gets an ML-DSA-65 (-49) Receipt, and
+  opting in on a statement already registered returns a new ML-DSA Receipt over the same leaf while the
+  Ed25519 one stays readable and verifies. The Receipt of a CNSA 2.0 checkpoint is always ML-DSA-87 (-50) with a
+  SHA-384 thumbprint `kid`. Either is refused (501), never downgraded to Ed25519, when its key
+  (`CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY`, `CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY`) is not configured. The keys are
+  served as AKP COSE Keys at `/.well-known/scitt-keys` and listed in the registration policy.
+- **The witness keeps and serves the ML-DSA public key a checkpoint was verified under (#197).** An ML-DSA `kid`
+  is only a thumbprint, so an Auditor needs the key to redo the signature check. `GET /checkpoint-keys/{kid}`
+  returns it as an AKP COSE Key, and the signed `GET /checkpoints/{log_id}` carries it as `key_b64url`, looked up
+  by the record's own key. It is the key this witness verified under, not a claim that it is the log's producer.
+  A checkpoint registered before this change has none until a new registration verifies under the same key.
+- **`POST /entries` gives a History anchor its Receipt (#207).** A SCRAPI client posts a COSE_Sign1 CLL checkpoint
+  statement exactly as signed and gets a 201 Receipt whose leaf is SHA-256 of those bytes, the checkpoint's
+  anchor, so `capsulectl verify --history` can report `anchor_witnessed` PASS from this witness. The route is
+  checkpoint-only and verifies the signature as `POST /checkpoints` does; it moves no checkpoint state, and a
+  statement it registered is never answered back by `POST /transparency/register-statement`.
+- **Publishing `capsule-anchor` to PyPI is set up (#213).** `.github/workflows/publish-python.yml` publishes a `v*` tag
+  by trusted publishing after building the wheel, installing it in a clean venv and requiring `/health`
+  to answer; RELEASING.md describes it. The first release published this way is 0.3.0.
+
+### Fixed
+
+- **A Cloud Build deploy keeps the ML-DSA Receipt keys (#203).** `deploy/cloudbuild.yaml` now lists
+  `CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY` and `CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY` (secrets from the new
+  `_MLDSA65_KEY_SECRET` and `_MLDSA87_KEY_SECRET` substitutions) next to the signing key and database URL, and
+  uses `--update-secrets` so other mounts, such as the retired-keys file, stay. Before, its `--set-secrets`
+  replaced the list and dropped them. `deploy/DEPLOY.md` no longer has the operator pass the full list by hand.
+- **`deploy/cloudbuild.yaml` can update the hosted witness (#205).** It targets `capsule-witness` by default and
+  uses `--update-env-vars`, so a deploy keeps `CAPSULE_ANCHOR_PUBLIC_HOST`, the consistency-proof setting and the
+  public log it had, instead of replacing them. The documented `--substitutions` example is now one shell argument.
+- **`Location` of `POST /entries` and `GET /entries/{id}` names the scheme the caller used (#209).** Behind a
+  TLS-terminating proxy it said `http://`; it now follows `X-Forwarded-Proto` (`http` or `https` only).
+- **The local witness starts with a certificate Go accepts on macOS.** With `/usr/bin/openssl`
+  (LibreSSL), `ci/local-witness/start.sh` wrote explicit curve parameters, which Go clients refuse.
+- **A checkpoint without a consistency proof never becomes a log's state.** Under `warn` and `off`,
+  `GET /checkpoints/{log_id}` returned the log's largest checkpoint, proven or not, so the holder of
+  the log's key could move the read to a second history. It now returns the last proven one and
+  lists the others under `unproven`. This applies to checkpoints already stored. A proven checkpoint
+  also takes a position an unproven one held. Foreign accumulators and the JSON form read as before.
+  Where a store already kept only an unproven record at a size later reached with a proof, the read
+  holds at the previous proven one until the log's next checkpoint.
+
 ## [0.3.0] — 2026-12-17
 
 ### Upgrading from 0.2.0
