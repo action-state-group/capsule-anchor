@@ -116,12 +116,16 @@ from capsule_anchor.contracts.types import (
 
 from capsule_anchor.public_log import augment_receipt_with_public_log
 
-from .checkpoint_cose import is_sub_log_id, log_key, parse_and_verify_checkpoint_cose
+from .checkpoint_cose import (
+    is_sub_log_id,
+    issuer_of,
+    log_key,
+    parse_and_verify_checkpoint_cose,
+)
 from .checkpoint_read import READ_SIGNATURE_HEADER, READ_TIME_HEADER, ReadRefused, verify_read
 from .checkpoint_json import CLL_CHECKPOINT_JSON_CONTENT_TYPE, parse_and_verify_checkpoint_json
 from .checkpoint_keys import KEY_HEADER, decode_key_header, ml_dsa_thumbprint
 from .service import (
-    LOG_KEY_SEP,
     MAX_STATEMENT_BYTES,
     AnchorerService,
     CheckpointPayloadError,
@@ -1367,7 +1371,7 @@ def get_router() -> APIRouter:
             log_id = log_key(log_id, sub)
         svc = get_service()
         # An enrolled issuer's sub-log is enrolled under the issuer.
-        issuer = get_submitters().get(log_id.split(LOG_KEY_SEP, 1)[0])
+        issuer = get_submitters().get(issuer_of(log_id))
         record = svc.get_checkpoint_readback(
             log_id, cose_enrolled=issuer is not None and issuer.wire_form == WIRE_FORM_COSE_SIGN1
         )
@@ -1380,18 +1384,23 @@ def get_router() -> APIRouter:
         # Only an exact enrolled log_id reads under its pin. Otherwise a log is
         # read under the key it is bound to, except an enrolled issuer's graded
         # /logs/<N> log (CLL -04): a proof-less checkpoint after a pin rotation
-        # leaves the bound tip on the retired key, so the log is read under the
-        # key that signed its newest registration.
+        # leaves the bound tip on the retired key, so when the newest
+        # registration is one without a proof, its key reads the log.
         entry = get_submitters().get(log_id)
         owner = svc.checkpoint_owner_key(log_id)
-        held = [*record["unproven"], *([record] if "mmr_size" in record else [])]
         # The witness's own order of registration; `timestamp` is the producer's claim.
+        # Otherwise the tip's key stands: a checkpoint of an unchanged size moves
+        # it without a new record.
+        held = [*record["unproven"], *([record] if "mmr_size" in record else [])]
         newest = max(held, key=lambda r: r["leaf_index"])
-        if is_sub_log_id(log_id) and newest["grade"] is not None:
+        if (
+            is_sub_log_id(log_id)
+            and newest["grade"] is not None
             # Only when the two differ: a record written before key_alg was
             # stored has none, and the tip of the same key has it.
-            if owner is None or owner[0] != newest["key_id"]:
-                owner = (newest["key_id"], newest["key_alg"])
+            and (owner is None or (newest in record["unproven"] and owner[0] != newest["key_id"]))
+        ):
+            owner = (newest["key_id"], newest["key_alg"])
         key_headers = request.headers.getlist(KEY_HEADER)
         key, key_alg = _read_key(entry, owner, key_headers)
         try:

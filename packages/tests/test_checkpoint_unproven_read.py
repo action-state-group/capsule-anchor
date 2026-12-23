@@ -6,7 +6,9 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
+from capsule_anchor.anchoring.checkpoint_cose import issuer_of
 from capsule_anchor.anchoring.router import get_service
+from capsule_anchor.anchoring.service import LOG_KEY_SEP
 from capsule_anchor.anchoring.store import InMemoryLogStore, SqliteLogStore
 from capsule_anchor.app import create_app
 from tests.signed_read import signed_read_headers
@@ -180,3 +182,29 @@ def test_a_graded_record_is_native_when_its_statement_is_held_or_it_is_enrolled_
     store.put_checkpoint_registration("c", b"r", 0, 1, "id", "log", "sig", "e", "registered")
     assert store.get_last_checkpoint_record("log") is None
     assert [r["mmr_size"] for r in store.get_unproven_checkpoint_records("log")] == [7]
+
+
+@pytest.mark.parametrize(
+    "log_id,issuer",
+    [
+        ("https://p.example", "https://p.example"),
+        ("https://p.example/logs/1", "https://p.example"),
+        (f"https://p.example{LOG_KEY_SEP}my-log", "https://p.example"),
+    ],
+)
+def test_the_issuer_of_a_log_key(log_id, issuer):
+    assert issuer_of(log_id) == issuer
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+def test_a_proven_checkpoint_replaces_a_record_unproven_by_enrollment(tmp_path, backend):
+    store = InMemoryLogStore() if backend == "memory" else SqliteLogStore(str(tmp_path / "a.db"))
+    record = dict(
+        root="0" * 64, prev_size=0, prev_root="", key_id="k", timestamp="t", grade="mmr-verified",
+        entry_hash="e", entry_hash_scheme="s", leaf_index=0, tree_size=1, receipt=b"r",
+        continuity_grade="registered",
+    )
+    store.put_checkpoint_record("log", 7, record, cose_enrolled=True)
+    proven = {**record, "root": "1" * 64, "entry_hash": "f", "continuity_grade": "continuity-witnessed"}
+    assert store.put_checkpoint_record("log", 7, proven, cose_enrolled=True)
+    assert store.get_last_checkpoint_record("log", True)["root"] == "1" * 64

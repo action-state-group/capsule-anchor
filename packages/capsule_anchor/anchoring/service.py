@@ -2658,6 +2658,8 @@ class AnchorerService:
                     "receipt": result.receipt,
                     "continuity_grade": result.continuity_grade,
                 },
+                # A graded native statement is an enrolled COSE submitter's.
+                cose_enrolled=cp.get("grade") is not None and "consistency_proof" in cp,
             )
 
     def get_checkpoint_key(self, kid_hex: str) -> tuple[int, bytes] | None:

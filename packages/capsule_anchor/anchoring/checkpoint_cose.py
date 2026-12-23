@@ -89,6 +89,14 @@ def is_sub_log_id(log_id: str) -> bool:
     return LOG_KEY_SEP in log_id or _SUB_LOG_KEY.fullmatch(log_id) is not None
 
 
+def issuer_of(log_id: str) -> str:
+    """The issuer a log key belongs to: the key itself, unless it names a sub-log."""
+    if LOG_KEY_SEP in log_id:
+        return log_id.split(LOG_KEY_SEP, 1)[0]
+    match = _SUB_LOG_KEY.fullmatch(log_id)
+    return log_id if match is None else log_id[: log_id.rindex("/logs/")]
+
+
 def _is_pre02_subject(issuer: str, subject: str) -> bool:
     """Whether ``subject`` has the pre-02 shape ``<issuer>#<digits>``."""
     return subject.startswith(issuer) and re.fullmatch(r"#[0-9]+", subject[len(issuer) :]) is not None

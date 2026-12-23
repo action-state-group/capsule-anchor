@@ -357,14 +357,14 @@ class InMemoryLogStore:
         return dict(w) if w is not None else None
 
     # --- checkpoint read-back + equivocation detection (POST /checkpoints) ---
-    def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict) -> bool:
+    def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict, cose_enrolled: bool = False) -> bool:
         key = (log_id, mmr_size)
         existing = self._checkpoint_records.get(key)
         if existing is None:
             self._checkpoint_records[key] = dict(record)
             return False
         # A proven checkpoint takes a position an unproven one holds.
-        if self._is_unproven(log_id, existing, False) and not _lacks_proof(record):
+        if self._is_unproven(log_id, existing, cose_enrolled) and not _lacks_proof(record):
             self._checkpoint_records[key] = dict(record)
         if existing["root"] == record["root"]:
             return False  # idempotent resubmission of the same checkpoint
@@ -1193,7 +1193,7 @@ class SqliteLogStore:
         }
 
     # --- checkpoint read-back + equivocation detection (POST /checkpoints) ---
-    def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict) -> bool:
+    def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict, cose_enrolled: bool = False) -> bool:
         with self._lock, self._tx():
             cur = self._conn.execute(
                 "SELECT root, entry_hash, timestamp FROM checkpoint_records "
@@ -1205,7 +1205,7 @@ class SqliteLogStore:
                 # A proven checkpoint takes a position an unproven one holds.
                 self._conn.execute(
                     f"DELETE FROM checkpoint_records WHERE log_id = ? AND mmr_size = ? AND {_UNPROVEN_SQL.format(ph='?')}",
-                    (log_id, mmr_size, 0),
+                    (log_id, mmr_size, int(cose_enrolled)),
                 )
             replaced = existing is not None and self._conn.execute(
                 "SELECT 1 FROM checkpoint_records WHERE log_id = ? AND mmr_size = ?",
@@ -2339,7 +2339,7 @@ class PostgresLogStore:
         }
 
     # --- checkpoint read-back + equivocation detection (POST /checkpoints) ---
-    def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict) -> bool:
+    def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict, cose_enrolled: bool = False) -> bool:
         outcome = {"equivocation": False}
 
         def _run() -> None:
@@ -2378,7 +2378,7 @@ class PostgresLogStore:
                         record["entry_hash"], record["entry_hash_scheme"],
                         int(record["leaf_index"]), int(record["tree_size"]), record["receipt"],
                         record.get("continuity_grade"), record.get("key_alg"),
-                        log_id, mmr_size, 0,
+                        log_id, mmr_size, int(cose_enrolled),
                     ),
                 )
             if existing[0] == record["root"]:
