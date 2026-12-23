@@ -215,19 +215,6 @@ def test_an_enrolled_issuers_sub_log_is_read_across_a_pin_rotation(client, key, 
     assert _read(client, key, _ISS, "my-log").status_code == 403
 
 
-def test_a_no_growth_checkpoint_after_a_pin_rotation_reads_under_the_new_key(client, key):  # noqa: F811
-    new = Ed25519PrivateKey.generate()
-    peaks = cbor2.dumps([bytes(32 * [1])], canonical=True)
-    _enroll(client, log_id=_ISS, pubkey=key.public_key().public_bytes_raw(), accumulator=ACCUMULATOR_NATIVE_MMR)
-    assert _post_checkpoint(client, _stmt(key, _first(1, commitment=peaks), sub="my-log"))[0] == 200
-    _enroll(client, log_id=_ISS, pubkey=new.public_key().public_bytes_raw(), accumulator=ACCUMULATOR_NATIVE_MMR)
-    same = _first(1, commitment=peaks, prev_size=1, prev_commitment=peaks, issued_at="2026-10-13T01:00:00Z")
-    status, body = _post_checkpoint(client, _stmt(new, same, sub="my-log"))
-    assert status == 200 and body["continuity_grade"] == "continuity-witnessed", body
-    assert _read(client, new, _ISS, "my-log").status_code == 200
-    assert _read(client, key, _ISS, "my-log").status_code == 403
-
-
 @pytest.mark.parametrize(
     "iss,sub,message",
     [

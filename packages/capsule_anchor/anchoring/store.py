@@ -73,10 +73,14 @@ ORIGIN_ENTRY = "entry"
 #: whether or not its enrollment is still there. An SQL condition (its one
 #: parameter is whether the log is enrolled as COSE) and its Python twin.
 _FOREIGN_GRADES = ("observed-only", "countersigned-observed")
-_UNPROVEN_SQL = (
+#: Registered without a proof this witness would check. A proven checkpoint
+#: takes a position such a record holds.
+_LACKS_PROOF_SQL = (
     "(COALESCE(continuity_grade, '') = 'registered' "
-    "AND COALESCE(grade, '') NOT IN ('observed-only', 'countersigned-observed') "
-    "AND (grade IS NULL OR {ph} = 1 OR EXISTS (SELECT 1 FROM checkpoint_statements s "
+    "AND COALESCE(grade, '') NOT IN ('observed-only', 'countersigned-observed'))"
+)
+_UNPROVEN_SQL = (
+    "(" + _LACKS_PROOF_SQL + " AND (grade IS NULL OR {ph} = 1 OR EXISTS (SELECT 1 FROM checkpoint_statements s "
     "WHERE s.entry_hash = checkpoint_records.entry_hash AND s.log_id = checkpoint_records.log_id)))"
 )
 
@@ -357,14 +361,14 @@ class InMemoryLogStore:
         return dict(w) if w is not None else None
 
     # --- checkpoint read-back + equivocation detection (POST /checkpoints) ---
-    def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict, cose_enrolled: bool = False) -> bool:
+    def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict) -> bool:
         key = (log_id, mmr_size)
         existing = self._checkpoint_records.get(key)
         if existing is None:
             self._checkpoint_records[key] = dict(record)
             return False
         # A proven checkpoint takes a position an unproven one holds.
-        if self._is_unproven(log_id, existing, cose_enrolled) and not _lacks_proof(record):
+        if _lacks_proof(existing) and not _lacks_proof(record):
             self._checkpoint_records[key] = dict(record)
         if existing["root"] == record["root"]:
             return False  # idempotent resubmission of the same checkpoint
@@ -1193,7 +1197,7 @@ class SqliteLogStore:
         }
 
     # --- checkpoint read-back + equivocation detection (POST /checkpoints) ---
-    def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict, cose_enrolled: bool = False) -> bool:
+    def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict) -> bool:
         with self._lock, self._tx():
             cur = self._conn.execute(
                 "SELECT root, entry_hash, timestamp FROM checkpoint_records "
@@ -1204,8 +1208,8 @@ class SqliteLogStore:
             if existing is not None and not _lacks_proof(record):
                 # A proven checkpoint takes a position an unproven one holds.
                 self._conn.execute(
-                    f"DELETE FROM checkpoint_records WHERE log_id = ? AND mmr_size = ? AND {_UNPROVEN_SQL.format(ph='?')}",
-                    (log_id, mmr_size, int(cose_enrolled)),
+                    f"DELETE FROM checkpoint_records WHERE log_id = ? AND mmr_size = ? AND {_LACKS_PROOF_SQL}",
+                    (log_id, mmr_size),
                 )
             replaced = existing is not None and self._conn.execute(
                 "SELECT 1 FROM checkpoint_records WHERE log_id = ? AND mmr_size = ?",
@@ -2339,7 +2343,7 @@ class PostgresLogStore:
         }
 
     # --- checkpoint read-back + equivocation detection (POST /checkpoints) ---
-    def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict, cose_enrolled: bool = False) -> bool:
+    def put_checkpoint_record(self, log_id: str, mmr_size: int, record: dict) -> bool:
         outcome = {"equivocation": False}
 
         def _run() -> None:
@@ -2371,14 +2375,14 @@ class PostgresLogStore:
                     "key_id = %s, timestamp = %s, grade = %s, entry_hash = %s, "
                     "entry_hash_scheme = %s, leaf_index = %s, tree_size = %s, receipt = %s, "
                     "continuity_grade = %s, key_alg = %s "
-                    f"WHERE log_id = %s AND mmr_size = %s AND {_UNPROVEN_SQL.format(ph='%s')}",
+                    f"WHERE log_id = %s AND mmr_size = %s AND {_LACKS_PROOF_SQL}",
                     (
                         record["root"], int(record["prev_size"]), record["prev_root"],
                         record["key_id"], record["timestamp"], record.get("grade"),
                         record["entry_hash"], record["entry_hash_scheme"],
                         int(record["leaf_index"]), int(record["tree_size"]), record["receipt"],
                         record.get("continuity_grade"), record.get("key_alg"),
-                        log_id, mmr_size, int(cose_enrolled),
+                        log_id, mmr_size,
                     ),
                 )
             if existing[0] == record["root"]:
