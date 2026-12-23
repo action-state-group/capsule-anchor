@@ -85,6 +85,11 @@ _UNPROVEN_SQL = (
 )
 
 
+def _proves_continuity(record: dict) -> bool:
+    """A log's first checkpoint, or one whose proof this witness checked."""
+    return record.get("continuity_grade") in ("first-seen", "continuity-witnessed")
+
+
 def _lacks_proof(record: dict) -> bool:
     return record.get("continuity_grade") == "registered" and record.get("grade") not in _FOREIGN_GRADES
 
@@ -368,7 +373,7 @@ class InMemoryLogStore:
             self._checkpoint_records[key] = dict(record)
             return False
         # A proven checkpoint takes a position an unproven one holds.
-        if _lacks_proof(existing) and not _lacks_proof(record):
+        if _lacks_proof(existing) and _proves_continuity(record):
             self._checkpoint_records[key] = dict(record)
         if existing["root"] == record["root"]:
             return False  # idempotent resubmission of the same checkpoint
@@ -1205,7 +1210,7 @@ class SqliteLogStore:
                 (log_id, mmr_size),
             )
             existing = cur.fetchone()
-            if existing is not None and not _lacks_proof(record):
+            if existing is not None and _proves_continuity(record):
                 # A proven checkpoint takes a position an unproven one holds.
                 self._conn.execute(
                     f"DELETE FROM checkpoint_records WHERE log_id = ? AND mmr_size = ? AND {_LACKS_PROOF_SQL}",
@@ -2368,7 +2373,7 @@ class PostgresLogStore:
                 "WHERE log_id = %s AND mmr_size = %s",
                 (log_id, mmr_size),
             ).fetchone()
-            if not _lacks_proof(record):
+            if _proves_continuity(record):
                 # A proven checkpoint takes a position an unproven one holds.
                 self._conn.execute(
                     "UPDATE checkpoint_records SET root = %s, prev_size = %s, prev_root = %s, "

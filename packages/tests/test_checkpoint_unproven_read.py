@@ -220,3 +220,17 @@ def test_a_proven_checkpoint_replaces_a_record_unproven_by_enrollment(tmp_path, 
     proven = {**record, "root": "1" * 64, "entry_hash": "f", "continuity_grade": "continuity-witnessed"}
     assert store.put_checkpoint_record("log", 7, proven)
     assert store.get_last_checkpoint_record("log", True)["root"] == "1" * 64
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_record_without_a_proof_takes_no_position(tmp_path, backend):
+    store = _store(tmp_path, backend)
+    record = dict(
+        root="0" * 64, prev_size=0, prev_root="", key_id="k", timestamp="t", grade="mmr-verified",
+        entry_hash="e", entry_hash_scheme="s", leaf_index=0, tree_size=1, receipt=b"r",
+        continuity_grade="registered",
+    )
+    store.put_checkpoint_record("log", 7, record)
+    foreign = {**record, "root": "1" * 64, "entry_hash": "f", "grade": "observed-only"}
+    assert store.put_checkpoint_record("log", 7, foreign)
+    assert store.get_last_checkpoint_record("log")["root"] == "0" * 64
