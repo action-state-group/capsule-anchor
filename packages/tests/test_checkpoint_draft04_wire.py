@@ -447,6 +447,7 @@ def test_a_checkpoint_in_the_new_form_has_both_commitments_as_concatenated_peaks
         parse_and_verify_checkpoint_cose(_resign(producer, as_array))
 
 
+@pytest.mark.usefixtures("warn_policy")
 def test_the_older_form_with_a_cbor_array_proof_still_registers_without_one(client, key):  # noqa: F811
     """A checkpoint wholly in the older form is held to the proof policy, not to check 8."""
     peaks_a = [_node("o-0")]
@@ -547,9 +548,10 @@ def test_a_float_leaf_count_and_a_null_prev_commitment_are_refused_not_a_500(pro
         parse_and_verify_checkpoint_cose(_resign(producer, {**claims, "prev_commitment": None}))
 
 
+@pytest.mark.usefixtures("warn_policy")
 def test_a_sub_log_record_is_read_under_the_key_that_signed_it_after_a_pin_rotation(client, key):  # noqa: F811
-    """A proof-less checkpoint under ``warn`` replaces the record and leaves the bound
-    tip on the retired key, which must not read what its replacement signed."""
+    """A proof-less checkpoint under ``warn`` is listed and leaves the bound tip on the
+    retired key; the replacement key, which signed it, reads the log."""
     from .signed_read import signed_read_headers
 
     log = "https://p.example/logs/1"
@@ -578,5 +580,5 @@ def test_a_sub_log_record_is_read_under_the_key_that_signed_it_after_a_pin_rotat
     status, body = _post_checkpoint(client, _stmt(new, grown, sub=log, content_type=_CLL_CONTENT_TYPE))
     assert status == 200 and body["continuity_grade"] == "registered", body
     got = client.get(f"/checkpoints/{log}", headers=signed_read_headers(new, log))
-    assert got.status_code == 200 and got.json()["mmr_size"] == 3
+    assert got.status_code == 200 and [u["mmr_size"] for u in got.json()["unproven"]] == [3]
     assert client.get(f"/checkpoints/{log}", headers=signed_read_headers(key, log)).status_code == 403

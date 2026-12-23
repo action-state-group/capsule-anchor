@@ -65,6 +65,35 @@ ORIGIN_CHECKPOINT = "checkpoint"
 ORIGIN_ENTRY = "entry"
 
 
+#: A record is UNPROVEN, and never reads as its log's state, when it was
+#: registered without a consistency proof, its accumulator is not foreign, and
+#: it came as a native COSE statement: an unenrolled log's (no grade; the JSON
+#: form needs an enrollment), one this witness holds the statement of, or one
+#: of a log enrolled as COSE today. So a JSON-form record reads as before,
+#: whether or not its enrollment is still there. An SQL condition (its one
+#: parameter is whether the log is enrolled as COSE) and its Python twin.
+_FOREIGN_GRADES = ("observed-only", "countersigned-observed")
+#: Registered without a proof this witness would check. A proven checkpoint
+#: takes a position such a record holds.
+_LACKS_PROOF_SQL = (
+    "(COALESCE(continuity_grade, '') = 'registered' "
+    "AND COALESCE(grade, '') NOT IN ('observed-only', 'countersigned-observed'))"
+)
+_UNPROVEN_SQL = (
+    "(" + _LACKS_PROOF_SQL + " AND (grade IS NULL OR {ph} = 1 OR EXISTS (SELECT 1 FROM checkpoint_statements s "
+    "WHERE s.entry_hash = checkpoint_records.entry_hash AND s.log_id = checkpoint_records.log_id)))"
+)
+
+
+def _proves_continuity(record: dict) -> bool:
+    """A log's first checkpoint, or one whose proof this witness checked."""
+    return record.get("continuity_grade") in ("first-seen", "continuity-witnessed")
+
+
+def _lacks_proof(record: dict) -> bool:
+    return record.get("continuity_grade") == "registered" and record.get("grade") not in _FOREIGN_GRADES
+
+
 class LogIndexTaken(Exception):
     """``append_entry`` found ``log_index`` already used, by another writer
     (one without the writer lock, during a rollout). The caller compares
@@ -343,6 +372,9 @@ class InMemoryLogStore:
         if existing is None:
             self._checkpoint_records[key] = dict(record)
             return False
+        # A proven checkpoint takes a position an unproven one holds.
+        if _lacks_proof(existing) and _proves_continuity(record):
+            self._checkpoint_records[key] = dict(record)
         if existing["root"] == record["root"]:
             return False  # idempotent resubmission of the same checkpoint
         # EQUIVOCATION: a different root already occupies this exact
@@ -360,23 +392,34 @@ class InMemoryLogStore:
         rec = self._checkpoint_records.get((log_id, mmr_size))
         return {"mmr_size": mmr_size, **rec} if rec is not None else None
 
-    def get_last_checkpoint_record(self, log_id: str) -> dict | None:
-        rows = [
-            {"mmr_size": size, **rec}
-            for (lid, size), rec in self._checkpoint_records.items()
-            if lid == log_id
-        ]
-        if not rows:
-            return None
-        return max(rows, key=lambda r: r["mmr_size"])
+    def _is_unproven(self, log_id: str, record: dict, cose_enrolled: bool) -> bool:
+        return _lacks_proof(record) and (
+            record.get("grade") is None
+            or cose_enrolled
+            or any(
+                row["log_id"] == log_id and row["entry_hash"] == record["entry_hash"]
+                for row in self._checkpoint_statements.values()
+            )
+        )
 
-    # --- registered checkpoint Signed Statements (CLL -04 Receipt Requirements) ---
-    # One row per checkpoint statement registered through POST /checkpoints:
-    # ``statement_id`` identifies its exact protected/payload/signature bytes (a
-    # resubmission), ``sig_digest`` its Sig_structure (a copy signed again),
-    # ``entry_hash`` the 9-field digest it was registered under, and
-    # ``cache_key`` the submitted_statements key holding its Receipt. The rows
-    # are not pruned with the receipt cache, so a resubmission stays
+    def _checkpoint_records_of(self, log_id: str) -> list[dict]:
+        return sorted(
+            (
+                {"mmr_size": size, **rec}
+                for (lid, size), rec in list(self._checkpoint_records.items())
+                if lid == log_id
+            ),
+            key=lambda r: r["mmr_size"],
+        )
+
+    def get_last_checkpoint_record(self, log_id: str, cose_enrolled: bool = False) -> dict | None:
+        """The largest record that is not unproven, or ``None``."""
+        proven = [r for r in self._checkpoint_records_of(log_id) if not self._is_unproven(log_id, r, cose_enrolled)]
+        return proven[-1] if proven else None
+
+    def get_unproven_checkpoint_records(self, log_id: str, cose_enrolled: bool = False) -> list[dict]:
+        return [r for r in self._checkpoint_records_of(log_id) if self._is_unproven(log_id, r, cose_enrolled)]
+
     # recognisable after its Receipt is gone.
     def put_checkpoint_registration(
         self,
@@ -1167,7 +1210,17 @@ class SqliteLogStore:
                 (log_id, mmr_size),
             )
             existing = cur.fetchone()
-            if existing is None:
+            if existing is not None and _proves_continuity(record):
+                # A proven checkpoint takes a position an unproven one holds.
+                self._conn.execute(
+                    f"DELETE FROM checkpoint_records WHERE log_id = ? AND mmr_size = ? AND {_LACKS_PROOF_SQL}",
+                    (log_id, mmr_size),
+                )
+            replaced = existing is not None and self._conn.execute(
+                "SELECT 1 FROM checkpoint_records WHERE log_id = ? AND mmr_size = ?",
+                (log_id, mmr_size),
+            ).fetchone() is None
+            if existing is None or replaced:
                 self._conn.execute(
                     "INSERT INTO checkpoint_records (log_id, mmr_size, root, prev_size, "
                     "prev_root, key_id, timestamp, grade, entry_hash, entry_hash_scheme, "
@@ -1181,8 +1234,7 @@ class SqliteLogStore:
                         record.get("continuity_grade"), record.get("key_alg"),
                     ),
                 )
-                return False
-            if existing[0] == record["root"]:
+            if existing is None or existing[0] == record["root"]:
                 return False  # idempotent resubmission of the same checkpoint
             self._conn.execute(
                 "INSERT INTO checkpoint_equivocations (log_id, mmr_size, first_root, "
@@ -1221,15 +1273,26 @@ class SqliteLogStore:
             row = cur.fetchone()
         return None if row is None else self._row_to_checkpoint_record(row)
 
-    def get_last_checkpoint_record(self, log_id: str) -> dict | None:
+    def get_last_checkpoint_record(self, log_id: str, cose_enrolled: bool = False) -> dict | None:
+        """The largest record that is not unproven, or ``None``."""
         with self._lock:
             cur = self._conn.execute(
                 f"{self._CHECKPOINT_RECORD_SELECT} WHERE log_id = ? "
-                "ORDER BY mmr_size DESC LIMIT 1",
-                (log_id,),
+                f"AND NOT {_UNPROVEN_SQL.format(ph='?')} ORDER BY mmr_size DESC LIMIT 1",
+                (log_id, int(cose_enrolled)),
             )
             row = cur.fetchone()
         return None if row is None else self._row_to_checkpoint_record(row)
+
+    def get_unproven_checkpoint_records(self, log_id: str, cose_enrolled: bool = False) -> list[dict]:
+        with self._lock:
+            cur = self._conn.execute(
+                f"{self._CHECKPOINT_RECORD_SELECT} WHERE log_id = ? "
+                f"AND {_UNPROVEN_SQL.format(ph='?')} ORDER BY mmr_size",
+                (log_id, int(cose_enrolled)),
+            )
+            rows = cur.fetchall()
+        return [self._row_to_checkpoint_record(row) for row in rows]
 
     def put_checkpoint_registration(
         self,
@@ -2310,6 +2373,23 @@ class PostgresLogStore:
                 "WHERE log_id = %s AND mmr_size = %s",
                 (log_id, mmr_size),
             ).fetchone()
+            if _proves_continuity(record):
+                # A proven checkpoint takes a position an unproven one holds.
+                self._conn.execute(
+                    "UPDATE checkpoint_records SET root = %s, prev_size = %s, prev_root = %s, "
+                    "key_id = %s, timestamp = %s, grade = %s, entry_hash = %s, "
+                    "entry_hash_scheme = %s, leaf_index = %s, tree_size = %s, receipt = %s, "
+                    "continuity_grade = %s, key_alg = %s "
+                    f"WHERE log_id = %s AND mmr_size = %s AND {_LACKS_PROOF_SQL}",
+                    (
+                        record["root"], int(record["prev_size"]), record["prev_root"],
+                        record["key_id"], record["timestamp"], record.get("grade"),
+                        record["entry_hash"], record["entry_hash_scheme"],
+                        int(record["leaf_index"]), int(record["tree_size"]), record["receipt"],
+                        record.get("continuity_grade"), record.get("key_alg"),
+                        log_id, mmr_size,
+                    ),
+                )
             if existing[0] == record["root"]:
                 return  # idempotent resubmission of the same checkpoint
             # EQUIVOCATION: a different root already occupies this exact
@@ -2356,15 +2436,26 @@ class PostgresLogStore:
             row = cur.fetchone()
         return None if row is None else self._row_to_checkpoint_record(row)
 
-    def get_last_checkpoint_record(self, log_id: str) -> dict | None:
+    def get_last_checkpoint_record(self, log_id: str, cose_enrolled: bool = False) -> dict | None:
+        """The largest record that is not unproven, or ``None``."""
         with self._lock:
             cur = self._read(
                 f"{self._CHECKPOINT_RECORD_SELECT} WHERE log_id = %s "
-                "ORDER BY mmr_size DESC LIMIT 1",
-                (log_id,),
+                f"AND NOT {_UNPROVEN_SQL.format(ph='%s')} ORDER BY mmr_size DESC LIMIT 1",
+                (log_id, int(cose_enrolled)),
             )
             row = cur.fetchone()
         return None if row is None else self._row_to_checkpoint_record(row)
+
+    def get_unproven_checkpoint_records(self, log_id: str, cose_enrolled: bool = False) -> list[dict]:
+        with self._lock:
+            cur = self._read(
+                f"{self._CHECKPOINT_RECORD_SELECT} WHERE log_id = %s "
+                f"AND {_UNPROVEN_SQL.format(ph='%s')} ORDER BY mmr_size",
+                (log_id, int(cose_enrolled)),
+            )
+            rows = cur.fetchall()
+        return [self._row_to_checkpoint_record(row) for row in rows]
 
     def put_checkpoint_registration(
         self,

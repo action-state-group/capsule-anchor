@@ -63,3 +63,23 @@ def _postgres_schema_per_test(monkeypatch):
         for store in opened:
             close_for_good(store)
         drop_test_schema(TEST_DATABASE_URL, schema)
+
+
+@pytest.fixture
+def warn_policy(request, monkeypatch):
+    """The test's ``client`` under ``warn``, which registers a checkpoint without a proof."""
+    from capsule_anchor.anchoring.router import get_service
+
+    request.getfixturevalue("client")
+    monkeypatch.setattr(get_service(), "consistency_proof_policy", "warn")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_post_limiter(monkeypatch):
+    """Each test gets its own POST budget: the limiter is one per process, and the
+    suite posts more than a minute's worth."""
+    from capsule_anchor.anchoring import router, scrapi
+
+    own = router._SlidingWindowLimiter(max_calls=300, window_s=60.0)
+    monkeypatch.setattr(router, "_POST_LIMITER", own)
+    monkeypatch.setattr(scrapi, "_POST_LIMITER", own)

@@ -22,7 +22,7 @@ import logging
 import pytest
 from capsule_anchor.anchoring.router import configure_submitters, get_service
 from capsule_anchor.anchoring.service import (
-    CONSISTENCY_PROOF_POLICY_WARN,
+    CONSISTENCY_PROOF_POLICY_ENFORCE,
     CONTINUITY_GRADE_FIRST_SEEN,
     CONTINUITY_GRADE_REGISTERED,
     CONTINUITY_GRADE_WITNESSED,
@@ -83,10 +83,10 @@ def _first_then_proofless(client: TestClient, key: Ed25519PrivateKey, log: _Log)
 # --- config ------------------------------------------------------------------
 
 
-def test_default_policy_is_warn(monkeypatch):
-    assert DEFAULT_CONSISTENCY_PROOF_POLICY == CONSISTENCY_PROOF_POLICY_WARN
+def test_default_policy_is_enforce(monkeypatch):
+    assert DEFAULT_CONSISTENCY_PROOF_POLICY == CONSISTENCY_PROOF_POLICY_ENFORCE
     _client(monkeypatch, None)
-    assert get_service().consistency_proof_policy == "warn"
+    assert get_service().consistency_proof_policy == "enforce"
 
 
 def test_malformed_policy_fails_startup_closed(monkeypatch):
@@ -394,7 +394,7 @@ def test_registration_policy_publishes_this_instances_setting(monkeypatch, polic
     client = _client(monkeypatch, policy)
     published = client.get("/transparency/registration-policy").json()["consistency_proof"]
     assert published == {
-        "policy": policy or "warn",
+        "policy": policy or "enforce",
         "applies_to": ["cll_checkpoint_cose"],
         "after": "witness_holds_continuity_tip_for_log_id",
         "exempt": ["foreign_accumulator", "json_wire"],

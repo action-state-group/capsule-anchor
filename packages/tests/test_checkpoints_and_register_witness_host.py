@@ -486,6 +486,7 @@ def test_missing_kid_refused_400_not_500(client, key):
 # --- proof-less submissions: never refused for lack of a consistency_proof --
 
 
+@pytest.mark.usefixtures("warn_policy")
 def test_stateless_no_rollback_check_across_same_log_id(client, key):
     """A checkpoint that carries NO `consistency_proof` is never refused for
     a rollback/fork shape against a prior one for the SAME log_id -- the
@@ -510,6 +511,7 @@ def test_stateless_no_rollback_check_across_same_log_id(client, key):
     assert b2["leaf_index"] != b1["leaf_index"]
 
 
+@pytest.mark.usefixtures("warn_policy")
 def test_two_valid_checkpoints_get_distinct_leaves(client, key):
     peaks_10 = _peaks_for("log-K-10")
     cose1 = _checkpoint_cose(key, log_id="log-K", mmr_size=10, new_peaks=peaks_10)
@@ -888,6 +890,7 @@ def test_readback_reflects_enrolled_submitters_grade(client, agentrust_key):
     assert resp.json()["grade"] == GRADE_OBSERVED_ONLY
 
 
+@pytest.mark.usefixtures("warn_policy")
 def test_readback_tracks_the_most_recently_witnessed_position(client, key):
     peaks_10 = _peaks_for("log-RB2-10")
     cose1 = _checkpoint_cose(key, log_id="log-RB2", mmr_size=10, new_peaks=peaks_10)
@@ -899,10 +902,12 @@ def test_readback_tracks_the_most_recently_witnessed_position(client, key):
     assert _post_checkpoint(client, cose2)[0] == 200
 
     body = client.get("/checkpoints/log-RB2", headers=signed_read_headers(key, "log-RB2")).json()
-    assert body["mmr_size"] == 19
+    # 19 came without a consistency proof, so it is listed and is not the state.
+    assert (body["mmr_size"], [u["mmr_size"] for u in body["unproven"]]) == (10, [19])
     assert body["equivocations"] == []
 
 
+@pytest.mark.usefixtures("warn_policy")
 def test_two_checkpoints_same_position_different_root_flag_equivocation(client, key):
     """THE loud-surface case: two DIFFERENT roots submitted for the exact
     SAME (log_id, mmr_size). The write path accepts BOTH -- refusing at the
@@ -946,6 +951,7 @@ def test_resubmitting_the_same_checkpoint_does_not_flag_equivocation(client, key
     assert body["equivocations"] == []
 
 
+@pytest.mark.usefixtures("warn_policy")
 def test_equivocation_at_an_older_position_does_not_shadow_the_latest_checkpoint(client, key):
     """An equivocation flagged at an EARLIER position must not hide behind
     (or corrupt) the honestly-advanced latest checkpoint -- both surface:
@@ -966,7 +972,7 @@ def test_equivocation_at_an_older_position_does_not_shadow_the_latest_checkpoint
     assert _post_checkpoint(client, cose_20)[0] == 200
 
     body = client.get("/checkpoints/log-EQ3", headers=signed_read_headers(key, "log-EQ3")).json()
-    assert body["mmr_size"] == 19
+    assert (body["mmr_size"], [u["mmr_size"] for u in body["unproven"]]) == (10, [19])
     assert len(body["equivocations"]) == 1
     assert body["equivocations"][0]["mmr_size"] == 10
 
@@ -1314,5 +1320,5 @@ def test_readback_of_a_historical_record(client, agentrust_key, monkeypatch, sig
     svc = get_service()
     svc.witness_checkpoint({**cp, "grade": signed})
     record = svc._store.get_last_checkpoint_record(_TRACE_REGISTRY_LOG_ID)
-    monkeypatch.setattr(svc._store, "get_last_checkpoint_record", lambda _log_id: {**record, "grade": stored})
+    monkeypatch.setattr(svc._store, "get_last_checkpoint_record", lambda *_: {**record, "grade": stored})
     assert svc.get_checkpoint_readback(_TRACE_REGISTRY_LOG_ID)["grade"] == reported

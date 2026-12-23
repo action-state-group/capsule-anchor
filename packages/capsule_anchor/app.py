@@ -211,7 +211,7 @@ def create_app() -> FastAPI:
         )
 
     # Consistency-proof policy for NATIVE CLL logs on POST /checkpoints:
-    # off | warn | enforce (default warn). See
+    # off | warn | enforce (default enforce). See
     # service.CONSISTENCY_PROOF_POLICIES. A malformed value fails startup
     # closed, like every other knob in this file.
     from capsule_anchor.anchoring.service import (

@@ -90,6 +90,7 @@ def test_unsigned_read_gets_only_log_id_and_equivocations(client, key):
     assert resp.headers["cache-control"] == "no-store"
 
 
+@pytest.mark.usefixtures("warn_policy")
 def test_unsigned_read_still_shows_a_fork_by_the_logs_own_key(client, key):
     """The launch claim: anyone can watch a log for forks, unsigned."""
     _post(client, key, "gate-fork", 98)

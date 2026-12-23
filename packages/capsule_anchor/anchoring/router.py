@@ -116,7 +116,12 @@ from capsule_anchor.contracts.types import (
 
 from capsule_anchor.public_log import augment_receipt_with_public_log
 
-from .checkpoint_cose import is_sub_log_id, log_key, parse_and_verify_checkpoint_cose
+from .checkpoint_cose import (
+    is_sub_log_id,
+    issuer_of,
+    log_key,
+    parse_and_verify_checkpoint_cose,
+)
 from .checkpoint_read import READ_SIGNATURE_HEADER, READ_TIME_HEADER, ReadRefused, verify_read
 from .checkpoint_json import CLL_CHECKPOINT_JSON_CONTENT_TYPE, parse_and_verify_checkpoint_json
 from .checkpoint_keys import KEY_HEADER, decode_key_header, ml_dsa_thumbprint
@@ -136,7 +141,7 @@ from .service import (
     RollbackError,
     SubjectRefusedError,
 )
-from .submitters import SubmitterAllowlist
+from .submitters import WIRE_FORM_COSE_SIGN1, SubmitterAllowlist
 
 
 class _SlidingWindowLimiter:
@@ -590,6 +595,24 @@ class CheckpointEquivocationsResponse(BaseModel):
     equivocations: list[CheckpointEquivocation]
 
 
+class CheckpointUnproven(BaseModel):
+    """A checkpoint registered for a log without a consistency proof: the
+    witness did not check that it continues the earlier log."""
+
+    mmr_size: int
+    root: str
+    timestamp: str
+    entry_hash: str
+
+
+class CheckpointUnprovenOnlyResponse(BaseModel):
+    """A signed read of a log this witness holds no proven checkpoint of."""
+
+    log_id: str
+    equivocations: list[CheckpointEquivocation]
+    unproven: list[CheckpointUnproven]
+
+
 class CheckpointReadBackResponse(BaseModel):
     """``GET /checkpoints/{log_id}``: the last checkpoint witnessed for
     ``log_id``, plus every equivocation flagged for it.
@@ -622,6 +645,9 @@ class CheckpointReadBackResponse(BaseModel):
     tree_size: int
     equivocations: list[CheckpointEquivocation]
     continuity_grade: str | None = None
+    #: Checkpoints registered without a consistency proof (policy ``warn`` or
+    #: ``off``), never the state above.
+    unproven: list[CheckpointUnproven] = []
     #: For an ML-DSA record: its public key, unpadded base64url, as stored when the record was
     #: registered (not the key that authenticates this read); ``null`` for an Ed25519 record
     #: (``key_id`` is the key) and for a record registered before keys were kept (#197).
@@ -1218,8 +1244,8 @@ def get_router() -> APIRouter:
         witness additionally remembers, per `log_id`, the last checkpoint it
         accepted. A checkpoint that omits the optional `consistency_proof`
         claim is **registered only** (graded `"registered"`) under the
-        consistency-proof policy `off` or `warn` (the default; `warn` also
-        logs and counts it per `log_id`). Under `enforce`
+        consistency-proof policy `off` or `warn` (`warn` also
+        logs and counts it per `log_id`). Under `enforce`, the default
         (`CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce`), a NATIVE CLL
         log's proof-less checkpoint for a `log_id` this witness has already
         accepted is refused with **409**, body `code:
@@ -1300,10 +1326,10 @@ def get_router() -> APIRouter:
 
     @canonical.get(
         "/checkpoints/{log_id:path}",
-        response_model=CheckpointReadBackResponse | CheckpointEquivocationsResponse,
+        response_model=CheckpointReadBackResponse | CheckpointUnprovenOnlyResponse | CheckpointEquivocationsResponse,
     )
     def checkpoint_readback(log_id: str, request: Request, response: Response, sub: str | None = None):
-        """Read-only resolve: the LAST checkpoint witnessed for ``log_id``,
+        """Read-only resolve: the last PROVEN checkpoint of ``log_id``,
         split by ruling u226 (capsule-anchor#110).
 
         ``log_id`` is taken verbatim from the path (``:path`` so an ``iss``
@@ -1344,7 +1370,11 @@ def get_router() -> APIRouter:
         if sub is not None:
             log_id = log_key(log_id, sub)
         svc = get_service()
-        record = svc.get_checkpoint_readback(log_id)
+        # An enrolled issuer's sub-log is enrolled under the issuer.
+        issuer = get_submitters().get(log_id) or get_submitters().get(issuer_of(log_id))
+        record = svc.get_checkpoint_readback(
+            log_id, cose_enrolled=issuer is not None and issuer.wire_form == WIRE_FORM_COSE_SIGN1
+        )
         if record is None:
             raise HTTPException(
                 status_code=404,
@@ -1355,17 +1385,21 @@ def get_router() -> APIRouter:
         # read under the key it is bound to, except an enrolled issuer's graded
         # /logs/<N> log (CLL -04): a proof-less checkpoint after a pin rotation
         # leaves the bound tip on the retired key, so its record is read under
-        # the key that signed that record.
+        # the key that signed that record. That is the largest record, proven or
+        # not.
         entry = get_submitters().get(log_id)
         owner = svc.checkpoint_owner_key(log_id)
+        largest = max(
+            [*record["unproven"], *([record] if "mmr_size" in record else [])], key=lambda r: r["mmr_size"]
+        )
         # Only when the two differ: a record written before key_alg was stored
         # has none, and the tip of the same key has it.
         if (
             is_sub_log_id(log_id)
-            and record["grade"] is not None
-            and (owner is None or owner[0] != record["key_id"])
+            and largest["grade"] is not None
+            and (owner is None or owner[0] != largest["key_id"])
         ):
-            owner = (record["key_id"], record["key_alg"])
+            owner = (largest["key_id"], largest["key_alg"])
         key_headers = request.headers.getlist(KEY_HEADER)
         key, key_alg = _read_key(entry, owner, key_headers)
         try:
@@ -1393,6 +1427,12 @@ def get_router() -> APIRouter:
         ]
         if not signed:
             return CheckpointEquivocationsResponse(log_id=log_id, equivocations=equivocations)
+        unproven = [
+            CheckpointUnproven(**{k: u[k] for k in ("mmr_size", "root", "timestamp", "entry_hash")})
+            for u in record["unproven"]
+        ]
+        if "mmr_size" not in record:
+            return CheckpointUnprovenOnlyResponse(log_id=log_id, equivocations=equivocations, unproven=unproven)
         return CheckpointReadBackResponse(
             log_id=log_id,
             mmr_size=record["mmr_size"],
@@ -1409,6 +1449,7 @@ def get_router() -> APIRouter:
             tree_size=record["tree_size"],
             continuity_grade=record.get("continuity_grade"),
             equivocations=equivocations,
+            unproven=unproven,
             key_b64url=_stored_key_b64url(svc, record),
         )
 
