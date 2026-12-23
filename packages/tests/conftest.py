@@ -72,3 +72,14 @@ def warn_policy(request, monkeypatch):
 
     request.getfixturevalue("client")
     monkeypatch.setattr(get_service(), "consistency_proof_policy", "warn")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_post_limiter(monkeypatch):
+    """Each test gets its own POST budget: the limiter is one per process, and the
+    suite posts more than a minute's worth."""
+    from capsule_anchor.anchoring import router, scrapi
+
+    own = router._SlidingWindowLimiter(max_calls=300, window_s=60.0)
+    monkeypatch.setattr(router, "_POST_LIMITER", own)
+    monkeypatch.setattr(scrapi, "_POST_LIMITER", own)
