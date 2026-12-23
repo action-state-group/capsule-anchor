@@ -672,7 +672,7 @@ CONSISTENCY_PROOF_POLICIES = (
     CONSISTENCY_PROOF_POLICY_WARN,
     CONSISTENCY_PROOF_POLICY_ENFORCE,
 )
-DEFAULT_CONSISTENCY_PROOF_POLICY = CONSISTENCY_PROOF_POLICY_WARN
+DEFAULT_CONSISTENCY_PROOF_POLICY = CONSISTENCY_PROOF_POLICY_ENFORCE
 
 
 def parse_checkpoint_payload(payload: bytes | None) -> dict | None:
@@ -2677,22 +2677,32 @@ class AnchorerService:
             raise ValueError("the stored key does not match its kid")
         return held
 
-    def get_checkpoint_readback(self, log_id: str) -> dict | None:
+    def get_checkpoint_readback(self, log_id: str, *, any_proof: bool = False) -> dict | None:
         """Read-only resolve for ``GET /checkpoints/{log_id}``.
 
         Returns the last checkpoint witnessed for ``log_id`` (its claims,
         the receipt/entry-hash evidence, and its countersign ``grade``) plus
-        every equivocation flagged for it, or ``None`` if this ``log_id``
+        every equivocation flagged for it, and under ``unproven`` the
+        checkpoints a native log registered without a consistency proof. Those
+        never become the log's state, whatever the proof policy: anyone
+        holding the log's key can sign a second history without one.
+        ``any_proof`` is for a log whose proofs this witness never asks for
+        (the JSON form): its largest checkpoint stands. or ``None`` if this ``log_id``
         was never witnessed by ``POST /checkpoints``. A pure read -- never
         registers or mutates anything.
         """
-        last = self._store.get_last_checkpoint_record(log_id)
+        last = self._store.get_last_checkpoint_record(log_id, any_proof)
         if last is None:
             return None
         # The grade the receipt signs; a receipt from before grades were
         # signed carries none, and the stored grade stands.
         grade = _receipt_grade(last["receipt"]) or last["grade"]
-        return {**last, "grade": grade, "equivocations": self._store.get_checkpoint_equivocations(log_id)}
+        return {
+            **last,
+            "grade": grade,
+            "equivocations": self._store.get_checkpoint_equivocations(log_id),
+            "unproven": [] if any_proof else self._store.get_unproven_checkpoint_records(log_id),
+        }
 
     def checkpoint_owner_key(self, log_id: str) -> tuple[str, int | None] | None:
         """The ``(key_id, key_alg)`` an UNENROLLED ``log_id`` is bound to: the key of the

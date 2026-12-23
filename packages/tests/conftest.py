@@ -63,3 +63,12 @@ def _postgres_schema_per_test(monkeypatch):
         for store in opened:
             close_for_good(store)
         drop_test_schema(TEST_DATABASE_URL, schema)
+
+
+@pytest.fixture
+def warn_policy(request, monkeypatch):
+    """The test's ``client`` under ``warn``, which registers a checkpoint without a proof."""
+    from capsule_anchor.anchoring.router import get_service
+
+    request.getfixturevalue("client")
+    monkeypatch.setattr(get_service(), "consistency_proof_policy", "warn")

@@ -170,7 +170,7 @@ def test_a_log_is_the_pair_of_iss_and_sub(client, key):  # noqa: F811
 
 
 def test_a_fork_shows_only_on_its_own_log(client, key, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(router, "_SERVICE", AnchorerService())  # `warn`: a second first checkpoint registers
+    monkeypatch.setattr(router, "_SERVICE", AnchorerService(consistency_proof_policy="warn"))  # `warn`: a second first checkpoint registers
     for sub in ("one", "two"):
         peaks = cbor2.dumps([bytes(32 * [1])], canonical=True)
         claims = _first(1, commitment=peaks)
@@ -199,7 +199,7 @@ def test_the_sub_read_is_gated_like_every_read(client, key):  # noqa: F811
 
 
 def test_an_enrolled_issuers_sub_log_is_read_across_a_pin_rotation(client, key, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(router, "_SERVICE", AnchorerService())  # `warn`
+    monkeypatch.setattr(router, "_SERVICE", AnchorerService(consistency_proof_policy="warn"))  # `warn`
     new = Ed25519PrivateKey.generate()
     _enroll(client, log_id=_ISS, pubkey=key.public_key().public_bytes_raw(), accumulator=ACCUMULATOR_NATIVE_MMR)
     array = lambda seed, n: cbor2.dumps([bytes(32 * [seed + i]) for i in range(n)], canonical=True)  # noqa: E731
@@ -210,7 +210,8 @@ def test_an_enrolled_issuers_sub_log_is_read_across_a_pin_rotation(client, key, 
     later = _first(7, commitment=array(5, 1), prev_size=4, prev_commitment=array(1, 2))
     status, body = _post_checkpoint(client, _stmt(new, later, sub="my-log"))
     assert status == 200 and body["continuity_grade"] == "registered", body
-    assert _read(client, new, _ISS, "my-log").json()["mmr_size"] == 7
+    read = _read(client, new, _ISS, "my-log").json()
+    assert (read["mmr_size"], [u["mmr_size"] for u in read["unproven"]]) == (4, [7])
     assert _read(client, key, _ISS, "my-log").status_code == 403
 
 

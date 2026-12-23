@@ -210,6 +210,7 @@ def test_chain_of_three_checkpoints_grades_first_seen_then_witnessed_twice(clien
     assert protected2[_COSE_CONTINUITY_LABEL] == [1, _sig_digest(cose2)]
 
 
+@pytest.mark.usefixtures("warn_policy")
 def test_missing_proof_on_known_log_grades_registered_never_refused(client, key):
     log = _Log("continuity-log-B")
     size1 = log.grow_leaves(2)

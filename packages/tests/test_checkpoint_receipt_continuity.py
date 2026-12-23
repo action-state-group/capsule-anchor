@@ -242,6 +242,7 @@ def test_a_start_of_history_is_registered_without_an_assertion(client, key):
     assert again["receipt_b64"] == body["receipt_b64"]
 
 
+@pytest.mark.usefixtures("warn_policy")
 def test_a_receipt_with_no_proof_on_a_known_log_has_iat_and_no_assertion(client, key):
     chain = _Chain(key, "rc-registered")
     _register(client, chain.cp1)
@@ -542,6 +543,7 @@ def test_a_json_registration_does_not_stand_in_for_a_cose_statement(tmp_path):
     s1 = log.grow_leaves(2)
     wire, _ = _ml_dsa_copy_pair(log, s1, 0, "2026-10-13T00:00:00Z", sk, pk)
     svc = _store_service(tmp_path, "sqlite")
+    svc.consistency_proof_policy = "warn"  # a second registration without a proof
     cp = _parse(wire, pk)
     as_json = {k: v for k, v in cp.items() if k not in ("statement_id", "sig_digest")}
     json_reg = svc.witness_checkpoint(as_json)
