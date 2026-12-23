@@ -2677,32 +2677,33 @@ class AnchorerService:
             raise ValueError("the stored key does not match its kid")
         return held
 
-    def get_checkpoint_readback(self, log_id: str, *, any_proof: bool = False) -> dict | None:
+    def get_checkpoint_readback(self, log_id: str, *, cose_enrolled: bool = False) -> dict | None:
         """Read-only resolve for ``GET /checkpoints/{log_id}``.
 
-        Returns the last checkpoint witnessed for ``log_id`` (its claims,
-        the receipt/entry-hash evidence, and its countersign ``grade``) plus
-        every equivocation flagged for it, and under ``unproven`` the
-        checkpoints a native log registered without a consistency proof. Those
-        never become the log's state, whatever the proof policy: anyone
-        holding the log's key can sign a second history without one.
-        ``any_proof`` is for a log whose proofs this witness never asks for
-        (the JSON form): its largest checkpoint stands. or ``None`` if this ``log_id``
-        was never witnessed by ``POST /checkpoints``. A pure read -- never
-        registers or mutates anything.
+        Returns the last proven checkpoint of ``log_id`` (its claims, the
+        receipt/entry-hash evidence, and its countersign ``grade``), every
+        equivocation flagged for it, and under ``unproven`` the checkpoints a
+        native log registered without a consistency proof. Those never become
+        the log's state, whatever the proof policy: anyone holding the log's
+        key can sign a second history without one. A log of which only
+        unproven records are held answers with no ``mmr_size``. ``None`` if
+        this ``log_id`` was never witnessed by ``POST /checkpoints``. A pure
+        read -- never registers or mutates anything.
         """
-        last = self._store.get_last_checkpoint_record(log_id, any_proof)
+        with self._lock:
+            # Unproven first: a proven checkpoint that takes an unproven one's
+            # position between two of these reads then lists both, never neither.
+            unproven = self._store.get_unproven_checkpoint_records(log_id, cose_enrolled)
+            last = self._store.get_last_checkpoint_record(log_id, cose_enrolled)
+            equivocations = self._store.get_checkpoint_equivocations(log_id)
         if last is None:
-            return None
+            if not unproven:
+                return None
+            return {"equivocations": equivocations, "unproven": unproven}
         # The grade the receipt signs; a receipt from before grades were
         # signed carries none, and the stored grade stands.
         grade = _receipt_grade(last["receipt"]) or last["grade"]
-        return {
-            **last,
-            "grade": grade,
-            "equivocations": self._store.get_checkpoint_equivocations(log_id),
-            "unproven": [] if any_proof else self._store.get_unproven_checkpoint_records(log_id),
-        }
+        return {**last, "grade": grade, "equivocations": equivocations, "unproven": unproven}
 
     def checkpoint_owner_key(self, log_id: str) -> tuple[str, int | None] | None:
         """The ``(key_id, key_alg)`` an UNENROLLED ``log_id`` is bound to: the key of the

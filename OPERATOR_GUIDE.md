@@ -672,8 +672,9 @@ If a checkpoint submission is interrupted mid-flight and you are unsure whether 
 was recorded, resubmit. The service is idempotent: resubmitting the same checkpoint
 (same `log_id`, `mmr_size`, and root) returns the original stamp without creating a
 new log entry. A `GET /checkpoints/{log_id}` signed with the log's own key (README,
-"Reading a log's checkpoint back") tells you the last checkpoint the witness recorded
-for that `log_id` and its `mmr_size`; an unsigned read shows only its equivocations.
+"Reading a log's checkpoint back") tells you the last proven checkpoint the witness holds
+for that `log_id` (those registered without a consistency proof are listed under `unproven`;
+the JSON form and foreign accumulators carry none it checks) and its `mmr_size`; an unsigned read shows only its equivocations.
 
 If a checkpoint was accepted but the network dropped the response before the client
 received it, the same resubmit behavior applies — the response on resubmit is the

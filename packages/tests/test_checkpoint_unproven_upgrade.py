@@ -30,15 +30,15 @@ KEYS = {
 }
 
 
-@pytest.fixture
-def upgraded(monkeypatch, tmp_path):
+@pytest.fixture(params=[True, False], ids=["enrolled", "enrollment-removed"])
+def upgraded(request, monkeypatch, tmp_path):
     def public(name):
         return KEYS[name].public_key().public_bytes_raw().hex()
 
     submitters = tmp_path / "submitters.json"
     submitters.write_text(
         json.dumps(
-            [
+            [] if not request.param else [
                 {
                     "log_id": "json-log",
                     "pubkey_hex": public("json-log"),

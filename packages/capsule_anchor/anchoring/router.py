@@ -121,6 +121,7 @@ from .checkpoint_read import READ_SIGNATURE_HEADER, READ_TIME_HEADER, ReadRefuse
 from .checkpoint_json import CLL_CHECKPOINT_JSON_CONTENT_TYPE, parse_and_verify_checkpoint_json
 from .checkpoint_keys import KEY_HEADER, decode_key_header, ml_dsa_thumbprint
 from .service import (
+    LOG_KEY_SEP,
     MAX_STATEMENT_BYTES,
     AnchorerService,
     CheckpointPayloadError,
@@ -136,7 +137,7 @@ from .service import (
     RollbackError,
     SubjectRefusedError,
 )
-from .submitters import WIRE_FORM_JSON_ED25519, SubmitterAllowlist
+from .submitters import WIRE_FORM_COSE_SIGN1, SubmitterAllowlist
 
 
 class _SlidingWindowLimiter:
@@ -598,6 +599,14 @@ class CheckpointUnproven(BaseModel):
     root: str
     timestamp: str
     entry_hash: str
+
+
+class CheckpointUnprovenOnlyResponse(BaseModel):
+    """A signed read of a log this witness holds no proven checkpoint of."""
+
+    log_id: str
+    equivocations: list[CheckpointEquivocation]
+    unproven: list[CheckpointUnproven]
 
 
 class CheckpointReadBackResponse(BaseModel):
@@ -1313,10 +1322,10 @@ def get_router() -> APIRouter:
 
     @canonical.get(
         "/checkpoints/{log_id:path}",
-        response_model=CheckpointReadBackResponse | CheckpointEquivocationsResponse,
+        response_model=CheckpointReadBackResponse | CheckpointUnprovenOnlyResponse | CheckpointEquivocationsResponse,
     )
     def checkpoint_readback(log_id: str, request: Request, response: Response, sub: str | None = None):
-        """Read-only resolve: the LAST checkpoint witnessed for ``log_id``,
+        """Read-only resolve: the last PROVEN checkpoint of ``log_id``,
         split by ruling u226 (capsule-anchor#110).
 
         ``log_id`` is taken verbatim from the path (``:path`` so an ``iss``
@@ -1357,9 +1366,10 @@ def get_router() -> APIRouter:
         if sub is not None:
             log_id = log_key(log_id, sub)
         svc = get_service()
-        enrolled = get_submitters().get(log_id)
+        # An enrolled issuer's sub-log is enrolled under the issuer.
+        issuer = get_submitters().get(log_id.split(LOG_KEY_SEP, 1)[0])
         record = svc.get_checkpoint_readback(
-            log_id, any_proof=enrolled is not None and enrolled.wire_form == WIRE_FORM_JSON_ED25519
+            log_id, cose_enrolled=issuer is not None and issuer.wire_form == WIRE_FORM_COSE_SIGN1
         )
         if record is None:
             raise HTTPException(
@@ -1374,8 +1384,10 @@ def get_router() -> APIRouter:
         # key that signed its newest registration.
         entry = get_submitters().get(log_id)
         owner = svc.checkpoint_owner_key(log_id)
-        if is_sub_log_id(log_id) and record["grade"] is not None:
-            newest = max([*record["unproven"], record], key=lambda r: r["timestamp"])
+        held = [*record["unproven"], *([record] if "mmr_size" in record else [])]
+        # The witness's own order of registration; `timestamp` is the producer's claim.
+        newest = max(held, key=lambda r: r["leaf_index"])
+        if is_sub_log_id(log_id) and newest["grade"] is not None:
             # Only when the two differ: a record written before key_alg was
             # stored has none, and the tip of the same key has it.
             if owner is None or owner[0] != newest["key_id"]:
@@ -1407,6 +1419,12 @@ def get_router() -> APIRouter:
         ]
         if not signed:
             return CheckpointEquivocationsResponse(log_id=log_id, equivocations=equivocations)
+        unproven = [
+            CheckpointUnproven(**{k: u[k] for k in ("mmr_size", "root", "timestamp", "entry_hash")})
+            for u in record["unproven"]
+        ]
+        if "mmr_size" not in record:
+            return CheckpointUnprovenOnlyResponse(log_id=log_id, equivocations=equivocations, unproven=unproven)
         return CheckpointReadBackResponse(
             log_id=log_id,
             mmr_size=record["mmr_size"],
@@ -1423,10 +1441,7 @@ def get_router() -> APIRouter:
             tree_size=record["tree_size"],
             continuity_grade=record.get("continuity_grade"),
             equivocations=equivocations,
-            unproven=[
-                CheckpointUnproven(**{k: u[k] for k in ("mmr_size", "root", "timestamp", "entry_hash")})
-                for u in record["unproven"]
-            ],
+            unproven=unproven,
             key_b64url=_stored_key_b64url(svc, record),
         )
 

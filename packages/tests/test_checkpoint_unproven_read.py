@@ -6,6 +6,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
+from capsule_anchor.anchoring.router import get_service
+from capsule_anchor.anchoring.store import InMemoryLogStore, SqliteLogStore
 from capsule_anchor.app import create_app
 from tests.signed_read import signed_read_headers
 from tests.test_checkpoint_continuity import _Log, _post_checkpoint, _proof_claim
@@ -110,3 +112,71 @@ def test_a_proven_checkpoint_takes_the_position_an_unproven_one_holds(monkeypatc
     assert read["root"] == log.root_at(11).hex()
     assert read["unproven"] == []
     assert [e["mmr_size"] for e in read["equivocations"]] == [11]
+
+
+def test_a_log_with_no_proven_checkpoint_has_no_state(monkeypatch, private_key):
+    """A tip with no read record (the older register route leaves one), then a
+    checkpoint without a proof: there is nothing proven to answer with."""
+    client = _client(monkeypatch, "warn")
+    get_service()._store.put_checkpoint_witness(  # noqa: SLF001
+        LID,
+        mmr_size=4,
+        mmr_root=_grown(_Log, 4).root_at(4).hex(),
+        key_id=private_key.public_key().public_bytes_raw().hex(),
+        timestamp="2026-09-06T00:04:00Z",
+    )
+    assert _post_checkpoint(client, _restarted(private_key, _Other, 7))[0] == 200
+    read = _read(client, private_key)
+    assert "mmr_size" not in read
+    assert [u["mmr_size"] for u in read["unproven"]] == [7]
+
+
+def test_a_read_that_overlaps_a_replacement_lists_the_replaced_one(monkeypatch, private_key):
+    client, log = _client(monkeypatch, "warn"), _Log(LID)
+    _witness(client, private_key, log, (4, 7, 10))
+    assert _post_checkpoint(client, _restarted(private_key, _Other, 11))[0] == 200
+    while log._store.size() < 11:
+        log.grow_leaves(1)
+    store = get_service()._store  # noqa: SLF001
+    last = store.get_last_checkpoint_record
+
+    def proven_arrives_first(*args):
+        # Another instance's registration, between this read's queries.
+        held = store.get_unproven_checkpoint_records(LID)[0]
+        store.put_checkpoint_record(
+            LID, 11, {**held, "root": log.root_at(11).hex(), "continuity_grade": "continuity-witnessed"}
+        )
+        return last(*args)
+
+    monkeypatch.setattr(store, "get_last_checkpoint_record", proven_arrives_first)
+    read = _read(client, private_key)
+    assert (read["mmr_size"], [u["mmr_size"] for u in read["unproven"]]) == (11, [11])
+
+
+@pytest.mark.parametrize("grade", ["observed-only", "countersigned-observed"])
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+def test_a_foreign_record_reads_under_either_grade_name(tmp_path, grade, backend):
+    store = InMemoryLogStore() if backend == "memory" else SqliteLogStore(str(tmp_path / "a.db"))
+    record = dict(
+        root="0" * 64, prev_size=0, prev_root="", key_id="k", timestamp="t", grade=grade, entry_hash="e",
+        entry_hash_scheme="s", leaf_index=0, tree_size=1, receipt=b"r", continuity_grade="registered",
+    )
+    store.put_checkpoint_record("foreign", 7, record)
+    assert store.get_last_checkpoint_record("foreign", True)["mmr_size"] == 7
+    assert store.get_unproven_checkpoint_records("foreign", True) == []
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+def test_a_graded_record_is_native_when_its_statement_is_held_or_it_is_enrolled_as_cose(tmp_path, backend):
+    store = InMemoryLogStore() if backend == "memory" else SqliteLogStore(str(tmp_path / "a.db"))
+    record = dict(
+        root="0" * 64, prev_size=0, prev_root="", key_id="k", timestamp="t", grade="mmr-verified",
+        entry_hash="e", entry_hash_scheme="s", leaf_index=0, tree_size=1, receipt=b"r",
+        continuity_grade="registered",
+    )
+    store.put_checkpoint_record("log", 7, record)
+    assert store.get_last_checkpoint_record("log")["mmr_size"] == 7  # the JSON form, enrolled or no longer
+    assert store.get_last_checkpoint_record("log", True) is None  # enrolled as COSE
+    store.put_checkpoint_registration("c", b"r", 0, 1, "id", "log", "sig", "e", "registered")
+    assert store.get_last_checkpoint_record("log") is None
+    assert [r["mmr_size"] for r in store.get_unproven_checkpoint_records("log")] == [7]
