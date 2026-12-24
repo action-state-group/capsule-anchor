@@ -18,7 +18,8 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   and a draft-04 checkpoint whose log grew needed its proof already, under every setting.
 - Set the ML-DSA-87 key before deploying this together with the CNSA 2.0 checkpoint profile (#164): a CNSA 2.0
   checkpoint is otherwise refused with 501. Steps: `deploy/DEPLOY.md`.
-- A client reading `GET /checkpoints/{log_id}` may now get a body with no `mmr_size`, only `unproven`.
+- A client reading `GET /checkpoints/{log_id}` may now get a body with no top-level `mmr_size`, with
+  checkpoints listed under `unproven`.
   A log that read at its largest checkpoint now reads at its last proven one.
 
 ### Changed
