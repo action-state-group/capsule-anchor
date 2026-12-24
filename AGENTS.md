@@ -26,6 +26,10 @@ pytest -q
 ruff check .
 ```
 
+The dependency check there judges with this tree's own allowlist. CI also
+requires the base branch's list on a pull request, so a change that adds a
+dependency and lists it together passes locally and fails in CI.
+
 ## Rules
 
 - Sign off every commit (`git commit -s`).
