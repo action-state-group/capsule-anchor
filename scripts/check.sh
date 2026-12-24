@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Runs locally what CI runs on pull requests and main: python.yml on Python
 # 3.11 and 3.12, hostname-lint.yml, neutrality.yml's scanner self-test and
-# local-witness.yml (without its /etc/hosts block, which needs sudo),
+# dependency check, local-witness.yml (without its /etc/hosts block, which needs sudo),
 # python.yml's test-postgres job and dco.yml's sign-off check.
 # test-postgres uses CAPSULE_ANCHOR_TEST_DATABASE_URL when set; otherwise it
 # starts a throwaway Postgres from the local initdb/pg_ctl (Homebrew
@@ -56,6 +56,20 @@ done
 # hostname-lint.yml and neutrality.yml's scanner self-test.
 "$tmp/py3.12/bin/python" .github/hostname_lint.py .
 "$tmp/py3.12/bin/python" .github/neutrality_scan.py --self-test
+
+# neutrality.yml dependency check, judged with this tree's own allowlist
+# (--permit head) and the merge base's list; before the list existed, its own.
+deps_list=.github/neutrality-dependencies.json
+if git cat-file -e "$base:$deps_list" 2>/dev/null; then
+  git show "$base:$deps_list" > "$tmp/base-deps.json"
+elif grep -q -- '--deps' <<<"$(git show "$base:.github/neutrality_scan.py")"; then
+  echo "check.sh: $deps_list is missing at the merge base $base" >&2
+  exit 1
+else
+  cp "$deps_list" "$tmp/base-deps.json"
+fi
+"$tmp/py3.12/bin/python" .github/neutrality_scan.py --deps . \
+  --base "$tmp/base-deps.json" --head "$deps_list" --permit head
 
 # neutrality.yml's scan, when its terms are at hand. As in CI, the terms go
 # only to origin/main's copy of the scanner, run by the base interpreter the
