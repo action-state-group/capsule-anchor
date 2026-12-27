@@ -6,6 +6,11 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `checkpointed-local-log` is bounded to `>=0.4.0,<0.24` (it had no upper bound), so a later minor release
+  reaches the witness only when this bound is raised.
+
 ## [0.4.0] — 2026-12-23
 
 ### Upgrading from 0.3.0
