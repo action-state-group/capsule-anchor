@@ -505,8 +505,13 @@ def create_app() -> FastAPI:
                 "checkpoint_constant_sub": "a sub other than iss, iss#<log_size> and iss/logs/<N>",
                 **(
                     {
-                        "checkpoint_issuer": "an unenrolled iss ending /logs/<N> is refused: it cannot be told "
-                        "apart from the sub that names one of an issuer's logs"
+                        "checkpoint_issuer": "an unenrolled iss ending /logs/<N> is refused on /checkpoints and "
+                        + (
+                            "/entries and /transparency/register-statement"
+                            if svc.register_checks == "refuse"
+                            else "/entries"
+                        )
+                        + ": it cannot be told apart from the sub that names one of an issuer's logs"
                     }
                     if svc.checkpoint_checks == "refuse"
                     else {}

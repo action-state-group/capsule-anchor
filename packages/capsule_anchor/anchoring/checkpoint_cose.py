@@ -87,6 +87,8 @@ _LOG_SUBJECT_SUFFIX = re.compile(r"/logs/[0-9]+")
 _SUB_LOG_KEY = re.compile(r"(.+)/logs/[0-9]+")
 
 
+_ENDS_LIKE_SUB_LOG = re.compile(r"/logs/[0-9]+\Z")
+
 #: Why an unenrolled issuer ending ``/logs/<N>`` is refused under ``refuse``.
 ISSUER_FORM_REFUSAL = (
     "CWT issuer ends /logs/<N>, which cannot be told apart from the sub that names one of an issuer's logs"
@@ -809,7 +811,7 @@ def parse_and_verify_checkpoint_cose(
     ids = checkpoint_statement_ids(cose_bytes)
     claim_refusal, claims_out_of_order = _claim_checks(parsed["payload"], issued_at)
     # Registration policy: ``<issuer>/logs/<N>`` is the key of an issuer's sub-log.
-    if claim_refusal is None and entry is None and _SUB_LOG_KEY.fullmatch(issuer):
+    if claim_refusal is None and entry is None and _ENDS_LIKE_SUB_LOG.search(issuer):
         claim_refusal = ISSUER_FORM_REFUSAL
     # -8 has never compared an enrolled log's kid with its pinned key.
     kid_refusal = (

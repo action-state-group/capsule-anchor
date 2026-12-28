@@ -1588,10 +1588,20 @@ def test_an_issuer_ending_like_a_sub_log(monkeypatch, key, setting):
 
 
 @pytest.mark.parametrize(
-    "issuer", ["https://a.example/logs/acme", "https://a.example/logs/7/team", "https://logs.example/a"]
+    "issuer", ["https://a.example/logs/acme", "https://a.example/logs/7/team", "https://a.example/logs/7x"]
 )
 def test_an_issuer_with_logs_elsewhere_is_untouched(monkeypatch, key, issuer):
     monkeypatch.setenv("CAPSULE_ANCHOR_CHECKPOINT_CHECKS", "refuse")
     client = TestClient(create_app())
     body = _checkpoint_cose(key, log_id=issuer, mmr_size=1, subject=issuer)
     assert _post_checkpoint(client, body)[0] == 200
+
+
+@pytest.mark.parametrize("register_checks,named", [("count", False), ("refuse", True)])
+def test_the_policy_names_the_routes_that_refuse_that_issuer(monkeypatch, key, register_checks, named):
+    monkeypatch.setenv("CAPSULE_ANCHOR_CHECKPOINT_CHECKS", "refuse")
+    client = _checks_client(monkeypatch, register_checks)
+    policy = client.get("/transparency/registration-policy").json()
+    assert ("register-statement" in policy["acceptance_limits"]["checkpoint_issuer"]) == named
+    body = _checkpoint_cose(key, log_id="/logs/7", mmr_size=1, subject="/logs/7")
+    assert _post_checkpoint(client, body)[0] == 400
