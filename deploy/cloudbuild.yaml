@@ -5,7 +5,7 @@
 #
 # Usage:
 #   gcloud builds submit --config deploy/cloudbuild.yaml \
-#     --substitutions=_REGION=us-central1,_REGISTRY=us-central1-docker.pkg.dev/PROJECT_ID/anchor,_SIGNING_KEY_SECRET=capsule-anchor-signing-key
+#     --substitutions=_REGION=us-central1,_REGISTRY=us-central1-docker.pkg.dev/PROJECT_ID/anchor,_SIGNING_KEY_SECRET=capsule-anchor-signing-key,_GIT_SHA=$(git rev-parse --short=12 HEAD)
 #
 # Deploys to the existing hosted service (_SERVICE, default capsule-witness) and keeps its other env vars
 # and secret mounts. A NEW service must first get CAPSULE_ANCHOR_PUBLIC_HOST (the app refuses to start
@@ -26,6 +26,9 @@ substitutions:
   _MLDSA65_KEY_SECRET: "capsule-anchor-receipt-mldsa65-key"
   _MLDSA87_KEY_SECRET: "capsule-anchor-receipt-mldsa87-key"
   _TAG: "latest"
+  # The commit being built, 12 characters: the `git-sha` label deploy/check_revision.sh reads. Left
+  # empty, the label is emptied, and the check says the commit is unknown.
+  _GIT_SHA: ""
   # Safe to scale out with the Postgres backend: registrations serialize on
   # a Postgres advisory lock (PostgresLogStore.writer_lock, capsule-anchor#109),
   # with the BIGINT log_index primary key as a backstop answered 429,
@@ -65,6 +68,7 @@ steps:
       - "--region=${_REGION}"
       - "--platform=managed"
       - "--port=8000"
+      - "--update-labels=git-sha=${_GIT_SHA}"
       - "--update-env-vars=CAPSULE_ANCHOR_HOST=0.0.0.0,CAPSULE_ANCHOR_PORT=8000"
       # --update-secrets, not --set-secrets: --set-secrets replaces the whole list and would drop any other
       # mount (the retired-keys file, deploy/KEY-MANAGEMENT.md). Name every key the service needs here.
