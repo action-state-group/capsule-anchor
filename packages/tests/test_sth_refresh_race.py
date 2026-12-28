@@ -4,8 +4,8 @@ PR #20 added a background daemon that re-signs and persists the Signed Tree
 Head (STH) into a SINGLETON ``signed_tree_heads`` row. With N Cloud Run
 instances (cap off, per DEPLOY.md's HA guidance), N independent processes
 write that row on independent, unsynchronized ~60s timers. This test answers
-the two questions from [anchor-instance-count-and-sth-refresh-race] with real
-cross-process concurrency, in the shape of [ldg-guardengine-caps-race]
+the two questions about a multi-instance STH refresh with real
+cross-process concurrency
 (subprocesses, not threads, coordinated via events to force a deterministic
 interleaving rather than hoping a real clock race reproduces):
 
@@ -56,8 +56,7 @@ def _persist_sth_at(
     """Subprocess body: sign and persist an STH at an EXPLICIT timestamp.
 
     Bypasses AnchorerService.refresh_sth()'s internal clock so the test can
-    force a specific commit ORDER deterministically -- exactly the way
-    [ldg-guardengine-caps-race] forced its append-order race instead of
+    force a specific commit ORDER deterministically -- instead of
     hoping a real clock race would reproduce on every CI run.
     """
     store = SqliteLogStore(db_path)

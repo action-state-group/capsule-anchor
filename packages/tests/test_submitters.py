@@ -82,7 +82,7 @@ def test_malformed_entry_fails_closed(entry):
         SubmitterAllowlist.from_list([entry])
 
 
-# --- self-test native log [witness-grade-proof-selftest-log] ----------------
+# --- self-test native log ----------------
 #
 # The real shipped config also enrolls a self-operated native-MMR log purely
 # to exercise the checkpoint-to-signed-grade code path (there is otherwise no

@@ -130,7 +130,7 @@ class TestSqliteRestartSurvival:
 
 
 # ---------------------------------------------------------------------------
-# 1b. [witness-checkpoint-read-surface]: the per-log_id checkpoint read-back
+# 1b. The per-log_id checkpoint read-back
 #     record and equivocation flag must survive a restart -- a witness that
 #     "forgets" a flagged fork on restart isn't proving the log can't
 #     equivocate.
@@ -428,7 +428,7 @@ class TestDIDDocument:
         assert "x" in jwk
 
     def test_did_reflects_configured_host_not_our_domain(self, monkeypatch):
-        """[anchor-did-from-host]: a foreign host running this exact code must
+        """A foreign host running this exact code must
         serve ITS OWN DID, never ours. Regression for the bug where `did.json`
         hard-coded `did:web:anchor.agentactioncapsule.org` regardless of which
         host the service was actually configured/deployed as."""
@@ -484,7 +484,7 @@ class TestDIDDocument:
 
 # ---------------------------------------------------------------------------
 # 8b. Cross-surface trust anchor consistency -- STH verifies under the
-#     served did:web / authority-pubkey key (regression: [anchor-sth-key-mismatch])
+#     served did:web / authority-pubkey key
 # ---------------------------------------------------------------------------
 
 class TestSTHVerifiesUnderPublishedTrustAnchor:
@@ -670,7 +670,7 @@ class TestPostgresRestartSurvival:
 
 @_pg_required
 class TestPostgresCheckpointReadSurfaceSurvival:
-    """[witness-checkpoint-read-surface] Postgres counterpart of
+    """Postgres counterpart of
     ``TestSqliteCheckpointReadSurfaceSurvival`` -- same contract against a
     real Postgres instance."""
 

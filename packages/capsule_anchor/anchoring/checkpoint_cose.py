@@ -2,8 +2,7 @@
 """Independent COSE_Sign1 decode + verify for CLL checkpoints.
 
 Mirrors ``capsule_emit.checkpoint.cose_wire``'s wire shape EXACTLY (same
-content type, same claim-key names, same peak-list commitment encoding,
-[cll-checkpoint-cose-wire]) -- and additionally reads the CLL draft -04 form
+content type, same claim-key names, same peak-list commitment encoding) -- and additionally reads the CLL draft -04 form
 (no content type, concatenated peaks, a bstr consistency proof, a
 ``<iss>/logs/<N>`` subject) -- but is reimplemented here from scratch on top
 of ``scitt_cose`` alone. capsule-anchor never imports capsule-emit: the
@@ -315,8 +314,7 @@ def _decode_consistency_proof(raw: object) -> ConsistencyProof:
     boundary discipline: decode structurally from what a stranger's bytes
     actually contain, never trust a co-deployed library's parse of them.
     Only the pure verification MATH (``cll.checkpoint.core.verify_consistency``)
-    is imported -- the witness never builds trees, per the ruling
-    [capsule-anchor-checkpoint-aware-witness].
+    is imported -- the witness never builds trees, per the ruling.
 
     Raises ``NotACheckpointError`` for anything structurally invalid.
     """

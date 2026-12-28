@@ -2,7 +2,7 @@
 
 This is the hand-off for a foreign log operator (e.g. AgenTrust's trace
 registry) integrating with `witness.agentactioncapsule.org` — the
-[cll-checkpoint-cose-wire] wire form that `POST /checkpoints` accepts (single-host
+wire form that `POST /checkpoints` accepts (single-host
 witness ruling, 2026-08-27). Two scripts, both runnable with only this public
 repo installed (`pip install -e .` from the repo root; needs `httpx`,
 `cbor2`, `cryptography`, `scitt-cose`, all already declared in
@@ -42,13 +42,12 @@ by adapting `build_checkpoint_cose()`.
 
 ## Current registration policy (as of this writing, 2026-09-01)
 
-`/checkpoints` verifies the submitted COSE_Sign1's own signature against the
-Ed25519 public key named in its own `kid` header — it does **not** currently
-check the submitter's identity against an allowlist. That is expected to
-change (`[witness-enroll-trace-registry-key]` / `[witness-external-submitter]`
-are in flight) to a config-driven allowlist of `(iss, key)` pairs before
-launch. Foreign checkpoints are, and will remain, registered and timestamped under an
-**"observed" grade** — the witness records that it saw and timestamped your
+For a `log_id` enrolled in the witness's submitter allowlist
+(`packages/capsule_anchor/config/checkpoint_submitters.json`), `/checkpoints`
+verifies the submission under that entry's pinned key and reports the entry's
+grade. A `log_id` with no entry is verified against the key its own `kid`
+names, and gets no grade. A foreign accumulator is graded
+**`observed-only`**: the witness records that it saw and timestamped your
 checkpoint; it does **not** verify your log's own consistency proofs (that is
 out of scope for v1). Never read a `/checkpoints` acceptance as an MMR-verified
 claim about your log's internal consistency — inclusion is verified under the

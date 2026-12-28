@@ -24,7 +24,7 @@ from .pg_isolation import (
 os.environ.setdefault("CAPSULE_ANCHOR_INSECURE_EPHEMERAL_KEY", "1")
 os.environ.setdefault("CAPSULE_ANCHOR_INSECURE_IN_MEMORY", "1")
 # The canonical public host, matching the real deployed value -- there is no
-# safe default (see [anchor-did-from-host]), so tests must set one explicitly.
+# safe default, so tests must set one explicitly.
 os.environ.setdefault("CAPSULE_ANCHOR_PUBLIC_HOST", "witness.agentactioncapsule.org")
 # Every create_app() starts an STH refresh thread that outlives its test; keep
 # it asleep for the length of a run so it never signs into a later test.

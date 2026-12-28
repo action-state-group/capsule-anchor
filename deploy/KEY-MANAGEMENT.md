@@ -75,8 +75,7 @@ key bytes -- see `StaticKeyProvider.active_key_id()`) in the `Signature` structu
 Verifiers use the `key_id` to look up the correct public key for verification. Every
 surface that publishes a `key_id` (`/health`, `/anchor/authority-pubkey`,
 `/.well-known/did.json`) MUST derive it the same way, or a verifier looking up a key
-by `key_id` will fail to find it even though the underlying key is correct
-(regression: `[anchor-sth-key-mismatch]`).
+by `key_id` will fail to find it even though the underlying key is correct.
 
 ### Rotation procedure
 

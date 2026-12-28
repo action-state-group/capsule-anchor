@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """JSON ``CheckpointRecord`` acceptance for ENROLLED checkpoint submitters
 whose own pipeline mints the CLL checkpoint as deterministic JSON + a bare
-Ed25519 signature, not the [cll-checkpoint-cose-wire] COSE_Sign1 envelope
+Ed25519 signature, not the COSE_Sign1 envelope
 (``checkpoint_cose.py``).
 
 This is NARROWER than the retired plain-JSON path this witness used to run

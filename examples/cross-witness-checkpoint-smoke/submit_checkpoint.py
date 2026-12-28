@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """End-to-end example: build, submit, fetch back, and independently verify a
 CLL (Checkpointed Local Log) checkpoint against the witness's POST /checkpoints
-route -- the [cll-checkpoint-cose-wire] wire form (single-host witness ruling,
+route -- the wire form (single-host witness ruling,
 2026-08-27).
 
 This is the "reproduce it yourself" script for a foreign log operator (e.g. an
