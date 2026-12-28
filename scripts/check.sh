@@ -81,7 +81,7 @@ if [ -n "$neutrality_terms" ]; then
   base_python="$(sed -n 's/^home = //p' "$tmp/py3.12/pyvenv.cfg")/python3.12"
   NEUTRALITY_TERMS="$neutrality_terms" "$base_python" -I -S "$tmp/neutrality_scan.py" .
 else
-  echo "neutrality scan: NOT RUN (no local term list: NEUTRALITY_TERMS unset; CI runs it)"
+  echo "neutrality scan: NOT RUN (NEUTRALITY_TERMS is unset; to run it here, ask a maintainer of this repository for the term list and set NEUTRALITY_TERMS to it; the Actions secret cannot be read back; CI runs the scan)"
 fi
 
 # python.yml's test-postgres job: the whole suite again, against Postgres.
