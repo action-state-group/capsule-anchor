@@ -503,6 +503,14 @@ def create_app() -> FastAPI:
                 "checkpoint_log_id_max_utf8_bytes": MAX_LOG_KEY_BYTES,
                 "checkpoint_constant_sub_max_utf8_bytes": MAX_SUB_BYTES,
                 "checkpoint_constant_sub": "a sub other than iss, iss#<log_size> and iss/logs/<N>",
+                **(
+                    {
+                        "checkpoint_issuer": "an unenrolled iss ending /logs/<N> is refused: it cannot be told "
+                        "apart from the sub that names one of an issuer's logs"
+                    }
+                    if svc.checkpoint_checks == "refuse"
+                    else {}
+                ),
             },
             "signed_statements": {
                 "signature_verified_at_registration": False,

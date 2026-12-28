@@ -1572,3 +1572,26 @@ def test_counting_does_not_wait_for_a_writer(monkeypatch):
         counting.join(timeout=5)
         assert not counting.is_alive()
     assert service.register_checks_tally == {"signature": 1}
+
+
+@pytest.mark.parametrize("setting", ["count", "refuse"])
+def test_an_issuer_ending_like_a_sub_log(monkeypatch, key, setting):
+    monkeypatch.setenv("CAPSULE_ANCHOR_CHECKPOINT_CHECKS", setting)
+    client = TestClient(create_app())
+    body = _checkpoint_cose(key, log_id="https://a.example/logs/7", mmr_size=1, subject="https://a.example/logs/7")
+    status, _ = _post_checkpoint(client, body)
+    tally = get_service().checkpoint_checks_tally
+    assert status == (200 if setting == "count" else 400)
+    assert list(tally.values()) == ([1] if setting == "count" else [])
+    policy = client.get("/transparency/registration-policy").json()
+    assert ("checkpoint_issuer" in str(policy)) == (setting == "refuse")
+
+
+@pytest.mark.parametrize(
+    "issuer", ["https://a.example/logs/acme", "https://a.example/logs/7/team", "https://logs.example/a"]
+)
+def test_an_issuer_with_logs_elsewhere_is_untouched(monkeypatch, key, issuer):
+    monkeypatch.setenv("CAPSULE_ANCHOR_CHECKPOINT_CHECKS", "refuse")
+    client = TestClient(create_app())
+    body = _checkpoint_cose(key, log_id=issuer, mmr_size=1, subject=issuer)
+    assert _post_checkpoint(client, body)[0] == 200

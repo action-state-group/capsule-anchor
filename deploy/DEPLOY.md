@@ -191,7 +191,7 @@ names (`capsule-anchor-signing-key`, `capsule-anchor-pg`, `CAPSULE_ANCHOR_*`) ar
 are codebase/infra identifiers, not the service name. Only the Cloud Run **service** is
 `capsule-witness`.
 
-**These are Steven's clicks — nothing below goes live without running it.**
+**A production deploy needs Ethan's go-ahead first; nothing below goes live without it.**
 
 ```bash
 # Deploy the service from this repo checkout (current main):

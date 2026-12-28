@@ -87,6 +87,12 @@ _LOG_SUBJECT_SUFFIX = re.compile(r"/logs/[0-9]+")
 _SUB_LOG_KEY = re.compile(r"(.+)/logs/[0-9]+")
 
 
+#: Why an unenrolled issuer ending ``/logs/<N>`` is refused under ``refuse``.
+ISSUER_FORM_REFUSAL = (
+    "CWT issuer ends /logs/<N>, which cannot be told apart from the sub that names one of an issuer's logs"
+)
+
+
 def is_sub_log_id(log_id: str) -> bool:
     """Whether ``log_id`` is a log named by its subject, apart from its issuer's own
     log: an ``<issuer>/logs/<N>`` key or an ``issuer + LOG_KEY_SEP + sub`` key."""
@@ -802,6 +808,9 @@ def parse_and_verify_checkpoint_cose(
 
     ids = checkpoint_statement_ids(cose_bytes)
     claim_refusal, claims_out_of_order = _claim_checks(parsed["payload"], issued_at)
+    # Registration policy: ``<issuer>/logs/<N>`` is the key of an issuer's sub-log.
+    if claim_refusal is None and entry is None and _SUB_LOG_KEY.fullmatch(issuer):
+        claim_refusal = ISSUER_FORM_REFUSAL
     # -8 has never compared an enrolled log's kid with its pinned key.
     kid_refusal = (
         "kid is not the pinned key of this enrolled log"

@@ -195,6 +195,11 @@ log id, a `POST /entries` checkpoint for it signed by another key is counted und
 `CAPSULE_ANCHOR_CHECKPOINT_CHECKS=count` (`checkpoint checks (count only) would-refuse`) and
 refused with 403 `log_key_mismatch`, as `POST /checkpoints` refuses it, under `refuse`.
 
+**Issuers ending `/logs/<N>` (registration policy).** An unenrolled COSE checkpoint whose
+`iss` ends `/logs/<N>` is counted under `CAPSULE_ANCHOR_CHECKPOINT_CHECKS=count` and refused
+(400) under `refuse`: that form cannot be told apart from the `sub` that names one of an
+issuer's logs. `/logs/` elsewhere in an `iss` is not affected.
+
 **Claim-level checks (`CAPSULE_ANCHOR_CHECKPOINT_CHECKS`).** On both checkpoint routes a
 COSE checkpoint's claims are also held to these rules: the claims map is deterministically
 encoded (integers and lengths shortest, no indefinite length, text claim names, none

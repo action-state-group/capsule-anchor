@@ -12,6 +12,10 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Added
 
+- An unenrolled checkpoint whose `iss` ends `/logs/<N>` is counted, or refused under
+  `CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse`, as a registration policy of this service.
+- `CAPSULE_ANCHOR_REGISTER_CHECKS` and `CAPSULE_ANCHOR_CHECKPOINT_CHECKS` default to `count` in the release that
+  brings them and to `refuse` in the release after it.
 - `POST /entries` checks the key a log id is held for, under `CAPSULE_ANCHOR_CHECKPOINT_CHECKS`: `count`
   logs a checkpoint signed by another key, `refuse` answers 403 `log_key_mismatch`.
 - `CAPSULE_ANCHOR_REGISTER_CHECKS`: `/transparency/register-statement` checks a statement that is a CLL
