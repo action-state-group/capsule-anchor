@@ -9,7 +9,7 @@ Covers:
 3. THE negative the task requires: entries aged out -> an old receipt still
    verifies against a RETAINED root. Both halves shown (pruning actually
    happened; the receipt survives it anyway), each with its mutant
-   demonstrated failing per QUEUE_PROTOCOL §7.
+   demonstrated failing.
 4. Root history (``get_sth_at``) survives a simulated restart, same as the
    rest of the durable state.
 5. ``/health`` reports the declared posture.
@@ -163,7 +163,7 @@ class TestAgedOutEntryStillVerifies:
         assert svc.verify_sth(retained), "retained historical STH signature must verify"
 
     def test_mutant_no_prune_leaves_cache_hit(self, monkeypatch):
-        """R4: the mutant where pruning silently no-ops (e.g. a knob wired
+        """The mutant where pruning silently does nothing (e.g. a knob wired
         but never invoked). The cache-miss assertion above must FAIL against
         this mutant -- shown here by demonstrating the SAME assertion holds
         both ways depending on whether prune actually ran."""

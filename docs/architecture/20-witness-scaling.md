@@ -183,8 +183,8 @@ were deployed on Ethan's on 2026-11-27, as revision `capsule-witness-00016-h6z` 
   `--max-instances=10`); the live service runs 0 and 20 (`gcloud run services describe`,
   2026-11-27). The live values are what runs; the guide's are a recommendation nobody applied.
   One minimum instance would spare the first request after an idle period that wait, for the
-  cost of one idle instance. Steven decides whether to apply it; the guide is then updated to
-  whatever he chooses, so the two stop drifting.
+  cost of one idle instance. Whether to apply it is open; the guide is then updated to the
+  choice, so the two stop drifting.
 - **maxScale 20:** never approached (hourly peak 8). With one writer at a time, more instances do
   not raise write capacity.
 
