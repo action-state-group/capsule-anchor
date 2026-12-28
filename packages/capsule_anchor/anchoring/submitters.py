@@ -43,7 +43,7 @@ _VALID_ACCUMULATORS = (ACCUMULATOR_NATIVE_MMR, ACCUMULATOR_FOREIGN)
 
 #: A submitter's DECLARED checkpoint wire form -- what ``POST /checkpoints``
 #: dispatches a submission from this ``log_id`` as. ``cose`` (default) is
-#: the [cll-checkpoint-cose-wire] COSE_Sign1 envelope (``checkpoint_cose.py``,
+#: the COSE_Sign1 envelope (``checkpoint_cose.py``,
 #: unchanged). ``json-ed25519`` is the CLL ``CheckpointRecord`` JSON shape
 #: signed with a bare Ed25519 signature (``checkpoint_json.py``) -- for a
 #: submitter whose own pipeline mints that shape directly. This is a

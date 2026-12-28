@@ -35,8 +35,7 @@ def _start_sth_refresh_thread(svc: object, interval_s: float) -> threading.Threa
     the singleton ``signed_tree_heads`` row is written through an atomic
     compare-and-swap on ``(tree_size, timestamp)`` (see
     ``LogStore.put_sth``), so a slower writer can never move the persisted
-    STH backwards in time relative to what a client already observed
-    (see [anchor-instance-count-and-sth-refresh-race]).
+    STH backwards in time relative to what a client already observed.
     """
     def _run() -> None:
         while True:
@@ -175,9 +174,9 @@ def create_app() -> FastAPI:
     # FAIL-CLOSED: the DID this instance publishes at /.well-known/did.json
     # must name the host it is actually served from. There is no safe
     # default -- defaulting to our own domain would make every self-hosted
-    # instance falsely claim to be the operator of anchor.agentactioncapsule.org
-    # (see [anchor-did-from-host]). The `Host` header is never used for this
-    # either: per [O4-endpoint-consolidation-ship] this service answers
+    # instance falsely claim to be the operator of anchor.agentactioncapsule.org.
+    # The `Host` header is never used for this
+    # either: this service answers
     # identically on every hostname that resolves to it, so the DID must
     # come from static config, not the inbound request.
     public_host = os.environ.get("CAPSULE_ANCHOR_PUBLIC_HOST")
@@ -293,7 +292,7 @@ def create_app() -> FastAPI:
     _sth_interval = float(os.environ.get("CAPSULE_ANCHOR_STH_REFRESH_INTERVAL", "60"))
     _start_sth_refresh_thread(_svc, _sth_interval)
 
-    # Entry retention [anchor-retention-posture-and-policy] — ages out the
+    # Entry retention — ages out the
     # submitted_statements receipt cache per CAPSULE_ANCHOR_ENTRY_RETENTION.
     # Default unlimited: entry_retention_seconds() raises on a malformed
     # value (fail-closed, like every other knob in this file) and returns
@@ -306,7 +305,7 @@ def create_app() -> FastAPI:
         )
         _start_retention_prune_thread(_svc, _retention_interval)
 
-    # External public-log rail (Rekor by default) [capsule-anchor-rekor-rail].
+    # External public-log rail (Rekor by default).
     # Off by default (CAPSULE_ANCHOR_PUBLIC_LOG=none); additive to everything
     # above -- existing /checkpoints, /register, and /anchor/anchor receipts
     # are byte-for-byte unaffected when disabled, and Rekor is never called
@@ -401,7 +400,7 @@ def create_app() -> FastAPI:
             "key_id": svc.attestor.key_id,
             "tree_size": tree_size,
             "storage": "postgres" if database_url else "memory",
-            # [anchor-retention-posture-and-policy]: the DECLARED entry-
+            # The DECLARED entry-
             # retention posture -- "unlimited" or "<seconds>s". Read this
             # BEFORE depending on the service: root history (consistency +
             # equivocation detection) is retained forever regardless of this
@@ -421,7 +420,7 @@ def create_app() -> FastAPI:
                 raise  # the database went away between the two reads: 503, not a healthy answer
             except Exception:  # noqa: BLE001, S110
                 pass
-        # [capsule-anchor-rekor-rail] step 4: surfaced only when the rail is
+        # Public-log rail: surfaced only when the rail is
         # enabled. A degraded rail NEVER flips `ok` to false -- the witness's
         # core function (countersigning + the CT log) is unaffected by an
         # external log being unreachable.
@@ -520,7 +519,7 @@ def create_app() -> FastAPI:
         ``id``/``verificationMethod[].id`` are derived from
         ``CAPSULE_ANCHOR_PUBLIC_HOST`` (never hard-coded to our own domain) so
         that a foreign host running this same code serves ITS OWN identity,
-        not ours -- see [anchor-did-from-host].
+        not ours.
         """
         from capsule_anchor.anchoring.router import get_service
         svc = get_service()

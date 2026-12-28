@@ -1,7 +1,7 @@
 """Attach public-log evidence to an ALREADY-SIGNED COSE Receipt's UNPROTECTED
 header only.
 
-[capsule-anchor-rekor-rail] step 5: a checkpoint's COSE Receipt is signed once,
+A checkpoint's COSE Receipt is signed once,
 at registration time (``AnchorerService.build_cose_receipt`` /
 ``witness_checkpoint``), and its bytes are cached verbatim for idempotent
 resubmission (``store.put_statement`` / ``put_checkpoint_record``). A Rekor
@@ -13,7 +13,7 @@ SERVE time, into the receipt's UNPROTECTED header, which the Sig_structure
 never covers (RFC 9052 §4.4: only the protected bstr + payload are signed).
 This keeps the signature valid and the PROTECTED content byte-for-byte
 unchanged for every receipt ever issued -- see the module docstring invariant
-in ``anchoring/service.py`` and [witness-receipt-signed-time-and-grade].
+in ``anchoring/service.py``.
 
 The cached/persisted receipt bytes are NEVER mutated -- this function returns
 a NEW bytes object built from the decoded original; callers augment only the

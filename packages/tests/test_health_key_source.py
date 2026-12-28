@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """``/health`` must report only the signing key's SOURCE SCHEME
-(``"env"`` | ``"file"`` | ``"generated"``), never the key-file PATH
-([countersign-fixsoon-security] item 4, NOTE).
+(``"env"`` | ``"file"`` | ``"generated"``), never the key-file PATH.
 
 ``signing_key.load_signing_key`` returns ``source=f"file:{key_file}"`` for
 the file case -- the raw value a naive ``/health`` handler would leak."""

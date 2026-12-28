@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Runs locally what CI runs on pull requests and main: python.yml on Python
 # 3.11 and 3.12, hostname-lint.yml, neutrality.yml's scanner self-test and
-# dependency check, local-witness.yml (without its /etc/hosts block, which needs sudo),
+# dependency check, the leak lint's scanner tests, local-witness.yml (without its /etc/hosts block, which needs sudo),
 # python.yml's test-postgres job and dco.yml's sign-off check.
 # test-postgres uses CAPSULE_ANCHOR_TEST_DATABASE_URL when set; otherwise it
 # starts a throwaway Postgres from the local initdb/pg_ctl (Homebrew
@@ -56,6 +56,9 @@ done
 # hostname-lint.yml and neutrality.yml's scanner self-test.
 "$tmp/py3.12/bin/python" .github/hostname_lint.py .
 "$tmp/py3.12/bin/python" .github/neutrality_scan.py --self-test
+# python.yml's leak lint scanner tests. The lint itself runs in leak-lint.yml,
+# with its term list from a secret.
+"$tmp/py3.12/bin/python" -m pytest -q .github/test_leak_lint.py
 
 # neutrality.yml dependency check, judged with this tree's own allowlist
 # (--permit head) and the merge base's list; before the list existed, its own.

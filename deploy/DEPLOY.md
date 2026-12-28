@@ -7,7 +7,7 @@
 | `CAPSULE_ANCHOR_SIGNING_KEY` | Secret Manager | Hex-encoded Ed25519 seed. **Required** — startup fails without it (see [Key Management](KEY-MANAGEMENT.md)). |
 | `CAPSULE_ANCHOR_SIGNING_KEY_FILE` | Mounted secret file | Alt: path to PEM/seed file. |
 | `CAPSULE_ANCHOR_DATABASE_URL` | Secret Manager | Postgres connection URL. **Required** — startup fails without it. |
-| `CAPSULE_ANCHOR_PUBLIC_HOST` | env | Hostname this instance is served from (e.g. `witness.agentactioncapsule.org`). **Required** — startup fails without it. Becomes the `did:web:<host>` identity at `/.well-known/did.json`; never defaults to our domain (see [anchor-did-from-host]). |
+| `CAPSULE_ANCHOR_PUBLIC_HOST` | env | Hostname this instance is served from (e.g. `witness.agentactioncapsule.org`). **Required** — startup fails without it. Becomes the `did:web:<host>` identity at `/.well-known/did.json`; never defaults to our domain. |
 | `CAPSULE_ANCHOR_OPERATOR` | env | Optional self-declared operator string, published as `did.json`'s `operator` field. Absent unless set — never our brand by default. |
 | `CAPSULE_ANCHOR_HOST` / `CAPSULE_ANCHOR_PORT` | env | Bind address (default `0.0.0.0:8000`). |
 | `CAPSULE_ANCHOR_TSA_ENABLED` | env | Set to `1` to enable RFC 3161 TSA timestamps (opt-in). |
@@ -100,7 +100,7 @@ CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY=capsule-anchor-receipt-mldsa65-key:latest,\
 CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY=capsule-anchor-receipt-mldsa87-key:latest
 ```
 
-**[anchor-did-from-host]: `CAPSULE_ANCHOR_PUBLIC_HOST` is now required** — the service fails
+**`CAPSULE_ANCHOR_PUBLIC_HOST` is now required** — the service fails
 closed at startup without it (no default to our domain). Any revision deployed after this change
 lands MUST set it, or the service will crash-loop.
 
@@ -283,7 +283,7 @@ With Postgres as the backing store, multiple Cloud Run instances are safe:
   is written through an atomic `(tree_size, timestamp)` compare-and-swap
   (`LogStore.put_sth`), so a slower writer can never move the persisted STH backwards relative to
   what a client already observed — verified under real multi-process concurrency in
-  `packages/tests/test_sth_refresh_race.py` ([anchor-instance-count-and-sth-refresh-race]).
+  `packages/tests/test_sth_refresh_race.py`.
 - **Rate limiter**: `_SlidingWindowLimiter` is per-process. For cluster-wide rate limiting, add
   Cloud Armor (`--security-policy`) in front of the Cloud Run service.
 - **Recommended minimum HA config**:

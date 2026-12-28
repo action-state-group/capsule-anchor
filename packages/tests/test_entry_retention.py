@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Entry-retention tests [anchor-retention-posture-and-policy].
+"""Entry-retention tests.
 
 Covers:
 1. Config parsing (``CAPSULE_ANCHOR_ENTRY_RETENTION``) -- unlimited default,

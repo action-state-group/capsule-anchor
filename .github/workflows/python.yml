@@ -30,6 +30,9 @@ jobs:
       - name: ruff
         run: python -m ruff check .
 
+      - name: leak lint scanner tests
+        run: python -m pytest -q .github/test_leak_lint.py
+
       - name: pytest
         run: python -m pytest -q
 

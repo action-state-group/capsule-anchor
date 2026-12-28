@@ -9,7 +9,7 @@ draft-mih-scitt-checkpointed-local-log) checkpoint witness: a SEPARATE,
 stricter surface from the ``mmr-checkpoint`` artifact_type recognition on
 ``/transparency/register-statement`` (see ``test_checkpoint_witness.py``).
 
-Since the [cll-checkpoint-cose-wire] wire alignment (rider 1, 2026-08-27)
+Since the wire alignment (rider 1, 2026-08-27)
 this surface accepts a COSE_Sign1 statement (RFC 8949 canonical CBOR claims,
 content type ``application/cll-checkpoint+cbor``) -- NOT JSON. This file
 builds those COSE statements from scratch with ``scitt_cose`` + ``cbor2`` +
@@ -24,10 +24,9 @@ This surface:
   * independently verifies the checkpoint's own COSE_Sign1 signature
     server-side before ever counter-signing -- 401 on failure, never
     appended/counter-signed;
-  * is CHECKPOINT-AWARE (stage 2, [capsule-anchor-checkpoint-aware-witness]):
+  * is CHECKPOINT-AWARE (stage 2):
     inclusion verified under the accepted witness key, the receipt signs the
-    log root plus a signed `iat` + `grade`
-    ([witness-receipt-signed-time-and-grade]). A checkpoint WITHOUT a
+    log root plus a signed `iat` + `grade`. A checkpoint WITHOUT a
     `consistency_proof` claim is still accepted unconditionally (graded
     `registered`, or `first-seen` for an unknown `log_id`) -- this file's own
     per-log_id-state tests below cover that. A checkpoint WITH a
@@ -272,7 +271,7 @@ def _post_checkpoint(client: TestClient, cose_bytes: bytes) -> tuple[int, dict]:
 
 def _receipt_protected_header(receipt_b64: str) -> dict:
     """Decode a base64 COSE Receipt and return its PROTECTED header map --
-    the [witness-receipt-signed-time-and-grade] tests use this to prove
+    the signed-time-and-grade tests use this to prove
     ``iat``/``grade`` are inside the SIGNED bytes, not just the response body."""
     receipt = base64.b64decode(receipt_b64)
     protected_bstr = cbor2.loads(receipt).value[0]
@@ -298,7 +297,7 @@ def test_checkpoint_accepted_returns_stamp(client, key):
 
 
 def test_checkpoint_receipt_signs_witness_iat(client, key):
-    """[witness-receipt-signed-time-and-grade]: the receipt's PROTECTED
+    """The receipt's PROTECTED
     header now carries the witness's own registration clock (`iat`, CWT
     claims label 15 -> claim 6), so it is covered by the signature -- not
     just present in the unsigned response body."""
@@ -619,7 +618,7 @@ def test_legacy_v1_checkpoint_route_no_longer_exists(client, key):
 
 # --- enrolled submitter allowlist (submitters.py) -----------------------------
 #
-# [witness-enroll-trace-registry-key]: /checkpoints was fully open (any
+# /checkpoints was fully open (any
 # self-asserted `kid` is trusted, for any `log_id`) before this allowlist
 # existed -- see every test above, none of which enroll a log_id and all of
 # which keep passing unmodified (proving non-enrolled log_ids stay open).
@@ -703,7 +702,7 @@ def test_real_shipped_config_enrolls_trace_registry_with_foreign_grade():
 
 
 def test_enrolled_submission_signed_by_pinned_key_accepted_with_grade(client, agentrust_key):
-    """iss contains a "/" ([witness-enroll-trace-registry-key] item 1) and
+    """iss contains a "/" and
     the subject pattern `<iss>#<log_size>` -- both flow through unchanged;
     this is the honest, correctly-signed enrolled submission."""
     _enroll(client, log_id=_TRACE_REGISTRY_LOG_ID, pubkey=agentrust_key.public_key().public_bytes_raw())
@@ -836,7 +835,7 @@ def test_per_submitter_rate_limit_429_independent_of_global_limiter(client, agen
 
 # --- read-back-by-log_id + equivocation flag (GET /checkpoints/{log_id}) -----
 #
-# [witness-checkpoint-read-surface]: POST /checkpoints alone gives a watcher
+# POST /checkpoints alone gives a watcher
 # no way to ask "what's the last checkpoint you witnessed for log_id X?" --
 # these cover the queryable read-back surface and its equivocation flag
 # (loud-surface detection of two DIFFERENT roots at the SAME position; see
@@ -869,7 +868,7 @@ def test_readback_returns_last_checkpoint_claims_and_receipt(client, key):
 
 
 def test_readback_reflects_enrolled_submitters_grade(client, agentrust_key):
-    """log_id with a "/" ([witness-enroll-trace-registry-key]) round-trips
+    """log_id with a "/" round-trips
     through the :path route converter, and the countersign grade -- only
     ever returned on the original POST response before this task -- is now
     queryable later too (deliverable 1: bytes/claims AND grade)."""

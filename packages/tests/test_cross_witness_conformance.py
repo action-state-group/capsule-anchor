@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for `capsule_anchor.cross_witness_conformance` -- the checker built
-ahead of AgenTrust's trace-registry publishing its first real CLL checkpoint
-(see `[trace-registry-first-checkpoint-conformance]`).
+ahead of AgenTrust's trace-registry publishing its first real CLL checkpoint.
 
 Checkpoint construction here deliberately mirrors
 `test_checkpoints_and_register_witness_host.py`'s `_checkpoint_cose` helper
@@ -470,7 +469,7 @@ _LIVE_CHECKPOINT_1 = json.dumps(
 def test_step3_live_checkpoint_1_conformance_pass():
     """Runs check_checkpoint_wire against the REAL bytes trace-registry/v1
     published as checkpoint 1, through the real shipped allowlist config --
-    items (1)+(2) of [trace-registry-first-checkpoint-conformance], now
+    the wire and grade checks, now
     actually fireable since their first real checkpoint exists."""
     report = check_checkpoint_wire(_LIVE_CHECKPOINT_1)  # all defaults: real config, real expected log_id/grade
     assert not report.has_failure, report.render()

@@ -27,7 +27,7 @@ All backends implement the same interface:
   get_public_log_receipts_since / get_public_log_receipt_covering / put_public_log_failure
   close
 
-Retention (see [anchor-retention-posture-and-policy]): ``put_sth`` persists every
+Retention: ``put_sth`` persists every
 signed root into an indefinitely-retained HISTORY (``get_sth_at``), independent of
 ``CAPSULE_ANCHOR_ENTRY_RETENTION``. That knob governs only
 ``prune_statements_older_than`` -- the ``submitted_statements`` receipt CACHE (the
@@ -167,7 +167,7 @@ class InMemoryLogStore:
         # a second signer racing to the same tree_size produces an
         # equally-valid but redundant STH, so there is nothing to compare).
         self._sth_history: dict[int, str] = {}
-        # [capsule-anchor-rekor-rail]: (backend, sth_tree_size, sth_root_hash) ->
+        # (backend, sth_tree_size, sth_root_hash) ->
         # receipt dict, one row per external-public-log publication.
         self._public_log_receipts: dict[tuple[str, int, str], dict] = {}
         # Append-only publish-failure audit trail: (backend, occurred_at, error).
@@ -483,7 +483,7 @@ class InMemoryLogStore:
         stores below enforce this atomically in the UPSERT's WHERE clause,
         which is what actually closes the race (a Python-level read-compare-
         write here would not, since another writer could commit between the
-        read and the write). See [anchor-instance-count-and-sth-refresh-race].
+        read and the write).
         """
         key = (tree_size, timestamp)
         self._sth_history.setdefault(tree_size, sth_json)
@@ -687,7 +687,7 @@ class SqliteLogStore:
                 )
                 """
             )
-            # Migration for a table created before [anchor-instance-count-and-sth-refresh-race]:
+            # Migration for a table created before the STH compare-and-set:
             # the CREATE TABLE above is a no-op against an already-existing
             # 2-column table, so backfill the CAS columns explicitly. SQLite's
             # ALTER TABLE ADD COLUMN has no IF NOT EXISTS modifier (unlike
@@ -704,7 +704,7 @@ class SqliteLogStore:
                 self._conn.execute(
                     "ALTER TABLE signed_tree_heads ADD COLUMN ts_epoch_us INTEGER"
                 )
-            # [anchor-retention-posture-and-policy]: indefinitely-retained root
+            # Indefinitely-retained root
             # HISTORY, independent of the singleton "latest" row above and of
             # CAPSULE_ANCHOR_ENTRY_RETENTION. One row per tree_size an STH was
             # ever signed at; only ever INSERTed, never UPDATEd or DELETEd --
@@ -766,7 +766,7 @@ class SqliteLogStore:
                 """
             )
             # Migration for a table created before
-            # [capsule-anchor-checkpoint-aware-witness] (stage 2): backfill
+            # Stage 2: backfill
             # the continuity-grade column the same way the STH table's CAS
             # columns were backfilled above -- SQLite's ALTER TABLE ADD
             # COLUMN has no IF NOT EXISTS, so check PRAGMA table_info first.
@@ -828,7 +828,7 @@ class SqliteLogStore:
                 "CREATE INDEX IF NOT EXISTS idx_checkpoint_equivocations_log_id "
                 "ON checkpoint_equivocations(log_id)"
             )
-            # [capsule-anchor-rekor-rail]: one row per STH published to an
+            # One row per STH published to an
             # external public log (Sigstore Rekor by default). Idempotent on
             # (backend, sth_tree_size, sth_root_hash) -- at most one
             # publication per tree_size per backend.
@@ -1769,7 +1769,7 @@ class PostgresLogStore:
                     ts_epoch_us BIGINT NOT NULL
                 )
             """)
-            # Migration for a table created before [anchor-instance-count-and-sth-refresh-race]:
+            # Migration for a table created before the STH compare-and-set:
             # see the matching comment on SqliteLogStore._init_schema.
             self._conn.execute(
                 "ALTER TABLE signed_tree_heads ADD COLUMN IF NOT EXISTS tree_size BIGINT"
@@ -1777,7 +1777,7 @@ class PostgresLogStore:
             self._conn.execute(
                 "ALTER TABLE signed_tree_heads ADD COLUMN IF NOT EXISTS ts_epoch_us BIGINT"
             )
-            # [anchor-retention-posture-and-policy]: indefinitely-retained root
+            # Indefinitely-retained root
             # HISTORY -- see the matching comment on SqliteLogStore._init_schema.
             self._conn.execute("""
                 CREATE TABLE IF NOT EXISTS signed_tree_head_history (
@@ -1824,7 +1824,7 @@ class PostgresLogStore:
                 )
             """)
             # Migration for a table created before
-            # [capsule-anchor-checkpoint-aware-witness] (stage 2): backfill
+            # Stage 2: backfill
             # the continuity-grade column -- NULL on a legacy/registered-only
             # row is the correct value (see put_checkpoint_record).
             self._conn.execute(
@@ -1871,7 +1871,7 @@ class PostgresLogStore:
                 "CREATE INDEX IF NOT EXISTS idx_checkpoint_equivocations_log_id "
                 "ON checkpoint_equivocations(log_id)"
             )
-            # [capsule-anchor-rekor-rail]: see SqliteLogStore._init_schema for
+            # See SqliteLogStore._init_schema for
             # the matching comment -- idempotent on (backend, sth_tree_size,
             # sth_root_hash).
             self._conn.execute("""

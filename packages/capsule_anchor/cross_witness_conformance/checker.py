@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Conformance checks for [trace-registry-first-checkpoint-conformance].
+"""Conformance checks for an external submitter's first checkpoint.
 
 Built AHEAD of the trigger event (AgenTrust's trace-registry publishing its
 first real CLL checkpoint to witness.agentactioncapsule.org) so the checks
