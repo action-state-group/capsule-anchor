@@ -27,13 +27,14 @@ The ten-minute first touch. Seal capsules and verify them offline, with zero
 external services:
 
 ```python
-from capsule_emit import emit
+from capsule_evidence import seal
 
-cap = emit(action="submit_order", operator="acme-co", ..., anchor=False)
+payload = {"order_id": "A-1001"}
+cap = seal(payload, action="submit_order", operator="acme-co", witness=False)
 ```
 
-`anchor=False` (or `CAPSULE_ANCHOR=false` in adapter/env config) writes a
-structured, content-addressed record to your local ledger file and nothing else. Verification
+`witness=False` (or `CAPSULE_WITNESS=off`) sends nothing over the network: it writes a
+structured, content-addressed record to your local ledger file, with its signing key beside it. Verification
 reads the ledger offline and reports the record as **self-attested / not
 anchored** — that is the honest label, not a placeholder for something better; it
 means exactly what it says. No `capsule-anchor` instance is involved at this rung.

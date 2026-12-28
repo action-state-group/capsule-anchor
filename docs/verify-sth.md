@@ -41,7 +41,9 @@ whitespace (separators `,` and `:`):
 - `tree_size` is the response's integer, written in decimal without quotes.
 - `timestamp` is the response's `timestamp` with its trailing `Z` replaced by `+00:00`. The
   digits are unchanged: the fraction has as many digits as the response shows, and a time on a
-  whole second has no fraction in either form.
+  whole second has no fraction in either form. A witness that returns `signed_timestamp` gives
+  this string there; it is not signed itself, and it is absent from a witness running an
+  earlier release (and from the golden), where you rewrite `timestamp` as above.
 
 For the response above, the signed bytes are exactly:
 

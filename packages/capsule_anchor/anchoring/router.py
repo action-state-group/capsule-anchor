@@ -38,7 +38,7 @@ Endpoints:
                                            NEVER called by any default client path.
 
   --- Legacy routes (kept for existing callers registered against anchor.aac) ---
-  POST /anchor/anchor                 -> countersign a root + append to log
+  POST /anchor/anchor                 -> sign a root + append to log
   GET  /anchor/countersigned-root     -> fetch a stored CountersignedRoot
   GET  /anchor/transparency-log       -> append-only log feed (for monitors),
                                          paged: at most 1000 entries per response,
@@ -68,7 +68,7 @@ Endpoints:
                                            proof + Receipt (200 present / 404 absent)
 
   --- CT monitor routes (Phase 4) ---
-  GET  /anchor/sth                    -> current Signed Tree Head (RFC6962)
+  GET  /anchor/sth                    -> current signed tree head (docs/verify-sth.md)
   GET  /anchor/inclusion-proof-ct     -> CT inclusion proof for a log entry
   GET  /anchor/consistency-proof      -> RFC6962 consistency proof between sizes
   GET  /anchor/authority-pubkey       -> authority public key (out-of-band pin)
@@ -746,7 +746,11 @@ def get_router() -> APIRouter:
 
     @router.get("/sth", response_model=SignedTreeHead)
     def sth() -> SignedTreeHead:
-        """Current RFC6962 Signed Tree Head.
+        """Current signed tree head of the RFC 6962 tree.
+
+        Ed25519 over sorted, compact JSON of ``root_hash``, ``timestamp`` (given
+        as ``signed_timestamp``) and ``tree_size``; not the RFC 6962
+        ``TreeHeadSignature`` structure (docs/verify-sth.md).
 
         Returns 503 when the log is empty (no STH can be produced yet).
         """

@@ -50,7 +50,7 @@ import cbor2
 from cll.checkpoint.core import height_at
 from cll.checkpoint.core import peaks as _mmr_peaks
 from cll.checkpoint.core import verify_consistency as _verify_consistency_sha256
-from pydantic import BaseModel
+from pydantic import BaseModel, computed_field
 from scitt_cose.statement import CWT_SUB, HDR_CWT_CLAIMS
 
 from capsule_anchor.attestation.service import AttestorService
@@ -932,7 +932,7 @@ def ct_leaf_hash(entry: TransparencyLogEntry) -> str:
 
 
 def sth_payload(tree_size: int, root_hash: str, timestamp: datetime) -> bytes:
-    """Canonical bytes the authority signs for a Signed Tree Head (RFC6962).
+    """Canonical bytes the authority signs for a signed tree head of the RFC 6962 tree.
 
     Exported so a monitor reconstructs exactly what was signed and verifies the
     STH signature against the authority public key.
@@ -1122,7 +1122,7 @@ def sth_rules() -> dict:
         ),
         "timestamp_form": (
             "the signed bytes carry the timestamp ending in \"+00:00\" where the /anchor/sth JSON shows "
-            "\"Z\"; the digits are the same"
+            "\"Z\"; the digits are the same, and signed_timestamp gives the signed string"
         ),
         "signing_input_example": (
             '{"root_hash":"cc032fb27a3c3023c8a21bad72228983aec352153a0dea9d727f9c3542a5aabd",'
@@ -1139,7 +1139,8 @@ def sth_rules() -> dict:
 
 
 class SignedTreeHead(BaseModel):
-    """RFC6962 Signed Tree Head over the CT log of transparency-log entries.
+    """Signed tree head over the CT log of transparency-log entries (not the
+    RFC 6962 ``TreeHeadSignature`` structure; see docs/verify-sth.md).
 
     ``tree_size`` leaves hash (under RFC6962 domain separation) to ``root_hash``;
     ``signature`` is the authority's signature over ``sth_payload(...)``. A
@@ -1150,6 +1151,13 @@ class SignedTreeHead(BaseModel):
     root_hash: str
     timestamp: datetime
     signature: Signature
+
+    @computed_field
+    @property
+    def signed_timestamp(self) -> str:
+        """``timestamp`` as ``sth_payload`` signs it: the JSON shows it with "Z",
+        the signed bytes end in "+00:00" (capsule-anchor#144)."""
+        return self.timestamp.isoformat()
 
 
 class InclusionProof(BaseModel):
