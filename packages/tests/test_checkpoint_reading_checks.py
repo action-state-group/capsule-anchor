@@ -139,16 +139,17 @@ def test_key_order_is_registered_without_continuity_and_moves_no_state(monkeypat
     body = resp.json()
     assert _continuity(body) is None
     assert body["continuity_grade"] == "registered"
-    assert body["continuity_reason"] == "claims out of order"
     # No state was taken from it: the next one in order is the log's first.
     after = _post(client, _statement(key, "log-o", _GOOD))
     assert after.json()["continuity_grade"] == "first-seen"
     assert _continuity(after.json())[0] == 0
     again = _post(client, _statement(key, "log-o", out_of_order))
-    assert again.json()["continuity_reason"] == "claims out of order"
+    first_reason = "claims out of order, or no consistency_proof for a log already held"
+    assert body["continuity_reason"] == first_reason
+    assert again.json()["continuity_reason"] == first_reason
     get_service().checkpoint_checks = "count"
     later = _post(client, _statement(key, "log-o", out_of_order))
-    assert later.json()["continuity_reason"] == "claims out of order"
+    assert later.json()["continuity_reason"] == first_reason
 
 
 @pytest.mark.parametrize(("path", "status"), [("/checkpoints", 200), ("/entries", 201)])
@@ -260,3 +261,29 @@ def test_entries_says_it_asserts_no_continuity(monkeypatch):
 def test_an_unknown_setting_stops_the_start(monkeypatch):
     with pytest.raises(RuntimeError, match="CAPSULE_ANCHOR_CHECKPOINT_CHECKS"):
         _client(monkeypatch, "warn")
+
+
+@pytest.mark.parametrize("setting", ["count", "refuse"])
+def test_a_restart_without_a_proof_names_the_proof(monkeypatch, setting):
+    monkeypatch.setenv("CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF", "warn")
+    client = _client(monkeypatch, setting)
+    key = Ed25519PrivateKey.generate()
+    assert _post(client, _statement(key, "log-x", _GOOD, subject="log-x")).status_code == 200
+    restart = _claims(commitment=cbor2.dumps([b"\x22" * 32], canonical=True))
+    ordered = _post(client, _statement(key, "log-x", _enc(restart), subject="log-x"))
+    assert ordered.json()["continuity_grade"] == "registered", ordered.content
+    assert ordered.json()["continuity_reason"] == "no consistency_proof"
+    unordered = _post(client, _statement(key, "log-x", cbor2.dumps(restart), subject="log-x"))
+    assert unordered.json()["continuity_reason"] == (
+        "claims out of order, or no consistency_proof for a log already held"
+    )
+
+
+def test_key_order_on_a_log_that_did_not_grow(monkeypatch):
+    client = _client(monkeypatch, "refuse")
+    key = Ed25519PrivateKey.generate()
+    assert _post(client, _statement(key, "log-n", _GOOD, subject="log-n")).status_code == 200
+    same = _claims(prev_size=1, prev_commitment=cbor2.dumps([_PEAK], canonical=True))
+    resp = _post(client, _statement(key, "log-n", cbor2.dumps(same), subject="log-n"))
+    assert resp.status_code == 200, resp.content
+    assert resp.json()["continuity_reason"] == "claims out of order"

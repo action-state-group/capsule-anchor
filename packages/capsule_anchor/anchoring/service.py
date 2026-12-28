@@ -2676,13 +2676,21 @@ class AnchorerService:
         if result.continuity_grade == CONTINUITY_GRADE_REGISTERED:
             from .checkpoint_cose import _claim_checks
 
+            # Without a proof at prev_size 0, a log the witness already held restarted (the
+            # proof policy let it through) or, under refuse, key order lowered a first
+            # checkpoint. The registration does not record which, so that answer names both.
+            restart_possible = claims.get("consistency_proof") is None and prev_size == 0 and size != 0
             if _claim_checks(payload, claims.get("issued_at"))[1]:
+                if restart_possible:
+                    return "claims out of order, or no consistency_proof for a log already held"
                 return "claims out of order"
             statement_id, sig_digest = checkpoint_statement_ids(cose_bytes)
             prior = self._store.get_checkpoint_statement(statement_id)
             # A second registration of one Sig_structure is a copy signed again.
             if prior and len(self._store.get_checkpoint_statements_by_digest(prior["log_id"], sig_digest)) > 1:
                 return "a checkpoint signed again carries no assertion"
+            if restart_possible:
+                return "no consistency_proof"
         return "the witness holds no earlier checkpoint that this one was checked against"
 
     def checkpoint_resubmission(self, cose_bytes: bytes) -> StatementRegistration | None:
