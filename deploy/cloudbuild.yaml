@@ -5,7 +5,7 @@
 #
 # Usage:
 #   gcloud builds submit --config deploy/cloudbuild.yaml \
-#     --substitutions=_REGION=us-central1,_REGISTRY=us-central1-docker.pkg.dev/PROJECT_ID/anchor,_SIGNING_KEY_SECRET=capsule-anchor-signing-key,_GIT_SHA=$(test -z "$(git status --porcelain)" && git rev-parse --short=12 HEAD)
+#     --substitutions=_REGION=us-central1,_REGISTRY=us-central1-docker.pkg.dev/PROJECT_ID/anchor,_SIGNING_KEY_SECRET=capsule-anchor-signing-key,_GIT_SHA=$(s=$(git status --porcelain --untracked-files=all) && test -z "$s" && git rev-parse --short=12 HEAD)
 #
 # Deploys to the existing hosted service (_SERVICE, default capsule-witness) and keeps its other env vars
 # and secret mounts. A NEW service must first get CAPSULE_ANCHOR_PUBLIC_HOST (the app refuses to start
@@ -51,23 +51,29 @@ steps:
       - Dockerfile
       - "-t"
       - "${_REGISTRY}/${_SERVICE}:${_TAG}"
-      # Deployed by this tag, this build's own: another build can move _TAG before the deploy step.
-      - "-t"
-      - "${_REGISTRY}/${_SERVICE}:${BUILD_ID}"
       - "."
 
   - id: push
     name: gcr.io/cloud-builders/docker
-    args: ["push", "--all-tags", "${_REGISTRY}/${_SERVICE}"]
+    entrypoint: bash
+    # The digest of what was just pushed is what gets deployed: another build can move _TAG meanwhile.
+    args:
+      - "-c"
+      - |
+        set -e
+        docker push "${_REGISTRY}/${_SERVICE}:${_TAG}"
+        docker inspect --format='{{index .RepoDigests 0}}' "${_REGISTRY}/${_SERVICE}:${_TAG}" > /workspace/image
 
   - id: deploy
     name: gcr.io/google.com/cloudsdktool/cloud-sdk
-    entrypoint: gcloud
+    entrypoint: bash
     args:
+      - "-c"
+      - 'exec gcloud "$$@" "--image=$$(cat /workspace/image)"'
+      - gcloud
       - run
       - deploy
       - "${_SERVICE}"
-      - "--image=${_REGISTRY}/${_SERVICE}:${BUILD_ID}"
       - "--region=${_REGION}"
       - "--platform=managed"
       - "--port=8000"

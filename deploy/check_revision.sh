@@ -22,6 +22,8 @@ REF="${1:-origin/main}"
 # Fetched by name, so that a local branch or a tag since deleted cannot stand in.
 ref="refs/heads/main"
 [[ $# -eq 0 ]] || ref="refs/tags/$1"
+# A name, never a refspec that could write a local ref.
+git check-ref-format "${ref}" || { echo "not a tag name: ${1:-}" >&2; exit 2; }
 git fetch --quiet --no-tags origin "${ref}" || { echo "origin has no ${ref}" >&2; exit 2; }
 EXPECTED=$(git rev-parse --verify --quiet 'FETCH_HEAD^{commit}') || { echo "${ref} is not a commit" >&2; exit 2; }
 EXPECTED=${EXPECTED:0:12}

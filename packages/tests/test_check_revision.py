@@ -104,3 +104,10 @@ def test_only_a_tag_origin_still_has_counts(repo):
     check.git(check.clone, "fetch", "-q", "--tags", "origin")
     check.git(check.origin, "tag", "-d", "v1")
     assert check([["r1", 100, old]], "v1").returncode == 2
+
+
+def test_a_refspec_is_not_a_tag_name(repo):
+    check, old, _ = repo
+    result = check([["r1", 100, old]], "v1:refs/heads/written")
+    assert result.returncode == 2 and "not a tag name" in result.stderr
+    assert "written" not in check.git(check.clone, "branch", "--list")

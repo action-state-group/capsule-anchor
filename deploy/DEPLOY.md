@@ -87,7 +87,7 @@ python3 -c "import os; print(os.urandom(32).hex())" | \
 # 2. Deploy with Cloud SQL + secrets
 gcloud run deploy capsule-witness \
   --source . \
-  --update-labels=git-sha=$(test -z "$(git status --porcelain)" && git rev-parse --short=12 HEAD) \
+  --update-labels=git-sha=$(s=$(git status --porcelain --untracked-files=all) && test -z "$s" && git rev-parse --short=12 HEAD) \
   --project=PROJECT_ID \
   --region=us-central1 \
   --port=8000 \
@@ -197,7 +197,7 @@ are codebase/infra identifiers, not the service name. Only the Cloud Run **servi
 # Deploy the service from this repo checkout (current main):
 gcloud run deploy capsule-witness \
   --source . --project=PROJECT_ID --region=us-central1 --port=8000 --allow-unauthenticated \
-  --update-labels=git-sha=$(test -z "$(git status --porcelain)" && git rev-parse --short=12 HEAD) \
+  --update-labels=git-sha=$(s=$(git status --porcelain --untracked-files=all) && test -z "$s" && git rev-parse --short=12 HEAD) \
   --add-cloudsql-instances=PROJECT_ID:us-central1:capsule-anchor-pg \
   --update-env-vars=CAPSULE_ANCHOR_PUBLIC_HOST=witness.agentactioncapsule.org,CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF=enforce,CAPSULE_ANCHOR_PUBLIC_LOG=rekor \
   --update-secrets=CAPSULE_ANCHOR_SIGNING_KEY=capsule-anchor-signing-key:latest,CAPSULE_ANCHOR_DATABASE_URL=capsule-anchor-database-url:latest,CAPSULE_ANCHOR_RECEIPT_MLDSA65_KEY=capsule-anchor-receipt-mldsa65-key:latest,CAPSULE_ANCHOR_RECEIPT_MLDSA87_KEY=capsule-anchor-receipt-mldsa87-key:latest
@@ -310,7 +310,7 @@ GCP KMS path, and historical-receipt verification.
 
 ```bash
 gcloud builds submit --config deploy/cloudbuild.yaml \
-  --substitutions=_REGION=us-central1,_REGISTRY=us-central1-docker.pkg.dev/PROJECT_ID/anchor,_SIGNING_KEY_SECRET=capsule-anchor-signing-key,_GIT_SHA=$(test -z "$(git status --porcelain)" && git rev-parse --short=12 HEAD) \
+  --substitutions=_REGION=us-central1,_REGISTRY=us-central1-docker.pkg.dev/PROJECT_ID/anchor,_SIGNING_KEY_SECRET=capsule-anchor-signing-key,_GIT_SHA=$(s=$(git status --porcelain --untracked-files=all) && test -z "$s" && git rev-parse --short=12 HEAD) \
   --project=PROJECT_ID
 ```
 
