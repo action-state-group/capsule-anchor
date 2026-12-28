@@ -84,13 +84,16 @@ def test_digests_and_signatures_are_checked():
         ("created_at", "2026-01-01X00:00:00Z", "cannot be read"),
         ("alg", "none", "not an Ed25519"),
         ("key_id", "0" * 16, "another key"),
-        ("signature", "zz", "does not verify"),
+        ("signature", "zz", "64 bytes of hex"),
     ],
 )
 def test_each_signature_field_is_checked(field, value, fault):
     rows, _ = _rows(2)
     sig = {**json.loads(rows[1][5]), field: value}
-    assert fault in verify_restore.check([rows[0], _with(rows[1], 5, json.dumps(sig))], public_key=_public_key())
+    changed = [rows[0], _with(rows[1], 5, json.dumps(sig))]
+    assert fault in verify_restore.check(changed, public_key=_public_key())
+    # Without a key only the key_id cannot be judged.
+    assert (verify_restore.check(changed) is None) == (field == "key_id")
 
 
 def test_a_given_host_wins_over_hostaddr(monkeypatch):

@@ -53,19 +53,24 @@ def read_entry(row: tuple) -> TransparencyLogEntry:
     )
 
 
-def signature_fault(sig: Signature, payload: bytes, public_key) -> str | None:
-    """Why ``sig`` is not this key's signature of ``payload``, or ``None``."""
+def signature_fault(sig: Signature, payload: bytes, public_key=None) -> str | None:
+    """Why ``sig`` is not an Ed25519 signature, or with ``public_key`` not that key's
+    signature of ``payload``; ``None`` otherwise."""
+    if sig.alg != "ed25519":
+        return "is not an Ed25519 signature"
+    if not re.fullmatch(r"[0-9a-f]{128}", sig.signature):
+        return "is not 64 bytes of hex"
+    if public_key is None:
+        return None
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-    if sig.alg != "ed25519":
-        return "is not an Ed25519 signature"
     raw_key = public_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
     if sig.key_id != hashlib.sha256(raw_key).hexdigest()[:16]:
         return "names another key"
     try:
         public_key.verify(bytes.fromhex(sig.signature), payload)
-    except (InvalidSignature, ValueError):
+    except InvalidSignature:
         return "does not verify"
     return None
 
@@ -87,10 +92,9 @@ def check(rows: list[tuple], expect_size: int | None = None, expect_root: str | 
         if entry.prev_log_hash != head:
             return f"hash chain broken at log_index {expected}"
         payload = tree_head_payload(entry.log_index, entry.payload_hash, entry.prev_log_hash)
-        if public_key is not None:
-            fault = signature_fault(entry.log_signature, payload, public_key)
-            if fault:
-                return f"log_signature at log_index {expected} {fault}"
+        fault = signature_fault(entry.log_signature, payload, public_key)
+        if fault:
+            return f"log_signature at log_index {expected} {fault}"
         head = hashlib.sha256(payload).hexdigest()
         leaves.append(ct_leaf_hash(entry))
     if expect_size is not None:
