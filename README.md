@@ -692,7 +692,8 @@ index for Signed Statements.
 
 **A Signed Statement's embedded payload is stored detached by default.**
 `/transparency/register-statement` accepts any COSE_Sign1 up to 64 KB, within the
-length limits above, and does not verify its signature. When the statement's protected header carries a CWT
+length limits above, and does not verify its signature (a CLL checkpoint or a bare Producer Envelope is checked
+under `CAPSULE_ANCHOR_REGISTER_CHECKS`, see OPERATOR_GUIDE.md). When the statement's protected header carries a CWT
 `sub`, the service indexes it under that subject and keeps, of its payload
 (`anchoring/payload_policy.py`):
 

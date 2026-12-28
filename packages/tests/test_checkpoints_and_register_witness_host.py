@@ -1442,8 +1442,50 @@ def test_count_is_the_default_and_registers(monkeypatch, statement, code, status
 def test_refuse_writes_nothing(monkeypatch, statement, code, status):
     client = _checks_client(monkeypatch, "refuse")
     body = statement()
+    before = get_service().log_size()
     assert _register_statement(client, body).status_code == status
     assert _register_statement(client, body).status_code == status
+    assert get_service().log_size() == before
+
+
+@pytest.mark.parametrize("setting", ["count", "refuse"])
+def test_a_good_checkpoint_passes_and_a_wrong_key_header_does_not(monkeypatch, key, setting):
+    client = _checks_client(monkeypatch, setting)
+    good = _checkpoint_cose(key, log_id="good-log", mmr_size=1, subject="good-log")
+    assert _register_statement(client, good).status_code == 200
+    assert get_service().register_checks_tally == {}
+    other = _checkpoint_cose(key, log_id="good-log", mmr_size=3, subject="good-log")
+    response = client.post(
+        _REGISTER_URL,
+        json={"signed_statement_b64": base64.b64encode(other).decode()},
+        headers={"Checkpoint-Key": "not-a-key"},
+    )
+    assert response.status_code == (200 if setting == "count" else 400)
+
+
+@pytest.mark.parametrize("setting,status", [("count", 200), ("refuse", 403)])
+def test_another_key_for_a_held_log_id(monkeypatch, key, setting, status):
+    client = _checks_client(monkeypatch, setting)
+    first = _checkpoint_cose(key, log_id="held-log", mmr_size=1, subject="held-log")
+    assert _post_checkpoint(client, first)[0] == 200
+    other = _checkpoint_cose(Ed25519PrivateKey.generate(), log_id="held-log", mmr_size=3, subject="held-log")
+    assert _register_statement(client, other).status_code == status
+    assert get_service().register_checks_tally == ({"log-key": 1} if setting == "count" else {})
+
+
+def test_a_checkpoint_typed_as_a_capsule_id_is_held_to_the_checkpoint_rules(monkeypatch):
+    client = _checks_client(monkeypatch, "refuse")
+    header = {1: -19, 3: _CAPSULE_ID, 4: bytes(32), 15: {1: "victim", 2: "victim"}}
+    body = _sign1(header, cbor2.dumps({"kind": "cll-checkpoint"}))
+    # The checkpoint reader refuses its content type: a 400 where an envelope would have passed.
+    assert _register_statement(client, body).status_code == 400
+
+
+def test_trailing_bytes_and_untagged_arrays_are_not_read_as_checkpoints(monkeypatch):
+    client = _checks_client(monkeypatch, "refuse")
+    claims = cbor2.dumps({"kind": "cll-checkpoint"})
+    for body in (_sign1({1: -19}, claims + b"\x00"), cbor2.dumps([b"", {}, claims, b""])):
+        assert _register_statement(client, body).status_code == 200
 
 
 def test_refuse_keeps_the_receipt_of_one_already_registered(monkeypatch):

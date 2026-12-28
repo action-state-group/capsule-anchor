@@ -508,6 +508,11 @@ def create_app() -> FastAPI:
                 "signature_verified_at_registration": False,
                 "issuer_binding": "open: any issuer may register; a receipt attests inclusion, not issuer identity",
                 **payload_policy.describe(),
+                **(
+                    {"checked": "a CLL checkpoint or a bare Producer Envelope is verified, and refused if it fails"}
+                    if svc.register_checks == "refuse"
+                    else {}
+                ),
             },
             "recommended_submission": "a statement made over a hash (RFC 9943 6.2 hash envelope: "
             "payload = the digest, protected header 258 payload_hash_alg); keep the preimage yourself",

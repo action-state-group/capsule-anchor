@@ -841,6 +841,8 @@ class StatementRegistration:
     #: credibility, not this witness's OWN chain-tip check). See
     #: ``AnchorerService._check_checkpoint_continuity``.
     continuity_grade: str | None = field(default=None)
+    #: ``register_checks=count`` only: ``(code, detail)`` of what ``refuse`` would have raised.
+    would_refuse: tuple[str, str] | None = field(default=None)
     #: The grade signed into ``receipt`` (protected label -65537), exactly as
     #: those bytes carry it: the ``grade`` passed in for a new registration,
     #: or the stored grade for a resubmission that returns the cached
@@ -1790,7 +1792,7 @@ class AnchorerService:
         cache_key: str | None = None,
         signed_again: bool = False,
         receipt_alg: int | None = None,
-        screen_refusal: tuple[str, str] | None = None,
+        screen: tuple[tuple[str, str] | None, dict | None] = (None, None),
     ) -> StatementRegistration:
         """SCITT registration with full metadata (entry-hash scheme, checkpoint witness).
 
@@ -2007,8 +2009,7 @@ class AnchorerService:
                 )
 
             # After the lookup: a statement already registered keeps its Receipt.
-            if screen_refusal is not None:
-                self._apply_register_checks(*screen_refusal)
+            would_refuse = self._apply_register_checks(*screen)
 
             # Not cached: a genuinely new signing act. If it's a checkpoint,
             # validate it against the log's last witnessed state BEFORE any
@@ -2212,6 +2213,7 @@ class AnchorerService:
             {**checkpoint_fields, "status": witness_status} if checkpoint_fields is not None else None
         )
         return StatementRegistration(
+            would_refuse=would_refuse,
             receipt=receipt,
             entry_hash=entry_hash,
             leaf_index=leaf_index,
@@ -2617,14 +2619,40 @@ class AnchorerService:
         elif cp.get("claims_out_of_order") and keeps_something:
             self._tally(cp["log_id"], WOULD_LOSE_CONTINUITY, "claims out of order")
 
-    def _apply_register_checks(self, code: str, detail: str) -> None:
-        """Refuse, or count what ``refuse`` would refuse."""
-        if self.register_checks == CHECKPOINT_CHECKS_REFUSE:
-            if code == "signature":
-                raise CheckpointSignatureError(detail)
-            raise NotACheckpointError(detail)
-        count = self.register_checks_tally.get(code, 0) + 1
-        self.register_checks_tally[code] = count
+    def _apply_register_checks(
+        self, refusal: tuple[str, str] | None, cp: dict | None
+    ) -> tuple[str, str] | None:
+        """``screen_statement``'s answer under this service's settings and state: raise under
+        ``register_checks=refuse``, else return what it would have raised for. A checkpoint is
+        also held to what ``POST /entries`` holds one to: the claim-level checks under
+        ``checkpoint_checks=refuse``, and the key its log id is held for. Caller holds the
+        writer section."""
+        if refusal is None and cp is not None:
+            claim_checks = self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE
+            if claim_checks and cp.get("kid_refusal"):
+                refusal = ("signature", cp["kid_refusal"])
+            elif claim_checks and cp.get("check_refusal"):
+                refusal = ("checkpoint", cp["check_refusal"])
+            else:
+                try:
+                    self._check_log_key(cp)
+                except LogKeyMismatchError as exc:
+                    refusal = ("log-key", f"log_key_mismatch: {exc}")
+        if refusal is None or self.register_checks != CHECKPOINT_CHECKS_REFUSE:
+            return refusal
+        code, detail = refusal
+        if code == "signature":
+            raise CheckpointSignatureError(detail)
+        if code == "log-key":
+            raise LogKeyMismatchError(detail)
+        raise NotACheckpointError(detail)
+
+    def count_register_refusal(self, code: str, detail: str) -> None:
+        """``count``: tally a statement ``refuse`` would have turned away. Called once it is
+        registered, outside the writer section."""
+        with self._lock:
+            count = self.register_checks_tally.get(code, 0) + 1
+            self.register_checks_tally[code] = count
         logger.warning("register checks (count only) would-refuse code=%s count=%d: %r", code, count, detail[:200])
 
     def _tally(self, log_id: str, kind: str, reason: str) -> None:

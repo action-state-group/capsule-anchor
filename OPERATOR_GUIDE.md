@@ -153,7 +153,8 @@ another key took it first, start a new `log_id` or enroll.
 `iss#<log_size>` and `iss/logs/<N>`).
 
 **Signed Statements on `/transparency/register-statement`: embedded payloads.** A statement
-up to 64 KB is registered; its signature is not verified. When it names a CWT `sub`, it is
+up to 64 KB is registered; its signature is not verified (the two kinds checked under
+`CAPSULE_ANCHOR_REGISTER_CHECKS` are described above). When it names a CWT `sub`, it is
 indexed under that subject, and of its payload the service keeps
 (`anchoring/payload_policy.py`):
 
@@ -173,18 +174,21 @@ registered before this policy keep what was stored then.
 **Checks on `/transparency/register-statement` (`CAPSULE_ANCHOR_REGISTER_CHECKS`).** Two
 kinds of statement are checked there: a CLL checkpoint (content type
 `application/cll-checkpoint+cbor`, or a claims map whose `kind` is `cll-checkpoint`), held to
-what `POST /entries` checks of one, its signature included; and a bare Producer Envelope (an
+what `POST /entries` checks of one, its signature and the key its log id is held for
+included; and a bare Producer Envelope (an
 Agent Action Capsule capsule-id content type with no CWT `iss` and `sub`), which is not a
 Signed Statement. Any other statement is registered without its signature being verified.
 
 - `count` (the default): registration is unchanged. Each new statement `refuse` would turn
   away is logged as `register checks (count only) would-refuse code=...`, where the code is
-  `signature`, `checkpoint` or `producer-envelope`. The count in that line is per instance
+  `signature`, `checkpoint`, `log-key` or `producer-envelope`. The count in that line is per instance
   and restarts with it, so add up the log lines.
 - `refuse`: such a statement is refused with nothing written: 401 for a checkpoint whose
-  signature does not verify, else 400. A statement registered before keeps its Receipt.
+  signature does not verify, 403 for one signed by another key than its log id is held for,
+  else 400. A statement registered before keeps its Receipt.
 
-Run `count` first, and set `refuse` once the log lines show no submitter you mean to keep.
+Run `count` first. A log line does not name the submitter, so set `refuse` once the lines have
+stopped, or once their codes and details match nothing you mean to keep accepting.
 
 **Another key on `POST /entries`.** Once the witness holds a checkpoint for an unenrolled
 log id, a `POST /entries` checkpoint for it signed by another key is counted under
