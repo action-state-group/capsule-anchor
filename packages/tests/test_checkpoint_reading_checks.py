@@ -88,10 +88,19 @@ def _continuity(body: dict):
 
 _GOOD = _enc(_claims())
 
+
+def _bignum_in_unknown_claim() -> bytes:
+    """A small integer written as a bignum (tag 2), under a claim no reader names."""
+    encoded = _enc({**_claims(), "x": 0})
+    old = cbor2.dumps("x") + b"\x00"
+    assert encoded.count(old) == 1
+    return encoded.replace(old, cbor2.dumps("x") + b"\xc2\x41\x01")
+
 _REFUSED = {
     "issued-at": _enc(_claims(issued_at="yesterday")),
     "issued-at-current-form": _enc(_claims(current=True, issued_at="yesterday")),
     "bignum": _swap_log_size(b"\xc2\x41\x01"),
+    "bignum-in-unknown-claim": _bignum_in_unknown_claim(),
     "non-shortest": _swap_log_size(b"\x18\x01"),
     "indefinite": b"\xbf" + _GOOD[1:] + b"\xff",
     "repeated-claim": bytes([_GOOD[0] + 1]) + _GOOD[1:] + cbor2.dumps("log_size") + b"\x01",
