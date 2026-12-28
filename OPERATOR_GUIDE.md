@@ -179,8 +179,11 @@ under `alg` -8 is its pinned key.
 
 - `count` (the default): registration is unchanged. Each checkpoint that `refuse` would
   treat differently is logged as `checkpoint checks (count only) would-refuse` or
-  `would-lose-continuity`, with its `log_id`, a running count and the reason. Count those
-  lines per `log_id` before turning refusal on.
+  `would-lose-continuity`, with its `log_id`, a running count and the reason. To read the
+  count before turning refusal on, search the service's logs for
+  `checkpoint checks (count only)` and count the lines per `log_id` and per kind. The
+  running count in a line covers only the process that wrote it and starts again when it
+  restarts, so use the number of lines, not the largest `count=`.
 - `refuse`: such a checkpoint is refused (400; 401 for the `kid`). One whose only fault is
   the key order of the claims map is registered, carries no `cll-continuity` and does not
   move the log's state.
