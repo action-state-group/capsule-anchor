@@ -10,6 +10,8 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 - **A burst test**: `deploy/burst_test.py` submits checkpoints of several logs at once and reports status codes and
   latencies. It refuses a host that is not local unless `--allow-public-host` is given. By Steven (#31).
+- **A revision check**: `deploy/check_revision.sh` compares the `git-sha` label of each revision that takes traffic
+  with `origin/main` or a release tag; `deploy/cloudbuild.yaml` sets the label from `_GIT_SHA`. By Steven (#31).
 - A leak lint in CI: internal task ids and the terms of a list held in a repository secret fail
   the check (#83).
 
