@@ -146,6 +146,31 @@ def test_key_order_is_registered_without_continuity_and_moves_no_state(monkeypat
     assert _continuity(after.json())[0] == 0
     again = _post(client, _statement(key, "log-o", out_of_order))
     assert again.json()["continuity_reason"] == "claims out of order"
+    get_service().checkpoint_checks = "count"
+    later = _post(client, _statement(key, "log-o", out_of_order))
+    assert later.json()["continuity_reason"] == "claims out of order"
+
+
+@pytest.mark.parametrize(("path", "status"), [("/checkpoints", 200), ("/entries", 201)])
+def test_a_registration_that_rolls_back_is_not_counted(monkeypatch, path, status):
+    client = _client(monkeypatch, "count")
+    statement = _statement(Ed25519PrivateKey.generate(), "log-b", _REFUSED["issued-at"])
+    service = get_service()
+    real = service._sign_and_persist_sth
+    calls = []
+
+    def fail_once():
+        if not calls:
+            calls.append(1)
+            raise RuntimeError("injected")
+        real()
+
+    monkeypatch.setattr(service, "_sign_and_persist_sth", fail_once)
+    with pytest.raises(RuntimeError, match="injected"):
+        _post(client, statement, path)
+    assert service.checkpoint_checks_tally == {}
+    assert _post(client, statement, path).status_code == status
+    assert service.checkpoint_checks_tally == {("log-b", "would-refuse"): 1}
 
 
 @pytest.mark.parametrize("setting", ["count", "refuse"])
