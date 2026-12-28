@@ -659,8 +659,11 @@ refuse a Receipt that carries any other. Who has such an agreed set with this wi
 |---|---|---|
 | `agentrust-io/trace-registry` | [`LIMITATIONS.md`](https://github.com/agentrust-io/trace-registry/blob/main/LIMITATIONS.md), "The accepted CWT claim set is exactly `iat`"; [`_witness.py`](https://github.com/agentrust-io/trace-registry/blob/main/src/trace_verify/_witness.py) | protected labels 1, 395, 15 and -65537; CWT claim `iat`; `alg` -8 |
 
-`trace-registry` submits the JSON form. A first or continuity-checked checkpoint sent as
-COSE also carries -65538, which is not in their set.
+**This witness is already outside that set.** A Receipt for the JSON form `trace-registry`
+submits now also carries `kid` (label 4) and the CWT claims `iss` (1) and `sub` (2), under
+`alg` -19, so their verifier refuses it until the agreed line changes. A COSE checkpoint
+also carries -65538 when it is continuity-checked, or when it is a log's first
+(`prev_size` 0 with nothing held for the log); that label is not in their set either.
 
 **They are told before the change ships, not after.** A change here means any protected
 header label, any CWT claim, `alg`, or the values of the grade. Open an issue or send a note

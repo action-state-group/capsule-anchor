@@ -1333,6 +1333,12 @@ _HEADER_SET_CHANGED = (
 )
 
 
+def _assert_header_set(protected: dict, labels: set[int]) -> None:
+    assert set(protected) == labels, _HEADER_SET_CHANGED
+    assert set(protected[HDR_CWT_CLAIMS]) == {1, 2, 6}, _HEADER_SET_CHANGED
+    assert protected[1] == -19, _HEADER_SET_CHANGED
+
+
 def test_receipt_header_set_for_the_json_form_trace_registry_submits(client, agentrust_key):
     """What ``trace-registry`` receives (capsule-anchor#231)."""
     _enroll(
@@ -1343,10 +1349,7 @@ def test_receipt_header_set_for_the_json_form_trace_registry_submits(client, age
         client, _json_checkpoint(agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=1)
     )
     assert status == 200, body
-    protected = _receipt_protected_header(body["receipt_b64"])
-    assert set(protected) == {1, 4, 15, 395, -65537}, _HEADER_SET_CHANGED
-    assert set(protected[HDR_CWT_CLAIMS]) == {1, 2, 6}, _HEADER_SET_CHANGED
-    assert protected[1] == -19, _HEADER_SET_CHANGED
+    _assert_header_set(_receipt_protected_header(body["receipt_b64"]), {1, 4, 15, 395, -65537})
 
 
 def test_receipt_header_set_for_a_first_cose_checkpoint(client, agentrust_key):
@@ -1357,8 +1360,9 @@ def test_receipt_header_set_for_a_first_cose_checkpoint(client, agentrust_key):
     )
     status, body = _post_checkpoint(client, cose)
     assert status == 200, body
-    protected = _receipt_protected_header(body["receipt_b64"])
-    assert set(protected) == {1, 4, 15, 395, -65537, -65538}, _HEADER_SET_CHANGED
+    _assert_header_set(
+        _receipt_protected_header(body["receipt_b64"]), {1, 4, 15, 395, -65537, -65538}
+    )
 
 
 def test_receipt_header_set_with_every_optional_field():
@@ -1376,5 +1380,4 @@ def test_receipt_header_set_with_every_optional_field():
         sub="log#1",
         kid=bytes(32),
     )
-    protected = cbor2.loads(cbor2.loads(receipt).value[0])
-    assert set(protected) == {1, 4, 15, 395, -65537, -65538}, _HEADER_SET_CHANGED
+    _assert_header_set(cbor2.loads(cbor2.loads(receipt).value[0]), {1, 4, 15, 395, -65537, -65538})
