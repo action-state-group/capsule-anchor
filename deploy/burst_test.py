@@ -11,7 +11,8 @@ latencies of accepted and of refused or failed requests apart: does the rate
 limit protect the service without starving one log?
 
 ``--key-hex`` with ``--log-id`` names a log that may be run again: its one leaf
-comes from the key, so the next run carries on from the witness's state.
+comes from the key, so the next run carries on from the witness's state: its
+first submission is then answered 409, and counted like any other.
 
 A host that is not this machine or a private address is refused unless
 ``--allow-public-host`` is given.
@@ -25,6 +26,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import collections
+import contextlib
 import hashlib
 import ipaddress
 import math
@@ -82,7 +84,10 @@ class Log:
         """Whether ``resp`` refuses a first checkpoint because the witness holds this log."""
         if self.started or resp.status_code != 409:
             return False
-        detail = resp.json().get("detail")
+        try:
+            detail = resp.json().get("detail")
+        except (ValueError, AttributeError):
+            return False
         return isinstance(detail, dict) and detail.get("last_accepted_mmr_size") == 1
 
 
@@ -130,9 +135,11 @@ async def run(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | No
     finished = asyncio.Event()
 
     async def pace(due: float) -> float:
-        """Sleep to the next slot; a slow answer does not push later slots back."""
+        """Sleep to the next slot, or to the end of the run; a slow answer does
+        not push later slots back."""
         due = max(due + interval, time.monotonic())
-        await asyncio.sleep(due - time.monotonic())
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(finished.wait(), max(min(due, end_at) - time.monotonic(), 0))
         return due
 
     async with client_for(transport) as client:
@@ -144,15 +151,15 @@ async def run(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | No
                     client, "POST", f"{host}/checkpoints", content=log.checkpoint(),
                     headers={"content-type": _CONTENT_TYPE},
                 )
-                if resp is not None and log.held_already(resp):
+                resumed = resp is not None and log.held_already(resp)
+                if resumed or code == 200:
                     log.started = True
-                    continue
                 if code == 200:
-                    log.started = True
                     accepted.set()
                 results[label].append((code, latency))
                 sent += 1
-                due = await pace(due)
+                if args.max_per_log is None or sent < args.max_per_log:
+                    due = await pace(due)
 
         async def read() -> None:
             # An empty log has no tree head, so the reads start at the first entry.
