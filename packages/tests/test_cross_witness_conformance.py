@@ -18,7 +18,7 @@ place that cross-checks against the actual committed file.
 The `test_full_pipeline_*` tests use the real FastAPI app via `TestClient`
 (in-process, no network) to prove `check_witness_tie_back` genuinely works
 against the real server code path -- not a live hit against the deployed
-witness (no live-network tests here; see NOTES.md). They deliberately use a
+witness (no live-network tests here). They deliberately use a
 log_id NOT present in the real committed config, so they exercise the
 default-open path without depending on or mutating the real enrollment.
 """

@@ -76,36 +76,9 @@ no-op (their fix PR was still in review, staging empty, zero checkpoints
 published anywhere). Leg 2 is gated on that landing; running it early would
 just produce a 404.
 
-## Watching for leg 2's trigger: `watch_witness.py`
-
-```
-python examples/cross-witness-checkpoint-smoke/watch_witness.py --baseline 582
-```
-
-**Read the limitation before wiring this to anything automated.**
-`POST /checkpoints` is a *stateless* route: the witness dispatches your
-checkpoint as a bare SHA-256 digest and does not retain your `log_id`,
-`mmr_size`, or any other claim after registration. The public
-`GET /anchor/transparency-log` feed has no `kind` value for "checkpoint" and
-no field tying an entry back to a submitter. There is no GET-by-log_id
-endpoint. **This means nothing on the public read surface can currently
-distinguish "AgenTrust's first checkpoint landed" from "anyone registered
-anything."** `watch_witness.py` polls `GET /anchor/sth` for `tree_size`
-growth as the cheapest available signal and alerts on any growth — a
-necessary-but-not-sufficient trigger to go check (with Imran, or by
-re-running leg 2 against a known digest), not proof by itself.
-
-A precise, log_id-scoped watcher needs a stored/queryable record keyed by
-submitter identity — which is exactly what
-`[witness-enroll-trace-registry-key]` / `[witness-external-submitter]`'s
-acceptance criteria ("MMR vs foreign grade distinguishable in the
-stored/served checkpoint record") are expected to add. Once that lands,
-point the watcher at that surface instead of this heuristic.
-
 ## Files here
 
 - `submit_checkpoint.py` — the leg-1/leg-2 script.
-- `watch_witness.py` — the tree-size-growth watcher.
 - `leg1-transcript.txt` — captured stdout of an actual leg-1 run against the
   live witness (2026-09-01).
 - `leg1-artifacts/` — the raw bytes from that run: `checkpoint.cose` (the

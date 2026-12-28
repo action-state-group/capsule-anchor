@@ -2,9 +2,8 @@
 """Conformance checking for external (cross-witness) CLL checkpoint submitters.
 
 See ``checker.py`` for the check functions and ``watcher.py`` for the CLI
-that runs them against a checkpoint obtained out of band. ``NOTES.md`` in
-this directory records the gaps found while building this: today there is
-no public endpoint that lets a third party discover or read back a
-submitted checkpoint's claims from ``witness.agentactioncapsule.org`` --
-this tooling must be handed checkpoint bytes, not point at a discovery URL.
+that runs them against a checkpoint obtained out of band. No public endpoint
+lets a third party discover a checkpoint or read its claims by ``log_id``
+(``GET /checkpoints/{log_id}`` returns them only to a read signed with the
+log's own key), so this tooling must be handed the checkpoint bytes.
 """
