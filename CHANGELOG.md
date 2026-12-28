@@ -25,8 +25,9 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 ### Added
 
 - **A restore drill for the log store**: `deploy/BACKUP-RESTORE.md` and `deploy/verify_restore.py`, which checks a
-  restored `log_entries` table (no gap, unbroken hash chain) and, given the live `tree_size` and root, that the
-  restored entries are the ones that root commits to. By Steven (#31), with the root check added.
+  restored `log_entries` table (no gap, unbroken hash chain) every signature under the
+  log's public key and, given the live `tree_size` and root, that the restored entries are the ones that root
+  commits to. By Steven (#31), with the root check added.
 - **`GET /anchor/log-pubkey` serves the log's public key.** It returns the same body as
   `GET /anchor/authority-pubkey` (`pubkey_hex`, `key_id`), and the docs, the registration
   policy's `receipts.key.public_key` and the `local-witness` workflow now name it.

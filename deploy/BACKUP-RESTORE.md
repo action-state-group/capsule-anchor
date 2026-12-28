@@ -24,67 +24,65 @@ gcloud sql instances patch capsule-anchor-pg --project=PROJECT_ID \
   --retained-backups-count=7
 ```
 
-## 2. Take (or wait for) a backup
+## 2. Read the live head, then take a backup
+
+Read the head first, so that the backup holds everything it covers. `tree_size`
+and `root_hash` must come from the same answer:
 
 ```bash
+curl -sf https://witness.agentactioncapsule.org/anchor/sth         # tree_size, root_hash
+curl -sf https://witness.agentactioncapsule.org/anchor/log-pubkey  # pubkey_hex
+
 gcloud sql backups create --instance=capsule-anchor-pg --project=PROJECT_ID \
   --description="restore-drill baseline"
-gcloud sql backups list --instance=capsule-anchor-pg --project=PROJECT_ID
+gcloud sql backups list --instance=capsule-anchor-pg --project=PROJECT_ID  # note its ID
 ```
 
-## 3. Capture the expected floor from the LIVE instance
+## 3. Restore that backup into a SCRATCH instance
 
-Record the live tree size and root before restoring, so step 5 has something
-to compare against:
+Never restore onto the live instance: `--restore-instance` is always the drill
+instance, which is overwritten. Create it with the live instance's version and a
+tier and storage no smaller:
 
 ```bash
-curl -s https://witness.agentactioncapsule.org/health | python3 -m json.tool
-# note tree_size and latest_root_hash; step 5 takes both
+gcloud sql instances describe capsule-anchor-pg --project=PROJECT_ID \
+  --format="value(databaseVersion,region,settings.tier,settings.dataDiskSizeGb)"
+gcloud sql instances create capsule-anchor-pg-restore-drill --project=PROJECT_ID \
+  --database-version=DATABASE_VERSION --region=REGION --tier=TIER --storage-size=SIZE_GB
+gcloud sql backups restore BACKUP_ID --project=PROJECT_ID \
+  --restore-instance=capsule-anchor-pg-restore-drill --backup-instance=capsule-anchor-pg
 ```
 
-## 4. Clone to a SCRATCH instance — never restore onto prod in place
+## 4. Verify the restored data, not only that the instance exists
 
-`gcloud sql instances clone` creates a brand-new instance from the source's
-current state (or a `--point-in-time`); it never touches the source. This is
-the safe drill shape — prod is never the restore target.
+Run the check through the Cloud SQL Auth Proxy, which authenticates with IAM; no
+authorized network is needed. The URL in the secret is used as it is, with only
+the host and port replaced, so its password never reaches a command line:
 
 ```bash
-gcloud sql instances clone capsule-anchor-pg capsule-anchor-pg-restore-drill \
-  --project=PROJECT_ID
+python3 -m pip install ".[postgres]"
+(
+  set -eu
+  cloud-sql-proxy PROJECT_ID:REGION:capsule-anchor-pg-restore-drill --port 6543 &
+  proxy=$!
+  trap 'kill "$proxy"' EXIT
+  sleep 10
+  DATABASE_URL="$(gcloud secrets versions access latest \
+    --secret=capsule-anchor-database-url --project=PROJECT_ID)"
+  export DATABASE_URL
+  python3 deploy/verify_restore.py --host 127.0.0.1 --port 6543 \
+    --public-key PUBKEY_HEX --expect-size TREE_SIZE --expect-root ROOT_HASH
+)
 ```
 
-This can take several minutes. Poll with:
+It passes with three `PASS` lines and no `NOT CHECKED` line. If the connection is
+refused, the proxy was not ready: run the block again. The table is
+`log_entries` (`PostgresLogStore`, `packages/capsule_anchor/anchoring/store.py`).
 
-```bash
-gcloud sql operations list --instance=capsule-anchor-pg-restore-drill --project=PROJECT_ID
-```
+## 5. Tear down the scratch instance
 
-## 5. Verify the restored data, not just that the clone exists
-
-Connect via the Cloud SQL Auth Proxy (IAM-authenticated, no public IP needed
-on the scratch instance) and run the integrity check directly against it —
-this checks the append-only hash chain, not just "the app started":
-
-```bash
-cloud-sql-proxy PROJECT_ID:us-central1:capsule-anchor-pg-restore-drill --port 6543 &
-
-export PGPASSWORD=$(gcloud secrets versions access latest --secret=capsule-anchor-database-url \
-  --project=PROJECT_ID | grep -oE 'capsule_anchor:[^@]+@' | sed 's/capsule_anchor://;s/@//')
-python3 deploy/verify_restore.py "postgresql://capsule_anchor@127.0.0.1:6543/capsule_anchor" \
-  --expect-size TREE_SIZE --expect-root LATEST_ROOT_HASH
-unset PGPASSWORD
-```
-
-Expect two `PASS` lines. Fewer entries than `TREE_SIZE` means the clone's point
-in time is earlier than the `/health` reading: read `/health` before you clone.
-A password with URL escapes in the secret must be decoded before it goes into
-`PGPASSWORD`. The table is `log_entries` (`PostgresLogStore`,
-`packages/capsule_anchor/anchoring/store.py`).
-
-## 6. Tear down the scratch instance
-
-The drill is done once step 5 passes. Don't leave a second billed Cloud SQL
-instance running:
+The drill is done once step 4 passes. Do not leave a second billed instance
+running:
 
 ```bash
 gcloud sql instances delete capsule-anchor-pg-restore-drill --project=PROJECT_ID --quiet
@@ -97,4 +95,4 @@ an answer:
 
 | Date | Result | Notes |
 |---|---|---|
-| 2026-09-01 | PASS: 534 entries, contiguous, unbroken hash chain, same `tree_size` as live | First drill. Automated backups and point-in-time recovery were off before it and were enabled first. The root was not compared (added to the script later). |
+| 2026-09-01 | PASS: 534 entries, contiguous, unbroken hash chain, same `tree_size` as live | First drill, on a clone of the live instance. Automated backups and point-in-time recovery were off before it and were enabled first. The root and the signatures were not checked (added to the script later). |
