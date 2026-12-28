@@ -6,6 +6,11 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A leak lint in CI: internal task ids and the terms of a list held in a repository secret fail
+  the check (#83).
+
 ### Changed
 
 - `GET /anchor/sth` also returns `signed_timestamp`, the timestamp string the signature covers

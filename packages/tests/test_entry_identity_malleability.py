@@ -18,7 +18,7 @@ capsule-anchor is a LIVE public service (anchor.agentactioncapsule.org).
 Changing entry_hash's derivation changes what every past registration's
 identifier means — a data-migration question, not a code fix — so this test
 was deliberately left ``xfail(strict=True)`` rather than "fixed" until the
-``## Needs decision`` entry resolved.
+open question about it was resolved.
 
 **FIXED (entry-identity-second-rule-sweep Option 1, bundled into
 anchor-peaks-endpoint):** ``entry_hash`` now derives from the RFC9052 SS4.4

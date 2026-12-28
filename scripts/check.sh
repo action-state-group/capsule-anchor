@@ -9,6 +9,7 @@
 # postgresql@17 on a Mac), and the check fails when neither is available.
 # neutrality.yml's scan runs only when NEUTRALITY_TERMS is set: its terms are
 # a repository secret, and the script says when it did not run the scan.
+# leak-lint.yml's scan is not run here: its term list is a repository secret.
 # Needs uv, which provides both Pythons.
 set -euo pipefail
 cd "$(dirname "$0")/.."

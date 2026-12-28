@@ -393,7 +393,7 @@ python3 -c "import os; print(os.urandom(32).hex())" | \
 **Deploy-currency rule (important):** before deploying with `--source .`, always
 pull to the current remote tip first. A stale local checkout deploys old code —
 `--source .` reads whatever is on disk, not what is on the remote. Deploy from a
-worktree that is up to date:
+local checkout that is up to date:
 
 ```bash
 git fetch origin
