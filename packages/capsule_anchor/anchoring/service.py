@@ -303,6 +303,23 @@ def _decode_cose_sign1(data: bytes) -> tuple[bytes, dict, bytes | None, bytes] |
     return protected_bstr, dict(unprotected), payload, signature
 
 
+def continuity_reason(receipt: bytes, cp: dict | None) -> str | None:
+    """Why ``receipt`` carries no ``cll-continuity``, or ``None`` when it does. ``cp`` is the
+    checkpoint just registered, or ``None`` for a resubmission."""
+    decoded = _decode_cose_sign1(receipt)
+    if decoded is not None and _COSE_CONTINUITY_LABEL in cbor2.loads(decoded[0]):
+        return None
+    if cp is None:
+        return "the Receipt for this checkpoint was issued without it"
+    if cp.get("claims_out_of_order"):
+        return "claims out of order"
+    if "consistency_proof" not in cp:
+        return "the JSON form carries no continuity assertion"
+    if cp["consistency_proof"] is None and cp["prev_size"] not in (0, cp["mmr_size"]):
+        return "no consistency_proof"
+    return "not continuity-checked against an earlier checkpoint this witness holds"
+
+
 def _receipt_asserts_continuity(receipt: bytes, sig_digest: str) -> bool:
     """True when ``receipt`` (this witness's own COSE Receipt) carries a
     ``cll-continuity`` assertion naming the checkpoint whose Sig_structure
@@ -1203,6 +1220,22 @@ class ReceiptReissueError(Exception):
     """A stored Receipt does not match its tree, so it is not re-signed (capsule-anchor#191)."""
 
 
+#: ``CAPSULE_ANCHOR_CHECKPOINT_CHECKS``: what this witness does with a COSE checkpoint that
+#: the claim-level checks refuse, or whose claims are out of key order.
+#:
+#: * ``count`` (the default): register it as before; log and count, per ``log_id``, what
+#:   ``refuse`` would do.
+#: * ``refuse``: refuse it; one whose only fault is key order is registered without
+#:   ``cll-continuity`` and does not move the log's state.
+CHECKPOINT_CHECKS_COUNT = "count"
+CHECKPOINT_CHECKS_REFUSE = "refuse"
+CHECKPOINT_CHECKS_SETTINGS = (CHECKPOINT_CHECKS_COUNT, CHECKPOINT_CHECKS_REFUSE)
+
+#: The two things tallied per ``log_id``.
+WOULD_REFUSE = "would-refuse"
+WOULD_LOSE_CONTINUITY = "would-lose-continuity"
+
+
 class AnchorerService:
     """Countersign tenant roots and maintain a real CT transparency log.
 
@@ -1221,7 +1254,16 @@ class AnchorerService:
         payload_policy: EmbeddedPayloadPolicy | None = None,
         receipt_issuer: str | None = None,
         mldsa_receipt_keys: dict | None = None,
+        checkpoint_checks: str = CHECKPOINT_CHECKS_COUNT,
     ) -> None:
+        if checkpoint_checks not in CHECKPOINT_CHECKS_SETTINGS:
+            raise ValueError(
+                f"checkpoint_checks must be one of {CHECKPOINT_CHECKS_SETTINGS}, got {checkpoint_checks!r}"
+            )
+        self.checkpoint_checks = checkpoint_checks
+        #: ``count`` only: ``(log_id, WOULD_REFUSE | WOULD_LOSE_CONTINUITY) -> count``. In-process;
+        #: the matching WARNING log line is what to count across instances and restarts.
+        self.checkpoint_checks_tally: dict[tuple[str, str], int] = {}
         #: Optional ML-DSA Receipt keys by COSE alg (-49, -50); see ``signing_key``.
         self._mldsa_keys = dict(mldsa_receipt_keys or {})
         #: The CWT ``iss`` every Receipt carries (RFC 9943 §6): the app passes
@@ -2221,6 +2263,8 @@ class AnchorerService:
                 )
             if self._store.get_statement(entry_hash) is not None:
                 raise EntryConflictError("these bytes are already registered by a route that does not resolve publicly")
+            if cp is not None:
+                self._apply_checkpoint_checks(cp)
             entry = self._append_log(_LOG_KIND_SCITT, statement_bytes, logged_at)
             leaf_index = entry.log_index
             tree_size = self._tree.size
@@ -2412,6 +2456,9 @@ class AnchorerService:
             math over SHA-384 (checked against the CLL vectors).
         """
         prev = self._bound_tip(cp)
+        if cp.get("claims_out_of_order") and self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
+            # Registered, never continuity-asserted, and no state moves.
+            return CONTINUITY_GRADE_REGISTERED
         if prev is None:
             return CONTINUITY_GRADE_FIRST_SEEN
 
@@ -2529,6 +2576,25 @@ class AnchorerService:
             message,
         )
 
+    def _apply_checkpoint_checks(self, cp: dict) -> None:
+        """Refuse (``NotACheckpointError``) or count what the parser found in ``cp``."""
+        refusal = cp.get("kid_refusal") or cp.get("check_refusal")
+        if self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
+            if cp.get("kid_refusal"):
+                raise CheckpointSignatureError(refusal)
+            if refusal:
+                raise NotACheckpointError(refusal)
+            return
+        if refusal:
+            self._tally(cp["log_id"], WOULD_REFUSE, refusal)
+        elif cp.get("claims_out_of_order"):
+            self._tally(cp["log_id"], WOULD_LOSE_CONTINUITY, "claims out of order")
+
+    def _tally(self, log_id: str, kind: str, reason: str) -> None:
+        count = self.checkpoint_checks_tally.get((log_id, kind), 0) + 1
+        self.checkpoint_checks_tally[(log_id, kind)] = count
+        logger.warning("checkpoint checks (count only) %s log_id=%r count=%d: %s", kind, log_id, count, reason)
+
     def witness_checkpoint(self, cp: dict) -> StatementRegistration:
         """Checkpoint-only registration for ``POST /checkpoints``, stage 2: checkpoint-aware,
         per-``log_id`` continuity checking.
@@ -2571,6 +2637,8 @@ class AnchorerService:
                 prior = self._store.get_checkpoint_statement(statement_id)
                 if prior is not None:
                     return self._resubmission_result(prior)
+            self._apply_checkpoint_checks(cp)
+            if statement_id is not None:
                 # Every COSE statement gets a Receipt and a cache key of its
                 # own, so none can be replaced by another (a plain
                 # `/register` of the same digest included) when the cache is

@@ -229,6 +229,15 @@ def create_app() -> FastAPI:
             f"{', '.join(CONSISTENCY_PROOF_POLICIES)}; got {consistency_proof_policy!r}"
         )
 
+    from capsule_anchor.anchoring.service import CHECKPOINT_CHECKS_COUNT, CHECKPOINT_CHECKS_SETTINGS
+
+    checkpoint_checks = os.environ.get("CAPSULE_ANCHOR_CHECKPOINT_CHECKS", CHECKPOINT_CHECKS_COUNT).strip().lower()
+    if checkpoint_checks not in CHECKPOINT_CHECKS_SETTINGS:
+        raise RuntimeError(
+            f"CAPSULE_ANCHOR_CHECKPOINT_CHECKS must be one of {', '.join(CHECKPOINT_CHECKS_SETTINGS)}; "
+            f"got {checkpoint_checks!r}"
+        )
+
     # u480: the registration policy for embedded payloads (RFC 9943 5.1.1):
     # by default a statement's embedded payload is stored detached (its
     # SHA-256), unless it is itself a digest. Malformed values fail startup.
@@ -252,6 +261,7 @@ def create_app() -> FastAPI:
             attestor=attestor,
             store=_store,
             consistency_proof_policy=consistency_proof_policy,
+            checkpoint_checks=checkpoint_checks,
             payload_policy=payload_policy,
             receipt_issuer=f"did:web:{public_host}",
             mldsa_receipt_keys=mldsa_receipt_keys,
@@ -260,6 +270,7 @@ def create_app() -> FastAPI:
         _svc = AnchorerService(
             attestor=attestor,
             consistency_proof_policy=consistency_proof_policy,
+            checkpoint_checks=checkpoint_checks,
             payload_policy=payload_policy,
             receipt_issuer=f"did:web:{public_host}",
             mldsa_receipt_keys=mldsa_receipt_keys,

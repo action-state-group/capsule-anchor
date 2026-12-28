@@ -141,6 +141,7 @@ from .service import (
     ReceiptReissueError,
     RollbackError,
     SubjectRefusedError,
+    continuity_reason,
 )
 from .submitters import WIRE_FORM_COSE_SIGN1, SubmitterAllowlist
 
@@ -564,6 +565,8 @@ class CheckpointStampResponse(BaseModel):
     tree_size: int
     grade: str | None = None
     continuity_grade: str | None = None
+    #: Why the Receipt carries no ``cll-continuity``; ``None`` when it does.
+    continuity_reason: str | None = None
     public_log: dict | None = None
 
 
@@ -1084,7 +1087,7 @@ def get_router() -> APIRouter:
         except (ReceiptAlgError, ReceiptKeyUnavailableError, ReceiptReissueError) as exc:
             raise receipt_alg_http_error(exc) from exc
         if earlier is not None:
-            return _stamp_response(earlier)
+            return _stamp_response(earlier, None)
         try:
             try:
                 submitted_key = decode_key_header(key_headers)
@@ -1128,6 +1131,10 @@ def get_router() -> APIRouter:
         svc = get_service()
         try:
             result = svc.witness_checkpoint(cp)
+        except NotACheckpointError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except CheckpointSignatureError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
         except LogKeyMismatchError as exc:
             # capsule-anchor#110: another key's checkpoint under a bound
             # log_id. Refused before any continuity check, and the body names
@@ -1156,9 +1163,9 @@ def get_router() -> APIRouter:
             ) from exc
         except (ReceiptAlgError, ReceiptKeyUnavailableError, ReceiptReissueError) as exc:
             raise receipt_alg_http_error(exc) from exc
-        return _stamp_response(result)
+        return _stamp_response(result, cp)
 
-    def _stamp_response(result) -> CheckpointStampResponse:
+    def _stamp_response(result, cp: dict | None) -> CheckpointStampResponse:
         svc = get_service()
         receipt_bytes = result.receipt
         public_log_entry = None
@@ -1183,6 +1190,7 @@ def get_router() -> APIRouter:
             tree_size=result.tree_size,
             grade=result.receipt_grade,
             continuity_grade=result.continuity_grade,
+            continuity_reason=continuity_reason(result.receipt, cp),
             public_log=public_log_entry,
         )
 

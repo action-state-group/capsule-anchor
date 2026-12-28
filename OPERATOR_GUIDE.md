@@ -170,6 +170,23 @@ issuer. `GET /transparency/registration-policy` publishes this policy and what t
 service stores and sends, so an issuer can check before submitting (§8.2). Statements
 registered before this policy keep what was stored then.
 
+**Claim-level checks (`CAPSULE_ANCHOR_CHECKPOINT_CHECKS`).** On both checkpoint routes a
+COSE checkpoint's claims are also held to these rules: the claims map is deterministically
+encoded (integers, tags and lengths shortest, no indefinite length, no tag, text claim
+names, none repeated), `issued_at` is an RFC 3339 date-time, and an enrolled log's `kid`
+under `alg` -8 is its pinned key.
+
+- `count` (the default): registration is unchanged. Each checkpoint that `refuse` would
+  treat differently is logged as `checkpoint checks (count only) would-refuse` or
+  `would-lose-continuity`, with its `log_id`, a running count and the reason. Count those
+  lines per `log_id` before turning refusal on.
+- `refuse`: such a checkpoint is refused (400; 401 for the `kid`). One whose only fault is
+  the key order of the claims map is registered, carries no `cll-continuity` and does not
+  move the log's state.
+
+In both settings, an answer to `POST /checkpoints` whose Receipt has no `cll-continuity`
+says why in `continuity_reason`; `POST /entries` says it in `CLL-Continuity-Reason`.
+
 A Receipt issued under this policy is a COSE Receipt: an inclusion proof in this witness's
 own log. It proves that the checkpoint was registered there under the policy above. It
 does not prove that anyone else holds the same checkpoint, or that the witness agrees with
