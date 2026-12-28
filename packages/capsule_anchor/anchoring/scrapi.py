@@ -62,6 +62,7 @@ from .service import (
     NotACheckpointError,
     ReceiptKeyUnavailableError,
     ReceiptReissueError,
+    RollbackError,
     _decode_cose_sign1,
 )
 from .store import StoreUnavailable, WriterBusy
@@ -358,7 +359,7 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
         the key the statement names), refused with 400 for anything else, 401 for a signature
         that does not verify, 403 (``log_key_mismatch``, under
         ``CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse``) for another key than the log id is held
-        for, 413 over the size cap, 429 over the rate limits, 409 when the
+        for, 409 (same setting) for a fork or rewrite of a log the witness holds, 413 over the size cap, 429 over the rate limits, 409 when the
         bytes are held by a route that does not resolve publicly. Moves no log's checkpoint
         state; the Receipt reads back at ``GET /entries/{id}``."""
         if (request.headers.get("content-type") or "").split(";")[0].strip().lower() != COSE_CONTENT_TYPE:
@@ -403,6 +404,8 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             return _problem(401, "Unauthorized", str(exc))
         except LogKeyMismatchError as exc:
             return _problem(403, "Forbidden", f"log_key_mismatch: {exc}")
+        except RollbackError as exc:
+            return _problem(409, "Conflict", str(exc))
         except EntryConflictError as exc:
             return _problem(409, "Conflict", str(exc))
         except ReceiptKeyUnavailableError as exc:

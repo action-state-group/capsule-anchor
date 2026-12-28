@@ -16,8 +16,9 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   `CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse`, as a registration policy of this service.
 - `CAPSULE_ANCHOR_REGISTER_CHECKS` and `CAPSULE_ANCHOR_CHECKPOINT_CHECKS` default to `count` in the release that
   brings them and to `refuse` in the release after it.
-- `POST /entries` checks the key a log id is held for, under `CAPSULE_ANCHOR_CHECKPOINT_CHECKS`: `count`
-  logs a checkpoint signed by another key, `refuse` answers 403 `log_key_mismatch`.
+- `POST /entries` holds a checkpoint to what the witness holds for its log (the key, and the continuity check
+  of `POST /checkpoints`), under `CAPSULE_ANCHOR_CHECKPOINT_CHECKS`: `count` logs one that does not fit, `refuse`
+  answers 403 or 409 (#211).
 - `CAPSULE_ANCHOR_REGISTER_CHECKS`: `/transparency/register-statement` checks a statement that is a CLL
   checkpoint or a bare Producer Envelope. `count` (the default) registers it as before and logs what
   `refuse` would turn away.

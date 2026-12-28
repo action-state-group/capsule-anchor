@@ -1527,8 +1527,7 @@ def test_entries_with_another_key_for_a_held_log_id(monkeypatch, key, setting, s
     log_id = "held-log"
     first = _checkpoint_cose(key, log_id=log_id, mmr_size=1, subject=log_id)
     assert _post_checkpoint(client, first)[0] == 200
-    same = _checkpoint_cose(key, log_id=log_id, mmr_size=3, subject=log_id)
-    assert _post_entry(client, same).status_code == 201
+    assert _post_entry(client, first).status_code == 201
     other = _checkpoint_cose(Ed25519PrivateKey.generate(), log_id=log_id, mmr_size=3, subject=log_id)
     response = _post_entry(client, other)
     assert response.status_code == status
@@ -1605,3 +1604,84 @@ def test_the_policy_names_the_routes_that_refuse_that_issuer(monkeypatch, key, r
     assert ("register-statement" in policy["acceptance_limits"]["checkpoint_issuer"]) == named
     body = _checkpoint_cose(key, log_id="/logs/7", mmr_size=1, subject="/logs/7")
     assert _post_checkpoint(client, body)[0] == 400
+
+
+# --- every route that registers a checkpoint holds it to what is held ---
+
+#: POST routes that register no checkpoint, so none can fork a log through them.
+_NO_CHECKPOINT_ROUTES = {
+    "/register",  # a 32-byte digest
+    "/v1/digest",  # the same
+    "/anchor/anchor",  # countersigned roots
+    "/anchor/inclusion-proof",  # read
+    "/anchor/verify-inclusion",  # read
+}
+
+
+def _fork_via(client: TestClient, route: str, statement: bytes) -> int:
+    if route == "/transparency/register-statement":
+        body = {"signed_statement_b64": base64.b64encode(statement).decode()}
+        return client.post(route, json=body).status_code
+    kind = "application/cose" if route == "/entries" else _CLL_CONTENT_TYPE
+    return client.post(route, content=statement, headers={"Content-Type": kind}).status_code
+
+
+_CHECKPOINT_ROUTES = ["/checkpoints", "/entries", "/transparency/register-statement"]
+
+
+def _refusing_client(monkeypatch) -> TestClient:
+    monkeypatch.setenv("CAPSULE_ANCHOR_CHECKPOINT_CHECKS", "refuse")
+    return _checks_client(monkeypatch, "refuse")
+
+
+def test_every_post_route_is_classified(monkeypatch):
+    client = _refusing_client(monkeypatch)
+    posts = {path for path, operations in client.app.openapi()["paths"].items() if "post" in operations}
+    assert posts == _NO_CHECKPOINT_ROUTES | set(_CHECKPOINT_ROUTES)
+
+    # The schema is what is read above, so no POST route may be left out of it.
+    def routes(of):
+        for route in of:
+            included = getattr(route, "original_router", None)
+            yield from routes(included.routes) if included is not None else (route,)
+
+    hidden = [
+        r.path
+        for r in routes(client.app.routes)
+        if "POST" in (getattr(r, "methods", None) or ()) and not r.include_in_schema
+    ]
+    assert hidden == []
+
+
+@pytest.mark.parametrize("route", _CHECKPOINT_ROUTES)
+@pytest.mark.parametrize("size", [1, 3, 4])
+def test_a_fork_of_a_held_log_is_refused_on_every_checkpoint_route(monkeypatch, key, route, size):
+    client = _refusing_client(monkeypatch)
+    first = _checkpoint_cose(key, log_id="forked", mmr_size=3, subject="forked")
+    assert _post_checkpoint(client, first)[0] == 200
+    # Another history: below the held size, at it, and past it without extending it.
+    fork = _checkpoint_cose(
+        key, log_id="forked", mmr_size=size, subject="forked", new_peaks=_peaks_for("other-history")
+    )
+    before = get_service().log_size()
+    assert _fork_via(client, route, fork) == 409
+    assert get_service().log_size() == before
+
+
+@pytest.mark.parametrize("route", ["/entries", "/transparency/register-statement"])
+def test_the_held_checkpoint_itself_is_accepted_and_moves_nothing(monkeypatch, key, route):
+    client = _refusing_client(monkeypatch)
+    first = _checkpoint_cose(key, log_id="held", mmr_size=3, subject="held")
+    assert _post_checkpoint(client, first)[0] == 200
+    tip = get_service()._store.get_checkpoint_witness("held")
+    assert _fork_via(client, route, first) in (200, 201)
+    assert get_service()._store.get_checkpoint_witness("held") == tip
+
+
+def test_entries_counts_a_fork_under_count(monkeypatch, key):
+    client = _checks_client(monkeypatch, "count")
+    first = _checkpoint_cose(key, log_id="counted", mmr_size=3, subject="counted")
+    assert _post_checkpoint(client, first)[0] == 200
+    fork = _checkpoint_cose(key, log_id="counted", mmr_size=3, subject="counted", new_peaks=_peaks_for("x"))
+    assert _post_entry(client, fork).status_code == 201
+    assert list(get_service().checkpoint_checks_tally.values()) == [1]

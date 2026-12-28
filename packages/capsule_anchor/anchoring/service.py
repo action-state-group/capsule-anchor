@@ -2232,8 +2232,8 @@ class AnchorerService:
         under the legacy rule, entry = SHA-256 of the bytes and CT leaf = those 32 octets, so a
         checkpoint statement's Receipt covers its History anchor (interop profile v1 6.2.2).
 
-        The caller has already verified the statement. This never touches a log's checkpoint
-        witness state or the subject index. Idempotent: the same bytes return the stored Receipt.
+        The caller has already verified the statement. It is held to ``_check_against_held``,
+        and this never changes a log's checkpoint witness state or the subject index. Idempotent: the same bytes return the stored Receipt.
         A row the public GET /entries/{id} could not serve (a checkpoint or pre-origin row under
         the same hash) raises ``EntryConflictError``; nothing is appended.
 
@@ -2268,17 +2268,16 @@ class AnchorerService:
                 )
             if self._store.get_statement(entry_hash) is not None:
                 raise EntryConflictError("these bytes are already registered by a route that does not resolve publicly")
-            other_key = False
+            held_refusal = None
             if cp is not None:
                 self._apply_checkpoint_checks(cp)
-                # A log id this witness holds for one key takes no checkpoint of another
-                # (refused under ``CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse``, else counted).
-                try:
-                    self._check_log_key(cp)
-                except LogKeyMismatchError:
-                    if self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
-                        raise
-                    other_key = True
+                # A fork of a held log, or another key's checkpoint under its id: refused under
+                # ``CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse``, else counted.
+                held_refusal = self._held_refusal(cp)
+                if held_refusal is not None and self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
+                    if held_refusal[0] == "log-key":
+                        raise LogKeyMismatchError(held_refusal[1])
+                    raise RollbackError(held_refusal[1])
             entry = self._append_log(_LOG_KIND_SCITT, statement_bytes, logged_at)
             leaf_index = entry.log_index
             tree_size = self._tree.size
@@ -2302,8 +2301,8 @@ class AnchorerService:
             self._store.put_statement(entry_hash, receipt, leaf_index, tree_size, origin=ORIGIN_ENTRY)
             self._sign_and_persist_sth()
         if cp is not None:
-            if other_key:
-                self._tally(cp["log_id"], WOULD_REFUSE, "signed by another key than the log id is held for")
+            if held_refusal is not None:
+                self._tally(cp["log_id"], WOULD_REFUSE, held_refusal[1])
             else:
                 self._count_checkpoint_checks(cp, keeps_something=False)
         return StatementRegistration(
@@ -2621,13 +2620,43 @@ class AnchorerService:
         elif cp.get("claims_out_of_order") and keeps_something:
             self._tally(cp["log_id"], WOULD_LOSE_CONTINUITY, "claims out of order")
 
+    def _check_against_held(self, cp: dict) -> None:
+        """Raise when ``cp`` does not fit what this witness holds for its log: signed by
+        another key (``LogKeyMismatchError``), or a fork or rewrite of it (``RollbackError``).
+        A checkpoint this witness already holds at its size fits; any other is put to the
+        continuity check ``POST /checkpoints`` runs. Moves no state. Every route that
+        registers a checkpoint without advancing the log's state calls this. Caller holds the
+        writer section."""
+        self._check_log_key(cp)
+        tip = self._bound_tip(cp)
+        if tip is None:
+            return
+        held = tip if cp["mmr_size"] == tip["mmr_size"] else None
+        if cp["mmr_size"] < tip["mmr_size"]:
+            record = self._store.get_checkpoint_record(cp["log_id"], cp["mmr_size"])
+            held = None if record is None else {"mmr_root": record["root"]}
+        if held is not None and held["mmr_root"] == cp["root"]:
+            return
+        self._check_checkpoint_continuity(cp)
+
+    def _held_refusal(self, cp: dict) -> tuple[str, str] | None:
+        """``_check_against_held`` as ``(code, detail)``. The detail names no size or root:
+        anyone holding a signed checkpoint can post it to these routes."""
+        try:
+            self._check_against_held(cp)
+        except LogKeyMismatchError as exc:
+            return "log-key", f"log_key_mismatch: {exc}"
+        except RollbackError:
+            return "continuity", f"checkpoint does not extend what this witness holds for log_id {cp['log_id']!r}"
+        return None
+
     def _apply_register_checks(
         self, refusal: tuple[str, str] | None, cp: dict | None
     ) -> tuple[str, str] | None:
         """``screen_statement``'s answer under this service's settings and state: raise under
         ``register_checks=refuse``, else return what it would have raised for. A checkpoint is
         also held to what ``POST /entries`` holds one to: the claim-level checks under
-        ``checkpoint_checks=refuse``, and the key its log id is held for, read as of this
+        ``checkpoint_checks=refuse``, and what this witness holds for its log, read as of this
         registration. Caller holds the writer section."""
         if refusal is None and cp is not None:
             claim_checks = self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE
@@ -2636,10 +2665,7 @@ class AnchorerService:
             elif claim_checks and cp.get("check_refusal"):
                 refusal = ("checkpoint", cp["check_refusal"])
             else:
-                try:
-                    self._check_log_key(cp)
-                except LogKeyMismatchError as exc:
-                    refusal = ("log-key", f"log_key_mismatch: {exc}")
+                refusal = self._held_refusal(cp)
         if refusal is None or self.register_checks != CHECKPOINT_CHECKS_REFUSE:
             return refusal
         code, detail = refusal
@@ -2647,6 +2673,8 @@ class AnchorerService:
             raise CheckpointSignatureError(detail)
         if code == "log-key":
             raise LogKeyMismatchError(detail)
+        if code == "continuity":
+            raise RollbackError(detail)
         raise NotACheckpointError(detail)
 
     def count_register_refusal(self, code: str, detail: str) -> None:

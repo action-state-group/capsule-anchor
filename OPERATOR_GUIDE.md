@@ -174,26 +174,30 @@ registered before this policy keep what was stored then.
 **Checks on `/transparency/register-statement` (`CAPSULE_ANCHOR_REGISTER_CHECKS`).** Two
 kinds of statement are checked there: a CLL checkpoint (content type
 `application/cll-checkpoint+cbor`, or a claims map whose `kind` is `cll-checkpoint`), held to
-what `POST /entries` checks of one, its signature and the key its log id is held for
+what `POST /entries` checks of one, its signature and what the witness holds for its log
 included; and a bare Producer Envelope (an
 Agent Action Capsule capsule-id content type with no CWT `iss` and `sub`), which is not a
 Signed Statement. Any other statement is registered without its signature being verified.
 
 - `count` (the default): registration is unchanged. Each new statement `refuse` would turn
   away is logged as `register checks (count only) would-refuse code=...`, where the code is
-  `signature`, `checkpoint`, `log-key` or `producer-envelope`. The count in that line is per instance
+  `signature`, `checkpoint`, `log-key`, `continuity` or `producer-envelope`. The count in that line is per instance
   and restarts with it, so add up the log lines.
 - `refuse`: such a statement is refused with nothing written: 401 for a checkpoint whose
   signature does not verify, 403 for one signed by another key than its log id is held for,
-  else 400. A statement registered before keeps its Receipt.
+  409 for a fork or rewrite of a held log, else 400. A statement registered before keeps its Receipt.
 
 Run `count` first. A log line does not name the submitter, so set `refuse` once the lines have
 stopped, or once their codes and details match nothing you mean to keep accepting.
 
-**Another key on `POST /entries`.** Once the witness holds a checkpoint for an unenrolled
-log id, a `POST /entries` checkpoint for it signed by another key is counted under
-`CAPSULE_ANCHOR_CHECKPOINT_CHECKS=count` (`checkpoint checks (count only) would-refuse`) and
-refused with 403 `log_key_mismatch`, as `POST /checkpoints` refuses it, under `refuse`.
+**Checkpoints that do not fit what the witness holds.** On `POST /entries`, and on
+`/transparency/register-statement`, a checkpoint is held to what the witness already holds for its
+log: signed by the key an unenrolled log id is held for, and either a checkpoint already held at
+its size or one that passes the continuity check of `POST /checkpoints`. Neither route changes
+that state. One that does not fit is counted under `count` and refused under `refuse`
+(`CAPSULE_ANCHOR_CHECKPOINT_CHECKS` for `/entries`, `CAPSULE_ANCHOR_REGISTER_CHECKS` for
+`register-statement`): 403 `log_key_mismatch` for another key, else 409, naming no size or root.
+A log the witness holds nothing for is not refused.
 
 **Issuers ending `/logs/<N>` (registration policy).** An unenrolled COSE checkpoint whose
 `iss` ends `/logs/<N>` is counted under `CAPSULE_ANCHOR_CHECKPOINT_CHECKS=count` and refused
