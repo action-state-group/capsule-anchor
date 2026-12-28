@@ -457,6 +457,27 @@ def _resolve_verify_key(alg, kid: bytes, entry, submitted_key: bytes | None):
     return pem, kid.hex(), alg, raw
 
 
+def _claim_checks(payload: bytes, issued_at: object) -> tuple[str | None, bool]:
+    """``(refusal, out_of_order)`` under the library's claim-level rules: why the claims
+    map or ``issued_at`` is refused, or ``None``; and whether key order is the only fault
+    of the map. What the witness does with either is ``CAPSULE_ANCHOR_CHECKPOINT_CHECKS``."""
+    from cll.checkpoint.cose_wire import _CLAIMS_READ, _is_issued_at
+    from cll.checkpoint.strictcbor import claim_entries
+
+    out_of_order = False
+    try:
+        claim_entries(payload, known=_CLAIMS_READ)
+    except ValueError as exc:
+        try:
+            claim_entries(payload, ordered=False, known=_CLAIMS_READ)
+        except ValueError as other:
+            return f"claims map is not deterministically encoded: {other}", False
+        out_of_order = bool(exc)
+    if not isinstance(issued_at, str) or not _is_issued_at(issued_at):
+        return "issued_at is not an RFC 3339 date-time", out_of_order
+    return None, out_of_order
+
+
 def parse_and_verify_checkpoint_cose(
     cose_bytes: bytes,
     *,
@@ -775,6 +796,13 @@ def parse_and_verify_checkpoint_cose(
         raise NotACheckpointError("CWT iss and subject must be CBOR text strings")
 
     ids = checkpoint_statement_ids(cose_bytes)
+    claim_refusal, claims_out_of_order = _claim_checks(parsed["payload"], issued_at)
+    # -8 has never compared an enrolled log's kid with its pinned key.
+    kid_refusal = (
+        "kid is not the pinned key of this enrolled log"
+        if entry is not None and alg not in ML_DSA_SIZES and kid != entry.pubkey
+        else None
+    )
     return {
         "v": 1,
         "kind": "mmr_checkpoint",
@@ -812,4 +840,8 @@ def parse_and_verify_checkpoint_cose(
         # JSON wire form has neither.
         "statement_id": ids[0] if ids else None,
         "sig_digest": ids[1] if ids else None,
+        # What the claim-level checks found (see ``_claim_checks``); not signing-body fields.
+        "check_refusal": claim_refusal,
+        "kid_refusal": kid_refusal,
+        "claims_out_of_order": claims_out_of_order,
     }

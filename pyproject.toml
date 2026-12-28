@@ -55,7 +55,7 @@ dependencies = [
     # <0.24: tested through 0.23.x. A later minor is admitted by raising this
     # bound, after packages/tests/test_cll_old_log_root.py passes on it: a log the
     # witness already holds must keep its root.
-    "checkpointed-local-log>=0.4.0,<0.24",
+    "checkpointed-local-log>=0.23.0,<0.24",
 ]
 
 [project.urls]

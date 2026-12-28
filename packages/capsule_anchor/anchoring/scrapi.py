@@ -390,6 +390,10 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
                 )
         try:
             result = await run_in_threadpool(get_service().register_entry, body, cp)
+        except NotACheckpointError as exc:
+            return _problem(400, "Bad Request", str(exc))
+        except CheckpointSignatureError as exc:
+            return _problem(401, "Unauthorized", str(exc))
         except EntryConflictError as exc:
             return _problem(409, "Conflict", str(exc))
         except ReceiptKeyUnavailableError as exc:
@@ -405,7 +409,10 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             content=receipt,
             status_code=201,
             media_type=COSE_CONTENT_TYPE,
-            headers={"Location": _entry_location(request, result.entry_hash)},
+            headers={
+                "Location": _entry_location(request, result.entry_hash),
+                "CLL-Continuity-Reason": "this endpoint asserts no continuity",
+            },
         )
 
     @router.get(
