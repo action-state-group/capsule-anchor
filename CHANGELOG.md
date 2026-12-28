@@ -12,6 +12,9 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Added
 
+- `CAPSULE_ANCHOR_REGISTER_CHECKS`: `/transparency/register-statement` checks a statement that is a CLL
+  checkpoint or a bare Producer Envelope. `count` (the default) registers it as before and logs what
+  `refuse` would turn away.
 - **A burst test**: `deploy/burst_test.py` submits checkpoints of several logs at once and reports status codes and
   latencies. It refuses a host that is not local unless `--allow-public-host` is given. By Steven (#31).
 - **A revision check**: `deploy/check_revision.sh` compares the `git-sha` label of each revision that takes traffic

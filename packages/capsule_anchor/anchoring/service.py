@@ -1214,6 +1214,10 @@ CHECKPOINT_CHECKS_COUNT = "count"
 CHECKPOINT_CHECKS_REFUSE = "refuse"
 CHECKPOINT_CHECKS_SETTINGS = (CHECKPOINT_CHECKS_COUNT, CHECKPOINT_CHECKS_REFUSE)
 
+#: ``CAPSULE_ANCHOR_REGISTER_CHECKS`` takes the same two settings, for what
+#: ``/transparency/register-statement`` does with a statement ``screen_statement`` refuses:
+#: ``count`` (the default) registers it as before and counts it, ``refuse`` refuses it.
+
 #: The two things tallied per ``log_id``.
 WOULD_REFUSE = "would-refuse"
 WOULD_LOSE_CONTINUITY = "would-lose-continuity"
@@ -1238,12 +1242,21 @@ class AnchorerService:
         receipt_issuer: str | None = None,
         mldsa_receipt_keys: dict | None = None,
         checkpoint_checks: str = CHECKPOINT_CHECKS_COUNT,
+        register_checks: str = CHECKPOINT_CHECKS_COUNT,
     ) -> None:
         if checkpoint_checks not in CHECKPOINT_CHECKS_SETTINGS:
             raise ValueError(
                 f"checkpoint_checks must be one of {CHECKPOINT_CHECKS_SETTINGS}, got {checkpoint_checks!r}"
             )
         self.checkpoint_checks = checkpoint_checks
+        if register_checks not in CHECKPOINT_CHECKS_SETTINGS:
+            raise ValueError(
+                f"register_checks must be one of {CHECKPOINT_CHECKS_SETTINGS}, got {register_checks!r}"
+            )
+        self.register_checks = register_checks
+        #: ``count`` only: ``screen_statement`` code -> count. In-process; keyed on the code
+        #: alone, since the statement's own names are not verified.
+        self.register_checks_tally: dict[str, int] = {}
         #: ``count`` only: ``(log_id, WOULD_REFUSE | WOULD_LOSE_CONTINUITY) -> count``. In-process;
         #: the matching WARNING log line is what to count across instances and restarts.
         self.checkpoint_checks_tally: dict[tuple[str, str], int] = {}
@@ -1777,6 +1790,7 @@ class AnchorerService:
         cache_key: str | None = None,
         signed_again: bool = False,
         receipt_alg: int | None = None,
+        screen_refusal: tuple[str, str] | None = None,
     ) -> StatementRegistration:
         """SCITT registration with full metadata (entry-hash scheme, checkpoint witness).
 
@@ -1991,6 +2005,10 @@ class AnchorerService:
                     continuity_grade=cached_continuity_grade,
                     receipt_grade=_receipt_grade(receipt_bytes),
                 )
+
+            # After the lookup: a statement already registered keeps its Receipt.
+            if screen_refusal is not None:
+                self._apply_register_checks(*screen_refusal)
 
             # Not cached: a genuinely new signing act. If it's a checkpoint,
             # validate it against the log's last witnessed state BEFORE any
@@ -2586,6 +2604,16 @@ class AnchorerService:
             self._tally(cp["log_id"], WOULD_REFUSE, refusal)
         elif cp.get("claims_out_of_order") and keeps_something:
             self._tally(cp["log_id"], WOULD_LOSE_CONTINUITY, "claims out of order")
+
+    def _apply_register_checks(self, code: str, detail: str) -> None:
+        """Refuse, or count what ``refuse`` would refuse."""
+        if self.register_checks == CHECKPOINT_CHECKS_REFUSE:
+            if code == "signature":
+                raise CheckpointSignatureError(detail)
+            raise NotACheckpointError(detail)
+        count = self.register_checks_tally.get(code, 0) + 1
+        self.register_checks_tally[code] = count
+        logger.warning("register checks (count only) would-refuse code=%s count=%d: %r", code, count, detail[:200])
 
     def _tally(self, log_id: str, kind: str, reason: str) -> None:
         with self._lock:

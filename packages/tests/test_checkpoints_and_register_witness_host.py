@@ -56,6 +56,7 @@ import pytest
 from cll.checkpoint.core import peaks as mmr_peaks
 from capsule_anchor.anchoring.service import _COSE_GRADE_LABEL, _CWT_IAT, build_cose_receipt
 from capsule_anchor.app import create_app
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from fastapi.testclient import TestClient
@@ -1381,3 +1382,89 @@ def test_receipt_header_set_with_every_optional_field():
         kid=bytes(32),
     )
     _assert_header_set(cbor2.loads(cbor2.loads(receipt).value[0]), {1, 4, 15, 395, -65537, -65538})
+
+
+# --- CAPSULE_ANCHOR_REGISTER_CHECKS on /transparency/register-statement ---
+
+_CAPSULE_ID = "application/agent-action-capsule-id"
+_REGISTER_URL = "/transparency/register-statement"
+
+
+def _checks_client(monkeypatch, setting: str | None) -> TestClient:
+    if setting is None:
+        monkeypatch.delenv("CAPSULE_ANCHOR_REGISTER_CHECKS", raising=False)
+    else:
+        monkeypatch.setenv("CAPSULE_ANCHOR_REGISTER_CHECKS", setting)
+    return TestClient(create_app())
+
+
+def _sign1(header: dict, payload: bytes, key: Ed25519PrivateKey | None = None) -> bytes:
+    protected = cbor2.dumps(header, canonical=True)
+    signature = (
+        key.sign(cbor2.dumps(["Signature1", protected, b"", payload])) if key else bytes(64)
+    )
+    return cbor2.dumps(cbor2.CBORTag(18, [protected, {}, payload, signature]))
+
+
+def _register_statement(client: TestClient, statement: bytes):
+    return client.post(_REGISTER_URL, json={"signed_statement_b64": base64.b64encode(statement).decode()})
+
+
+def _unsigned_checkpoint() -> bytes:
+    key = Ed25519PrivateKey.generate().public_key()
+    kid = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    header = {1: -19, 3: _CLL_CONTENT_TYPE, 4: kid, 15: {1: "victim", 2: "victim"}}
+    return _sign1(header, cbor2.dumps({"kind": "cll-checkpoint"}))
+
+
+def _bare_envelope() -> bytes:
+    return _sign1({1: -19, 3: _CAPSULE_ID, 4: bytes(32)}, bytes(32))
+
+
+REFUSED = [
+    (_unsigned_checkpoint, "signature", 401),
+    (_bare_envelope, "producer-envelope", 400),
+]
+
+
+@pytest.mark.parametrize("statement,code,status", REFUSED)
+def test_count_is_the_default_and_registers(monkeypatch, statement, code, status):
+    client = _checks_client(monkeypatch, None)
+    body = statement()
+    assert _register_statement(client, body).status_code == 200
+    assert get_service().register_checks_tally == {code: 1}
+    # A statement already registered is answered from the log and not counted again.
+    assert _register_statement(client, body).status_code == 200
+    assert get_service().register_checks_tally == {code: 1}
+
+
+@pytest.mark.parametrize("statement,code,status", REFUSED)
+def test_refuse_writes_nothing(monkeypatch, statement, code, status):
+    client = _checks_client(monkeypatch, "refuse")
+    body = statement()
+    assert _register_statement(client, body).status_code == status
+    assert _register_statement(client, body).status_code == status
+
+
+def test_refuse_keeps_the_receipt_of_one_already_registered(monkeypatch):
+    client = _checks_client(monkeypatch, "refuse")
+    body = _bare_envelope()
+    get_service().register_checks = "count"
+    first = _register_statement(client, body).json()
+    get_service().register_checks = "refuse"
+    assert _register_statement(client, body).json()["receipt_b64"] == first["receipt_b64"]
+
+
+@pytest.mark.parametrize("setting", ["count", "refuse"])
+def test_other_statements_register_unread(monkeypatch, setting):
+    client = _checks_client(monkeypatch, setting)
+    signed_statement = _sign1({1: -19, 3: _CAPSULE_ID, 4: bytes(32), 15: {1: "i", 2: "s"}}, bytes(32))
+    anything = _sign1({1: -19}, b"not a checkpoint")
+    for body in (signed_statement, anything, b"\x01\x02"):
+        assert _register_statement(client, body).status_code == 200
+    assert get_service().register_checks_tally == {}
+
+
+def test_an_unknown_setting_stops_startup(monkeypatch):
+    with pytest.raises(RuntimeError, match="CAPSULE_ANCHOR_REGISTER_CHECKS"):
+        _checks_client(monkeypatch, "off")

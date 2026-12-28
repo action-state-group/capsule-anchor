@@ -170,6 +170,22 @@ issuer. `GET /transparency/registration-policy` publishes this policy and what t
 service stores and sends, so an issuer can check before submitting (§8.2). Statements
 registered before this policy keep what was stored then.
 
+**Checks on `/transparency/register-statement` (`CAPSULE_ANCHOR_REGISTER_CHECKS`).** Two
+kinds of statement are checked there: a CLL checkpoint (content type
+`application/cll-checkpoint+cbor`, or a claims map whose `kind` is `cll-checkpoint`), held to
+what `POST /entries` checks of one, its signature included; and a bare Producer Envelope (an
+Agent Action Capsule capsule-id content type with no CWT `iss` and `sub`), which is not a
+Signed Statement. Any other statement is registered without its signature being verified.
+
+- `count` (the default): registration is unchanged. Each new statement `refuse` would turn
+  away is logged as `register checks (count only) would-refuse code=...`, where the code is
+  `signature`, `checkpoint` or `producer-envelope`. The count in that line is per instance
+  and restarts with it, so add up the log lines.
+- `refuse`: such a statement is refused with nothing written: 401 for a checkpoint whose
+  signature does not verify, else 400. A statement registered before keeps its Receipt.
+
+Run `count` first, and set `refuse` once the log lines show no submitter you mean to keep.
+
 **Claim-level checks (`CAPSULE_ANCHOR_CHECKPOINT_CHECKS`).** On both checkpoint routes a
 COSE checkpoint's claims are also held to these rules: the claims map is deterministically
 encoded (integers and lengths shortest, no indefinite length, text claim names, none
@@ -279,6 +295,7 @@ is missing — never silently degraded.
 | `CAPSULE_ANCHOR_ENTRY_RETENTION` | No | Entry-retention window: `unlimited` (default) or a positive integer number of seconds. See "Retention" in §4 "Operate". Defaults to today's behavior — unset changes nothing on upgrade. |
 | `CAPSULE_ANCHOR_ENTRY_RETENTION_SWEEP_INTERVAL` | No | Seconds between background retention sweeps (default `3600`). Only read — and only starts a thread — when `CAPSULE_ANCHOR_ENTRY_RETENTION` is set. |
 | `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF` | No | `off`, `warn` or `enforce` (default). What `POST /checkpoints` does with a native CLL log's checkpoint that carries no `consistency_proof` when this witness already accepted a checkpoint for its `log_id`. `off` registers it; `warn` registers it and logs a `consistency_proof_required would-refuse` warning with a per-`log_id` count; `enforce` refuses it (409, `code: consistency_proof_required`). A checkpoint whose log did not grow (`prev_size` equal to `log_size`), or one in the -03 encoding that grows from the empty log, carries no proof and is never refused for its absence. An `mmr-checkpoint` statement on `/transparency/register-statement` for a `log_id` already held is refused under every policy. Foreign accumulators and the JSON wire form are never affected. Any other value fails startup. |
+| `CAPSULE_ANCHOR_REGISTER_CHECKS` | No | `count` (default) or `refuse`. What `POST /transparency/register-statement` does with a checkpoint or a bare Producer Envelope that fails its checks |
 | `CAPSULE_ANCHOR_CHECKPOINT_SUBMITTERS_FILE` | No | Path to a JSON array of enrolled submitter entries. If absent, the in-package default is used; if empty, all `log_id`s use the open self-asserted-key behavior. |
 | `CAPSULE_ANCHOR_PUBLIC_LOG` | No | `rekor` or `none` (default `none`). Publishes this witness's own STHs to an external public log — see §6 "Plurality" and `docs/architecture/18-public-log-anchor.md`. Refuses to start with `rekor` if the signing key is ephemeral. |
 | `CAPSULE_ANCHOR_REKOR_URL` | No | Rekor instance base URL (default `https://rekor.sigstore.dev`). Only read when `CAPSULE_ANCHOR_PUBLIC_LOG=rekor`. |

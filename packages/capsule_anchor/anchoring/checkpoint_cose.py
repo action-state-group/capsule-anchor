@@ -39,6 +39,7 @@ from .checkpoint_keys import (
     HASH_BY_KID_LEN,
     KEY_HEADER,
     ML_DSA_SIZES,
+    decode_key_header,
     log_hash_for_key,
     ml_dsa_public_key,
     ml_dsa_thumbprint,
@@ -68,6 +69,8 @@ _HDR_ALG = 1
 _HDR_KID = 4
 #: COSE protected-header label for `content_type` (RFC 9052 §3.1).
 _HDR_CONTENT_TYPE = 3
+#: CWT_Claims header parameter (RFC 9597).
+_HDR_CWT_CLAIMS = 15
 
 
 #: CLL names a log by the pair (iss, sub) and leaves ``sub`` free but constant per
@@ -845,3 +848,54 @@ def parse_and_verify_checkpoint_cose(
         "kid_refusal": kid_refusal,
         "claims_out_of_order": claims_out_of_order,
     }
+
+
+#: Content types a Producer Envelope carries (Agent Action Capsule).
+_CAPSULE_ID_CONTENT_TYPES = (
+    "application/agent-action-capsule-id",
+    "application/agent-action-capsule-id-sha384",
+)
+
+
+def screen_statement(
+    cose_bytes: bytes,
+    *,
+    allowlist: SubmitterAllowlist | None,
+    key_headers: list[str],
+) -> tuple[str, str] | None:
+    """What ``/transparency/register-statement`` checks of a statement that is a CLL
+    checkpoint or a bare Producer Envelope: ``(code, detail)`` when it would be refused,
+    else ``None``. Any other statement is registered as before, signature unread.
+
+    ``code`` is ``signature`` (a checkpoint whose signature does not verify), ``checkpoint``
+    (one ``POST /entries`` refuses as malformed, for its key or its ``Checkpoint-Key``
+    field) or ``producer-envelope``.
+    """
+    try:
+        outer = cbor2.loads(cose_bytes)
+        protected_bstr, _unprotected, payload, _signature = getattr(outer, "value", outer)
+        protected = cbor2.loads(protected_bstr) if protected_bstr else {}
+        content_type = protected.get(_HDR_CONTENT_TYPE)
+    except Exception:  # noqa: BLE001 - untrusted input; not a COSE_Sign1 this reads
+        return None
+    try:
+        claims = cbor2.loads(payload)
+        kind = claims.get("kind") if isinstance(claims, dict) else None
+    except Exception:  # noqa: BLE001 - untrusted input
+        kind = None
+    if content_type in _CAPSULE_ID_CONTENT_TYPES:
+        cwt = protected.get(_HDR_CWT_CLAIMS)
+        if isinstance(cwt, dict) and cwt.get(1) and cwt.get(2):
+            return None
+        return "producer-envelope", "a bare Producer Envelope is not a Signed Statement"
+    if content_type != CLL_CHECKPOINT_CONTENT_TYPE and kind != "cll-checkpoint":
+        return None
+    try:
+        parse_and_verify_checkpoint_cose(
+            cose_bytes, allowlist=allowlist, submitted_key=decode_key_header(key_headers)
+        )
+    except CheckpointSignatureError as exc:
+        return "signature", str(exc)
+    except Exception as exc:  # noqa: BLE001 - every other refusal of the checkpoint reader
+        return "checkpoint", str(exc)
+    return None

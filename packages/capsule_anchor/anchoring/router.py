@@ -122,6 +122,7 @@ from .checkpoint_cose import (
     issuer_of,
     log_key,
     parse_and_verify_checkpoint_cose,
+    screen_statement,
 )
 from .checkpoint_read import READ_SIGNATURE_HEADER, READ_TIME_HEADER, ReadRefused, verify_read
 from .checkpoint_json import CLL_CHECKPOINT_JSON_CONTENT_TYPE, parse_and_verify_checkpoint_json
@@ -924,9 +925,18 @@ def get_router() -> APIRouter:
 
         svc = get_service()
         receipt_alg = requested_receipt_alg(request)
+        screen_refusal = screen_statement(
+            statement_bytes,
+            allowlist=get_submitters(),
+            key_headers=request.headers.getlist(KEY_HEADER),
+        )
         try:
-            result = svc.register_signed_statement_full(statement_bytes, receipt_alg=receipt_alg)
-        except (CheckpointPayloadError, SubjectRefusedError) as exc:
+            result = svc.register_signed_statement_full(
+                statement_bytes, receipt_alg=receipt_alg, screen_refusal=screen_refusal
+            )
+        except CheckpointSignatureError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except (CheckpointPayloadError, NotACheckpointError, SubjectRefusedError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (ReceiptAlgError, ReceiptKeyUnavailableError, ReceiptReissueError) as exc:
             raise receipt_alg_http_error(exc) from exc
