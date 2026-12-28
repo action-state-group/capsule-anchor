@@ -732,7 +732,8 @@ service: `receipts` gives the entry rule for each
 not signed), that the signature covers the Merkle root alone, and the receipt key
 (`key_id`, `/anchor/log-pubkey`, `/.well-known/did.json`, key selection and
 rotation). `signed_tree_heads` gives the tree-head signing input, which writes the
-timestamp ending in `+00:00` where `GET /anchor/sth` shows `Z` (#144 tracks the fix), and how to bind a
+timestamp ending in `+00:00` where `GET /anchor/sth` shows `Z` in `timestamp` (`signed_timestamp`
+carries the signed string), and how to bind a
 receipt's root at its `tree_size` to a verified tree head with
 `GET /anchor/consistency-proof`.
 

@@ -287,9 +287,11 @@ repo, and not in a shell history file.
 **Key identity.** `key_id` is the first 16 hex characters of `sha256(pubkey_bytes)`
 — derived the same way wherever it appears (`/health`, `/anchor/log-pubkey`,
 `/.well-known/did.json`, every JSON `Signature` object, and, since
-capsule-anchor#104, the protected `kid` (4) of every COSE Receipt). Receipts issued
+capsule-anchor#104, the protected `kid` (4) of every Ed25519 COSE Receipt; an ML-DSA Receipt
+names its own key by its COSE Key Thumbprint). Receipts issued
 before #104 carry no `kid`; a verifier resolves their key from one of those surfaces.
-See **Key rotation** below.
+Those surfaces give the current Ed25519 key; ML-DSA keys and retired keys are in
+`GET /.well-known/scitt-keys`. See **Key rotation** below.
 
 **`did:web` identity.** The DID document at `/.well-known/did.json` is derived from
 `CAPSULE_ANCHOR_PUBLIC_HOST` at request time — never hard-coded. When you host an
@@ -607,7 +609,8 @@ when present, the witness grade (-65537) and `cll-continuity` (-65538, `[status,
 Receipts issued before capsule-anchor#104 carry only `iat` in their claims and no
 `kid`. A verifier resolves the witness key out of band (`GET /.well-known/did.json`
 or `GET /anchor/log-pubkey`), selecting it by the receipt's `kid` or, for a
-receipt without one, trying the published keys until one verifies. Receipts
+receipt without one, trying the published keys until one verifies. An ML-DSA or retired key
+is only in `GET /.well-known/scitt-keys`. Receipts
 issued before a rotation stay verifiable only for as long as the retired public
 key remains published.
 

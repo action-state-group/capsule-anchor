@@ -814,12 +814,13 @@ def get_router() -> APIRouter:
         (An ML-DSA Receipt, issued only on request or for a CNSA 2.0 checkpoint, names its own key
         by the raw COSE Key Thumbprint as ``kid``; that key is in ``/.well-known/scitt-keys``.)
 
-        A COSE Receipt names the same ``key_id`` in its protected ``kid`` (4)
+        An Ed25519 COSE Receipt names the same ``key_id`` in its protected ``kid`` (4)
         since capsule-anchor#104 (RFC 9943 Section 6); receipts issued before
         that carry no ``kid``. Either way a relying party takes the key itself
         from HERE (or from ``/.well-known/did.json``), never from the receipt,
         and for a receipt without ``kid`` tries each published key across a
-        rotation boundary.
+        rotation boundary. A retired key is in ``/.well-known/scitt-keys``,
+        not here.
 
         The monitor provisions this out-of-band and uses it to independently
         verify every STH signature -- this is what decouples the monitor from
