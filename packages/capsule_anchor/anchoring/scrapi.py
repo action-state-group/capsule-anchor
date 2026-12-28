@@ -58,6 +58,7 @@ from .service import (
     MAX_STATEMENT_BYTES,
     CheckpointSignatureError,
     EntryConflictError,
+    LogKeyMismatchError,
     NotACheckpointError,
     ReceiptKeyUnavailableError,
     ReceiptReissueError,
@@ -394,6 +395,8 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             return _problem(400, "Bad Request", str(exc))
         except CheckpointSignatureError as exc:
             return _problem(401, "Unauthorized", str(exc))
+        except LogKeyMismatchError as exc:
+            return _problem(403, "Forbidden", f"log_key_mismatch: {exc}")
         except EntryConflictError as exc:
             return _problem(409, "Conflict", str(exc))
         except ReceiptKeyUnavailableError as exc:

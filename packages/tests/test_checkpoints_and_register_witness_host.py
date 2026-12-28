@@ -1468,3 +1468,30 @@ def test_other_statements_register_unread(monkeypatch, setting):
 def test_an_unknown_setting_stops_startup(monkeypatch):
     with pytest.raises(RuntimeError, match="CAPSULE_ANCHOR_REGISTER_CHECKS"):
         _checks_client(monkeypatch, "off")
+
+
+# --- POST /entries and the key a log id is held for ---
+
+
+def _post_entry(client: TestClient, cose_bytes: bytes):
+    return client.post("/entries", content=cose_bytes, headers={"Content-Type": "application/cose"})
+
+
+@pytest.mark.parametrize("setting,status", [("count", 201), ("refuse", 403)])
+def test_entries_with_another_key_for_a_held_log_id(monkeypatch, key, setting, status):
+    monkeypatch.setenv("CAPSULE_ANCHOR_CHECKPOINT_CHECKS", setting)
+    client = TestClient(create_app())
+    log_id = "held-log"
+    first = _checkpoint_cose(key, log_id=log_id, mmr_size=1, subject=log_id)
+    assert _post_checkpoint(client, first)[0] == 200
+    same = _checkpoint_cose(key, log_id=log_id, mmr_size=3, subject=log_id)
+    assert _post_entry(client, same).status_code == 201
+    other = _checkpoint_cose(Ed25519PrivateKey.generate(), log_id=log_id, mmr_size=3, subject=log_id)
+    response = _post_entry(client, other)
+    assert response.status_code == status
+    tally = get_service().checkpoint_checks_tally
+    if setting == "count":
+        assert list(tally.values()) == [1]
+    else:
+        assert b"log_key_mismatch" in response.content
+        assert not tally

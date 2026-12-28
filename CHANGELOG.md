@@ -12,6 +12,8 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Added
 
+- `POST /entries` checks the key a log id is held for, under `CAPSULE_ANCHOR_CHECKPOINT_CHECKS`: `count`
+  logs a checkpoint signed by another key, `refuse` answers 403 `log_key_mismatch`.
 - `CAPSULE_ANCHOR_REGISTER_CHECKS`: `/transparency/register-statement` checks a statement that is a CLL
   checkpoint or a bare Producer Envelope. `count` (the default) registers it as before and logs what
   `refuse` would turn away.

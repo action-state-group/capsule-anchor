@@ -2264,8 +2264,17 @@ class AnchorerService:
                 )
             if self._store.get_statement(entry_hash) is not None:
                 raise EntryConflictError("these bytes are already registered by a route that does not resolve publicly")
+            other_key = False
             if cp is not None:
                 self._apply_checkpoint_checks(cp)
+                # A log id this witness holds for one key takes no checkpoint of another
+                # (refused under ``CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse``, else counted).
+                try:
+                    self._check_log_key(cp)
+                except LogKeyMismatchError:
+                    if self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
+                        raise
+                    other_key = True
             entry = self._append_log(_LOG_KIND_SCITT, statement_bytes, logged_at)
             leaf_index = entry.log_index
             tree_size = self._tree.size
@@ -2289,7 +2298,10 @@ class AnchorerService:
             self._store.put_statement(entry_hash, receipt, leaf_index, tree_size, origin=ORIGIN_ENTRY)
             self._sign_and_persist_sth()
         if cp is not None:
-            self._count_checkpoint_checks(cp, keeps_something=False)
+            if other_key:
+                self._tally(cp["log_id"], WOULD_REFUSE, "signed by another key than the log id is held for")
+            else:
+                self._count_checkpoint_checks(cp, keeps_something=False)
         return StatementRegistration(
             receipt=receipt,
             entry_hash=entry_hash,
