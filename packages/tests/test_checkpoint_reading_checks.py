@@ -145,7 +145,33 @@ def test_key_order_is_registered_without_continuity_and_moves_no_state(monkeypat
     assert after.json()["continuity_grade"] == "first-seen"
     assert _continuity(after.json())[0] == 0
     again = _post(client, _statement(key, "log-o", out_of_order))
-    assert again.json()["continuity_reason"] == "the Receipt for this checkpoint was issued without it"
+    assert again.json()["continuity_reason"] == "claims out of order"
+
+
+@pytest.mark.parametrize("setting", ["count", "refuse"])
+def test_key_order_changes_no_existing_refusal(monkeypatch, setting):
+    client = _client(monkeypatch, setting)
+    key = Ed25519PrivateKey.generate()
+    assert _post(client, _statement(key, "log-f", _GOOD, subject="log-f")).status_code == 200
+    peaks = cbor2.dumps([b"\x22" * 32], canonical=True)
+    grown = _claims(log_size=3, prev_size=1, prev_commitment=peaks)
+    assert cbor2.dumps(grown) != _enc(grown)
+    # Under the default proof policy, growth without a proof is refused in either order.
+    for payload in (_enc(grown), cbor2.dumps(grown)):
+        assert _post(client, _statement(key, "log-f", payload, subject="log-f")).status_code == 409
+    assert get_service().checkpoint_checks_tally == {}
+
+
+def test_count_tallies_nothing_for_what_would_not_change(monkeypatch):
+    client = _client(monkeypatch, "count")
+    key = Ed25519PrivateKey.generate()
+    statement = _statement(key, "log-t", cbor2.dumps(_claims()))
+    assert _post(client, statement, "/entries").status_code == 201
+    assert get_service().checkpoint_checks_tally == {}
+    bad = _statement(key, "log-t", _REFUSED["issued-at"])
+    assert _post(client, bad, "/entries").status_code == 201
+    assert _post(client, bad, "/entries").status_code == 201
+    assert get_service().checkpoint_checks_tally == {("log-t", "would-refuse"): 1}
 
 
 def test_count_tallies_key_order_apart_and_keeps_continuity(monkeypatch):

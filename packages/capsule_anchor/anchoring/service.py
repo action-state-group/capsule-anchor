@@ -305,19 +305,19 @@ def _decode_cose_sign1(data: bytes) -> tuple[bytes, dict, bytes | None, bytes] |
 
 def continuity_reason(receipt: bytes, cp: dict | None) -> str | None:
     """Why ``receipt`` carries no ``cll-continuity``, or ``None`` when it does. ``cp`` is the
-    checkpoint just registered, or ``None`` for a resubmission."""
+    checkpoint just registered, as ``witness_checkpoint`` left it."""
     decoded = _decode_cose_sign1(receipt)
     if decoded is not None and _COSE_CONTINUITY_LABEL in cbor2.loads(decoded[0]):
         return None
-    if cp is None:
-        return "the Receipt for this checkpoint was issued without it"
-    if cp.get("claims_out_of_order"):
+    if cp.get("out_of_order_applied"):
         return "claims out of order"
+    if cp.get("signed_again"):
+        return "a checkpoint signed again carries no assertion"
     if "consistency_proof" not in cp:
         return "the JSON form carries no continuity assertion"
     if cp["consistency_proof"] is None and cp["prev_size"] not in (0, cp["mmr_size"]):
         return "no consistency_proof"
-    return "not continuity-checked against an earlier checkpoint this witness holds"
+    return "the witness holds no earlier checkpoint that this one was checked against"
 
 
 def _receipt_asserts_continuity(receipt: bytes, sig_digest: str) -> bool:
@@ -2047,6 +2047,11 @@ class AnchorerService:
             # legacy path just above.
             continuity_grade: str | None = None
             if checkpoint_continuity is not None:
+                checkpoint_continuity["signed_again"] = signed_again
+                checkpoint_continuity["out_of_order_applied"] = bool(
+                    checkpoint_continuity.get("claims_out_of_order")
+                    and self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE
+                )
                 if signed_again:
                     # CLL -04: a copy signed again is checked like any other
                     # checkpoint, and refused unless its prev still equals the
@@ -2201,6 +2206,11 @@ class AnchorerService:
             # _check_checkpoint_continuity's docstring.
             if checkpoint_continuity is not None:
                 self._advance_tip(checkpoint_continuity, continuity_grade)
+                self._count_checkpoint_checks(
+                    checkpoint_continuity,
+                    keeps_something=continuity_assertion is not None
+                    or continuity_grade != CONTINUITY_GRADE_REGISTERED,
+                )
 
             if want_alg != primary_alg:
                 receipt = self._receipt_in_alg(
@@ -2287,6 +2297,8 @@ class AnchorerService:
             )
             self._store.put_statement(entry_hash, receipt, leaf_index, tree_size, origin=ORIGIN_ENTRY)
             self._sign_and_persist_sth()
+            if cp is not None:
+                self._count_checkpoint_checks(cp, keeps_something=False)
         return StatementRegistration(
             receipt=receipt,
             entry_hash=entry_hash,
@@ -2398,6 +2410,15 @@ class AnchorerService:
             )
 
     def _check_checkpoint_continuity(self, cp: dict) -> str:
+        """:meth:`_continuity_grade`, with every refusal of it; under ``refuse`` an accepted
+        checkpoint whose claims are out of key order is only ``registered``: it is not
+        continuity-asserted and moves no state."""
+        grade = self._continuity_grade(cp)
+        if cp.get("claims_out_of_order") and self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
+            return CONTINUITY_GRADE_REGISTERED
+        return grade
+
+    def _continuity_grade(self, cp: dict) -> str:
         """Stage-2 continuity gate for ``POST /checkpoints``. Caller holds ``self._lock``
         (same discipline as ``_check_checkpoint_consistency``).
 
@@ -2456,9 +2477,6 @@ class AnchorerService:
             math over SHA-384 (checked against the CLL vectors).
         """
         prev = self._bound_tip(cp)
-        if cp.get("claims_out_of_order") and self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
-            # Registered, never continuity-asserted, and no state moves.
-            return CONTINUITY_GRADE_REGISTERED
         if prev is None:
             return CONTINUITY_GRADE_FIRST_SEEN
 
@@ -2577,17 +2595,23 @@ class AnchorerService:
         )
 
     def _apply_checkpoint_checks(self, cp: dict) -> None:
-        """Refuse (``NotACheckpointError``) or count what the parser found in ``cp``."""
-        refusal = cp.get("kid_refusal") or cp.get("check_refusal")
-        if self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
-            if cp.get("kid_refusal"):
-                raise CheckpointSignatureError(refusal)
-            if refusal:
-                raise NotACheckpointError(refusal)
+        """Under ``refuse``, raise for what the parser found in ``cp``."""
+        if self.checkpoint_checks != CHECKPOINT_CHECKS_REFUSE:
             return
+        if cp.get("kid_refusal"):
+            raise CheckpointSignatureError(cp["kid_refusal"])
+        if cp.get("check_refusal"):
+            raise NotACheckpointError(cp["check_refusal"])
+
+    def _count_checkpoint_checks(self, cp: dict, *, keeps_something: bool) -> None:
+        """``count``: tally what ``refuse`` would have done differently with ``cp``, which
+        was just registered. ``keeps_something``: it was given an assertion or moved state."""
+        if self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
+            return
+        refusal = cp.get("kid_refusal") or cp.get("check_refusal")
         if refusal:
             self._tally(cp["log_id"], WOULD_REFUSE, refusal)
-        elif cp.get("claims_out_of_order"):
+        elif cp.get("claims_out_of_order") and keeps_something:
             self._tally(cp["log_id"], WOULD_LOSE_CONTINUITY, "claims out of order")
 
     def _tally(self, log_id: str, kind: str, reason: str) -> None:
@@ -2659,6 +2683,28 @@ class AnchorerService:
             )
             self._record_checkpoint_read_surface(cp, result)
         return result
+
+    def resubmitted_checkpoint(self, cose_bytes: bytes) -> dict:
+        """What :func:`continuity_reason` reads, from the claims of a statement registered
+        before. Its Receipt is the earlier one; this only explains it."""
+        decoded = _decode_cose_sign1(cose_bytes)
+        claims = cbor2.loads(decoded[2])
+        cp = {
+            "consistency_proof": claims.get("consistency_proof"),
+            "prev_size": claims.get("prev_size"),
+            "mmr_size": claims.get("log_size"),
+        }
+        statement_id, sig_digest = checkpoint_statement_ids(cose_bytes)
+        prior = self._store.get_checkpoint_statement(statement_id)
+        if prior is not None:
+            # A second registration of one Sig_structure is a copy signed again.
+            copies = self._store.get_checkpoint_statements_by_digest(prior["log_id"], sig_digest)
+            cp["signed_again"] = len(copies) > 1
+        if self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
+            from .checkpoint_cose import _claim_checks
+
+            cp["out_of_order_applied"] = _claim_checks(decoded[2], claims.get("issued_at"))[1]
+        return cp
 
     def checkpoint_resubmission(self, cose_bytes: bytes) -> StatementRegistration | None:
         """The earlier registration of a checkpoint statement submitted again

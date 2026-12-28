@@ -172,8 +172,9 @@ registered before this policy keep what was stored then.
 
 **Claim-level checks (`CAPSULE_ANCHOR_CHECKPOINT_CHECKS`).** On both checkpoint routes a
 COSE checkpoint's claims are also held to these rules: the claims map is deterministically
-encoded (integers, tags and lengths shortest, no indefinite length, no tag, text claim
-names, none repeated), `issued_at` is an RFC 3339 date-time, and an enrolled log's `kid`
+encoded (integers and lengths shortest, no indefinite length, text claim names, none
+repeated, no tag except inside the value of a claim the format does not define),
+`issued_at` is an RFC 3339 date-time with upper-case `T` and `Z` and no leap second, and an enrolled log's `kid`
 under `alg` -8 is its pinned key.
 
 - `count` (the default): registration is unchanged. Each checkpoint that `refuse` would

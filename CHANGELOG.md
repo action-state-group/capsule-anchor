@@ -14,7 +14,7 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   `/anchor/anchor` result a signed root (#161), cite RFC 9942 for the Receipt format (#215), use
   `seal()` in ADOPT.md, and drop internal references from the hostname lint's text. The cross-witness build
   notes and the tree-size watcher example are removed.
-- `checkpointed-local-log` is bounded to `>=0.4.0,<0.24` (it had no upper bound), so a later minor release
+- `checkpointed-local-log` is bounded to `>=0.23.0,<0.24` (it had no upper bound), so a later minor release
   reaches the witness only when this bound is raised.
 
 ### Added
@@ -29,12 +29,11 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 - **Claim-level checks on a COSE checkpoint, with a count-only first step.** `CAPSULE_ANCHOR_CHECKPOINT_CHECKS` is
   `count` (the default: registration is unchanged, and each `log_id`'s would-be outcomes are logged and counted)
   or `refuse`. Under `refuse`, both checkpoint routes refuse a claims map that is not deterministically encoded
-  (a CBOR integer, tag or length that is not shortest, an indefinite length, a tag, a repeated or non-text claim
-  name), an `issued_at` that is not an RFC 3339 date-time, and, for an enrolled log under `alg` -8, a `kid` that is
+  (a CBOR integer or length that is not shortest, an indefinite length, a tag outside the value of a claim the
+  format does not define, a repeated or non-text claim name), an `issued_at` that is not an RFC 3339 date-time, and, for an enrolled log under `alg` -8, a `kid` that is
   not its pinned key; a map whose only fault is key order is registered without `cll-continuity` and moves no state.
 - The answer to `POST /checkpoints` carries `continuity_reason` when the Receipt has no `cll-continuity`;
   `POST /entries` says so in a `CLL-Continuity-Reason` header.
-- `checkpointed-local-log` 0.23.0 is now the lowest version accepted.
 
 ## [0.4.0] — 2026-12-23
 

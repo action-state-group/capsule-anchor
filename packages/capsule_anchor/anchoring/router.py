@@ -1087,7 +1087,7 @@ def get_router() -> APIRouter:
         except (ReceiptAlgError, ReceiptKeyUnavailableError, ReceiptReissueError) as exc:
             raise receipt_alg_http_error(exc) from exc
         if earlier is not None:
-            return _stamp_response(earlier, None)
+            return _stamp_response(earlier, get_service().resubmitted_checkpoint(cose_bytes))
         try:
             try:
                 submitted_key = decode_key_header(key_headers)

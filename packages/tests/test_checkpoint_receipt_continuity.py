@@ -309,6 +309,7 @@ def test_a_copy_signed_again_while_the_state_equals_it_has_no_assertion(client):
     status, copy = _post_ml(client, idle_copy, pk)
     assert status == 200, copy
     assert _LABEL not in _protected(copy)
+    assert copy["continuity_reason"] == "a checkpoint signed again carries no assertion"
     assert copy["leaf_index"] == original["leaf_index"] + 1
     assert _protected(copy)[_CWT_CLAIMS][6] >= _protected(original)[_CWT_CLAIMS][6]
     # The original Receipt is unchanged, and so is the state: the same copy
@@ -316,6 +317,7 @@ def test_a_copy_signed_again_while_the_state_equals_it_has_no_assertion(client):
     assert _post_ml(client, idle, pk)[1]["receipt_b64"] == original["receipt_b64"]
     again = _post_ml(client, idle_copy, pk)[1]
     assert again["receipt_b64"] == copy["receipt_b64"]
+    assert again["continuity_reason"] == copy["continuity_reason"]
     # One digest never has two registrations that assert continuity.
     after = _post_ml(client, _ml_dsa_copy_pair(log, s1, s1, "2026-10-13T03:00:00Z", sk, pk)[0], pk)[1]
     assert after["leaf_index"] == copy["leaf_index"] + 1
