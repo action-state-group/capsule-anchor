@@ -195,7 +195,7 @@ stopped, or once their codes and details match nothing you mean to keep acceptin
 log: signed by the key an unenrolled log id is held for, and either a checkpoint already held at
 its size or one that passes the continuity check of `POST /checkpoints`. Neither route changes
 that state. One that does not fit is counted under `count` and refused under `refuse`
-(`CAPSULE_ANCHOR_CHECKPOINT_CHECKS` for `/entries`, `CAPSULE_ANCHOR_REGISTER_CHECKS` for
+(`CAPSULE_ANCHOR_ENTRIES_CHECKS` for `/entries`, `CAPSULE_ANCHOR_REGISTER_CHECKS` for
 `register-statement`): 403 `log_key_mismatch` for another key, else 409, naming no size or root.
 A log the witness holds nothing for is not refused.
 
@@ -315,6 +315,7 @@ is missing — never silently degraded.
 | `CAPSULE_ANCHOR_ENTRY_RETENTION_SWEEP_INTERVAL` | No | Seconds between background retention sweeps (default `3600`). Only read — and only starts a thread — when `CAPSULE_ANCHOR_ENTRY_RETENTION` is set. |
 | `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF` | No | `off`, `warn` or `enforce` (default). What `POST /checkpoints` does with a native CLL log's checkpoint that carries no `consistency_proof` when this witness already accepted a checkpoint for its `log_id`. `off` registers it; `warn` registers it and logs a `consistency_proof_required would-refuse` warning with a per-`log_id` count; `enforce` refuses it (409, `code: consistency_proof_required`). A checkpoint whose log did not grow (`prev_size` equal to `log_size`), or one in the -03 encoding that grows from the empty log, carries no proof and is never refused for its absence. An `mmr-checkpoint` statement on `/transparency/register-statement` for a `log_id` already held is refused under every policy. Foreign accumulators and the JSON wire form are never affected. Any other value fails startup. |
 | `CAPSULE_ANCHOR_REGISTER_CHECKS` | No | `count` (default) or `refuse`. What `POST /transparency/register-statement` does with a checkpoint or a bare Producer Envelope that fails its checks |
+| `CAPSULE_ANCHOR_ENTRIES_CHECKS` | No | `count` (default) or `refuse`. What `POST /entries` does with a checkpoint that does not fit what the witness holds for its log |
 | `CAPSULE_ANCHOR_CHECKPOINT_SUBMITTERS_FILE` | No | Path to a JSON array of enrolled submitter entries. If absent, the in-package default is used; if empty, all `log_id`s use the open self-asserted-key behavior. |
 | `CAPSULE_ANCHOR_PUBLIC_LOG` | No | `rekor` or `none` (default `none`). Publishes this witness's own STHs to an external public log — see §6 "Plurality" and `docs/architecture/18-public-log-anchor.md`. Refuses to start with `rekor` if the signing key is ephemeral. |
 | `CAPSULE_ANCHOR_REKOR_URL` | No | Rekor instance base URL (default `https://rekor.sigstore.dev`). Only read when `CAPSULE_ANCHOR_PUBLIC_LOG=rekor`. |

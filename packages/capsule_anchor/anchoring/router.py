@@ -897,7 +897,8 @@ def get_router() -> APIRouter:
 
         Under ``CAPSULE_ANCHOR_REGISTER_CHECKS=refuse`` a new CLL checkpoint that
         ``POST /entries`` would refuse, or a bare Producer Envelope, is refused (400,
-        401 for a signature, 403 for another key than the log id is held for).
+        401 for a signature, 403 for another key than the log id is held for, 409 for a
+        fork or rewrite of a held log, naming no size or root).
 
         400 for a statement not yet registered whose CWT ``sub``, or whose
         ``mmr-checkpoint`` payload ``log_id``, is over 1024 bytes of UTF-8 or contains

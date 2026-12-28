@@ -67,6 +67,7 @@ from . import ct
 from .payload_policy import EmbeddedPayloadPolicy, stored_payload
 from .ct_cache import CachedTree
 from .store import (
+    _lacks_proof,
     ORIGIN_CHECKPOINT,
     ORIGIN_ENTRY,
     ORIGIN_PLAIN,
@@ -1220,6 +1221,9 @@ CHECKPOINT_CHECKS_SETTINGS = (CHECKPOINT_CHECKS_COUNT, CHECKPOINT_CHECKS_REFUSE)
 #: ``/transparency/register-statement`` does with a statement ``screen_statement`` refuses:
 #: ``count`` (the default) registers it as before and counts it, ``refuse`` refuses it.
 
+#: ``CAPSULE_ANCHOR_ENTRIES_CHECKS``, the same two settings: what ``POST /entries`` does with a
+#: checkpoint that does not fit what the witness holds for its log.
+
 #: The two things tallied per ``log_id``.
 WOULD_REFUSE = "would-refuse"
 WOULD_LOSE_CONTINUITY = "would-lose-continuity"
@@ -1245,6 +1249,7 @@ class AnchorerService:
         mldsa_receipt_keys: dict | None = None,
         checkpoint_checks: str = CHECKPOINT_CHECKS_COUNT,
         register_checks: str = CHECKPOINT_CHECKS_COUNT,
+        entries_checks: str = CHECKPOINT_CHECKS_COUNT,
     ) -> None:
         if checkpoint_checks not in CHECKPOINT_CHECKS_SETTINGS:
             raise ValueError(
@@ -1256,6 +1261,11 @@ class AnchorerService:
                 f"register_checks must be one of {CHECKPOINT_CHECKS_SETTINGS}, got {register_checks!r}"
             )
         self.register_checks = register_checks
+        if entries_checks not in CHECKPOINT_CHECKS_SETTINGS:
+            raise ValueError(
+                f"entries_checks must be one of {CHECKPOINT_CHECKS_SETTINGS}, got {entries_checks!r}"
+            )
+        self.entries_checks = entries_checks
         #: ``count`` only: ``screen_statement`` code -> count. In-process; keyed on the code
         #: alone, since the statement's own names are not verified.
         self.register_checks_tally: dict[str, int] = {}
@@ -2272,9 +2282,9 @@ class AnchorerService:
             if cp is not None:
                 self._apply_checkpoint_checks(cp)
                 # A fork of a held log, or another key's checkpoint under its id: refused under
-                # ``CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse``, else counted.
+                # ``CAPSULE_ANCHOR_ENTRIES_CHECKS=refuse``, else counted.
                 held_refusal = self._held_refusal(cp)
-                if held_refusal is not None and self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
+                if held_refusal is not None and self.entries_checks == CHECKPOINT_CHECKS_REFUSE:
                     if held_refusal[0] == "log-key":
                         raise LogKeyMismatchError(held_refusal[1])
                     raise RollbackError(held_refusal[1])
@@ -2303,8 +2313,7 @@ class AnchorerService:
         if cp is not None:
             if held_refusal is not None:
                 self._tally(cp["log_id"], WOULD_REFUSE, held_refusal[1])
-            else:
-                self._count_checkpoint_checks(cp, keeps_something=False)
+            self._count_checkpoint_checks(cp, keeps_something=False)
         return StatementRegistration(
             receipt=receipt,
             entry_hash=entry_hash,
@@ -2633,8 +2642,9 @@ class AnchorerService:
             return
         held = tip if cp["mmr_size"] == tip["mmr_size"] else None
         if cp["mmr_size"] < tip["mmr_size"]:
+            # Only a record whose continuity was proved says what the log's history is.
             record = self._store.get_checkpoint_record(cp["log_id"], cp["mmr_size"])
-            held = None if record is None else {"mmr_root": record["root"]}
+            held = None if record is None or _lacks_proof(record) else {"mmr_root": record["root"]}
         if held is not None and held["mmr_root"] == cp["root"]:
             return
         self._check_checkpoint_continuity(cp)

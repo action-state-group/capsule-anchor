@@ -1522,7 +1522,7 @@ def _post_entry(client: TestClient, cose_bytes: bytes):
 
 @pytest.mark.parametrize("setting,status", [("count", 201), ("refuse", 403)])
 def test_entries_with_another_key_for_a_held_log_id(monkeypatch, key, setting, status):
-    monkeypatch.setenv("CAPSULE_ANCHOR_CHECKPOINT_CHECKS", setting)
+    monkeypatch.setenv("CAPSULE_ANCHOR_ENTRIES_CHECKS", setting)
     client = TestClient(create_app())
     log_id = "held-log"
     first = _checkpoint_cose(key, log_id=log_id, mmr_size=1, subject=log_id)
@@ -1630,7 +1630,7 @@ _CHECKPOINT_ROUTES = ["/checkpoints", "/entries", "/transparency/register-statem
 
 
 def _refusing_client(monkeypatch) -> TestClient:
-    monkeypatch.setenv("CAPSULE_ANCHOR_CHECKPOINT_CHECKS", "refuse")
+    monkeypatch.setenv("CAPSULE_ANCHOR_ENTRIES_CHECKS", "refuse")
     return _checks_client(monkeypatch, "refuse")
 
 
@@ -1679,9 +1679,43 @@ def test_the_held_checkpoint_itself_is_accepted_and_moves_nothing(monkeypatch, k
 
 
 def test_entries_counts_a_fork_under_count(monkeypatch, key):
+    monkeypatch.setenv("CAPSULE_ANCHOR_ENTRIES_CHECKS", "count")
     client = _checks_client(monkeypatch, "count")
     first = _checkpoint_cose(key, log_id="counted", mmr_size=3, subject="counted")
     assert _post_checkpoint(client, first)[0] == 200
     fork = _checkpoint_cose(key, log_id="counted", mmr_size=3, subject="counted", new_peaks=_peaks_for("x"))
     assert _post_entry(client, fork).status_code == 201
+    assert _register_statement(client, fork).status_code == 200
     assert list(get_service().checkpoint_checks_tally.values()) == [1]
+    assert get_service().register_checks_tally == {"continuity": 1}
+
+
+@pytest.mark.parametrize("route", ["/entries", "/transparency/register-statement"])
+def test_an_earlier_proved_checkpoint_fits_and_an_unproved_one_does_not(monkeypatch, key, route):
+    client = _refusing_client(monkeypatch)
+    earlier = _checkpoint_cose(key, log_id="history", mmr_size=1, subject="history")
+    assert _post_checkpoint(client, earlier)[0] == 200
+    service = get_service()
+    tip = service._store.get_checkpoint_witness("history")
+    # The tip moved on: what was proved at size 1 still fits.
+    monkeypatch.setattr(service, "_bound_tip", lambda cp: {**tip, "mmr_size": 4, "mmr_root": "00" * 32})
+    assert _fork_via(client, route, earlier) in (200, 201)
+    # A record registered without a proof says nothing about the history.
+    record = service._store.get_checkpoint_record("history", 1)
+    monkeypatch.setattr(
+        service._store, "get_checkpoint_record", lambda log_id, size: {**record, "continuity_grade": "registered"}
+    )
+    again = _checkpoint_cose(key, log_id="history", mmr_size=1, subject="history", issued_at="2026-08-27T00:00:00Z")
+    assert _fork_via(client, route, again) == 409
+
+
+def test_a_refusal_for_the_held_state_names_no_size_or_root(monkeypatch, key):
+    client = _refusing_client(monkeypatch)
+    first = _checkpoint_cose(key, log_id="quiet", mmr_size=3, subject="quiet")
+    assert _post_checkpoint(client, first)[0] == 200
+    root = get_service()._store.get_checkpoint_witness("quiet")["mmr_root"]
+    fork = _checkpoint_cose(key, log_id="quiet", mmr_size=3, subject="quiet", new_peaks=_peaks_for("y"))
+    refused = _register_statement(client, fork)
+    assert refused.status_code == 409
+    for body in (refused.content, _post_entry(client, fork).content):
+        assert b"does not extend" in body and root.encode() not in body and b"size" not in body

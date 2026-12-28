@@ -245,6 +245,13 @@ def create_app() -> FastAPI:
             f"got {register_checks!r}"
         )
 
+    entries_checks = os.environ.get("CAPSULE_ANCHOR_ENTRIES_CHECKS", CHECKPOINT_CHECKS_COUNT).strip().lower()
+    if entries_checks not in CHECKPOINT_CHECKS_SETTINGS:
+        raise RuntimeError(
+            f"CAPSULE_ANCHOR_ENTRIES_CHECKS must be one of {', '.join(CHECKPOINT_CHECKS_SETTINGS)}; "
+            f"got {entries_checks!r}"
+        )
+
     # u480: the registration policy for embedded payloads (RFC 9943 5.1.1):
     # by default a statement's embedded payload is stored detached (its
     # SHA-256), unless it is itself a digest. Malformed values fail startup.
@@ -270,6 +277,7 @@ def create_app() -> FastAPI:
             consistency_proof_policy=consistency_proof_policy,
             checkpoint_checks=checkpoint_checks,
             register_checks=register_checks,
+            entries_checks=entries_checks,
             payload_policy=payload_policy,
             receipt_issuer=f"did:web:{public_host}",
             mldsa_receipt_keys=mldsa_receipt_keys,
@@ -280,6 +288,7 @@ def create_app() -> FastAPI:
             consistency_proof_policy=consistency_proof_policy,
             checkpoint_checks=checkpoint_checks,
             register_checks=register_checks,
+            entries_checks=entries_checks,
             payload_policy=payload_policy,
             receipt_issuer=f"did:web:{public_host}",
             mldsa_receipt_keys=mldsa_receipt_keys,
@@ -503,6 +512,14 @@ def create_app() -> FastAPI:
                 "checkpoint_log_id_max_utf8_bytes": MAX_LOG_KEY_BYTES,
                 "checkpoint_constant_sub_max_utf8_bytes": MAX_SUB_BYTES,
                 "checkpoint_constant_sub": "a sub other than iss, iss#<log_size> and iss/logs/<N>",
+                **(
+                    {
+                        "checkpoint_on_entries": "refused when it does not fit what the witness holds for its "
+                        "log: another key, or neither already held at its size nor passing the continuity check"
+                    }
+                    if svc.entries_checks == "refuse"
+                    else {}
+                ),
                 **(
                     {
                         "checkpoint_issuer": "an unenrolled iss ending /logs/<N> is refused on /checkpoints and "
