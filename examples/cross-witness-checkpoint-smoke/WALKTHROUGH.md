@@ -20,7 +20,8 @@ so a run's stdout is a readable transcript:
 3. `POST` the raw COSE bytes to `/checkpoints`.
 4. A **separate** `GET /v1/inclusion/{digest}` call — not just trusting the
    POST response — to confirm the record is actually stored.
-5. `GET /anchor/authority-pubkey` and verify the returned COSE Receipt
+5. `GET /anchor/log-pubkey` (a witness that predates that route answers
+   `GET /anchor/authority-pubkey`, the same body) and verify the returned COSE Receipt
    offline with `scitt_cose.verify_receipt` — no trust in the operator's own
    claims about what it did.
 

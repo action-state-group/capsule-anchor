@@ -70,7 +70,9 @@ Endpoints:
   GET  /anchor/sth                    -> current signed tree head (docs/verify-sth.md)
   GET  /anchor/inclusion-proof-ct     -> CT inclusion proof for a log entry
   GET  /anchor/consistency-proof      -> RFC6962 consistency proof between sizes
-  GET  /anchor/authority-pubkey       -> authority public key (out-of-band pin)
+  GET  /anchor/log-pubkey             -> the log's public key (out-of-band pin)
+  GET  /anchor/authority-pubkey       -> permanent alias of /anchor/log-pubkey,
+                                         same body, kept for existing callers
 
   --- Public-log rail (Rekor by default; off unless CAPSULE_ANCHOR_PUBLIC_LOG=rekor) ---
   GET  /anchor/public-log/latest       -> most recent STH published to the external
@@ -792,9 +794,16 @@ def get_router() -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.get("/authority-pubkey")
-    def authority_pubkey() -> dict[str, str]:
-        """Authority public key for out-of-band monitor pinning.
+    # --- Log public key (/log-pubkey, canonical; /authority-pubkey, alias) -----
+    # Both routes share this one body builder so the two paths can never drift
+    # apart (the same pattern as /register and /v1/digest).
+    def _log_pubkey_body() -> dict[str, str]:
+        svc = get_service()
+        return {"pubkey_hex": svc.authority_pubkey().hex(), "key_id": svc.attestor.key_id}
+
+    @router.get("/log-pubkey")
+    def log_pubkey() -> dict[str, str]:
+        """The log's public key for out-of-band monitor pinning.
 
         Returns ``pubkey_hex`` (raw 32-byte Ed25519 key as lowercase hex) and
         ``key_id`` (first 16 hex chars of ``sha256(pubkey)`` -- the SAME
@@ -805,21 +814,25 @@ def get_router() -> APIRouter:
         (An ML-DSA Receipt, issued only on request or for a CNSA 2.0 checkpoint, names its own key
         by the raw COSE Key Thumbprint as ``kid``; that key is in ``/.well-known/scitt-keys``.)
 
-        A COSE Receipt names the same ``key_id`` in its protected ``kid`` (4)
+        An Ed25519 COSE Receipt names the same ``key_id`` in its protected ``kid`` (4)
         since capsule-anchor#104 (RFC 9943 Section 6); receipts issued before
         that carry no ``kid``. Either way a relying party takes the key itself
         from HERE (or from ``/.well-known/did.json``), never from the receipt,
         and for a receipt without ``kid`` tries each published key across a
-        rotation boundary.
+        rotation boundary. A retired key is in ``/.well-known/scitt-keys``,
+        not here.
 
         The monitor provisions this out-of-band and uses it to independently
         verify every STH signature -- this is what decouples the monitor from
-        trusting the authority's own claims.
+        trusting the log's own claims.
         """
-        svc = get_service()
-        raw: bytes = svc.authority_pubkey()
-        pubkey_hex = raw.hex()
-        return {"pubkey_hex": pubkey_hex, "key_id": svc.attestor.key_id}
+        return _log_pubkey_body()
+
+    @router.get("/authority-pubkey")
+    def authority_pubkey() -> dict[str, str]:
+        """Permanent alias of ``GET /anchor/log-pubkey``: the same body, kept
+        for existing callers. New callers use ``/anchor/log-pubkey``."""
+        return _log_pubkey_body()
 
     # --- external public-log rail (Rekor by default) --
     @router.get("/public-log/latest")

@@ -17,6 +17,16 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 - `checkpointed-local-log` is bounded to `>=0.4.0,<0.24` (it had no upper bound), so a later minor release
   reaches the witness only when this bound is raised.
 
+### Added
+
+- **`GET /anchor/log-pubkey` serves the log's public key.** It returns the same body as
+  `GET /anchor/authority-pubkey` (`pubkey_hex`, `key_id`), and the docs, the registration
+  policy's `receipts.key.public_key` and the `local-witness` workflow now name it.
+  `/anchor/authority-pubkey` stays served as a permanent alias with the same body, so existing
+  callers keep working; both routes share one handler body and a test checks they answer
+  byte-for-byte the same. The cross-witness smoke example asks for `/anchor/log-pubkey` and
+  falls back to the alias on a 404 from a witness deployed before it.
+
 ## [0.4.0] — 2026-12-23
 
 ### Upgrading from 0.3.0

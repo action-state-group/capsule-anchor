@@ -196,7 +196,8 @@ Additional routes available for monitors and legacy callers:
 | `GET`  | `/anchor/sth` | Latest signed tree head of the RFC 6962 tree: JSON with an Ed25519 signature ([how to verify](docs/verify-sth.md)) |
 | `GET`  | `/anchor/inclusion-proof-ct` | RFC 6962 inclusion proof for a log entry |
 | `GET`  | `/anchor/consistency-proof` | RFC 6962 consistency proof between two tree sizes |
-| `GET`  | `/anchor/authority-pubkey` | Authority Ed25519 public key (`pubkey_hex` + `key_id`) |
+| `GET`  | `/anchor/log-pubkey` | The log's Ed25519 public key (`pubkey_hex` + `key_id`) |
+| `GET`  | `/anchor/authority-pubkey` | Permanent alias of `/anchor/log-pubkey`, same body, kept for existing callers |
 | `GET`  | `/.well-known/did.json` | Authority key as a DID document (JWK OKP, `did:web:<host>`) |
 | `GET`  | `/health` (or `/healthz`, `/livez`) | Health check — `ok`, `tree_size`, `storage`, `signing_key_source`, `key_id`, `entry_retention` |
 | `POST` | `/v1/digest` | Legacy alias of `/register`, kept for existing callers |
@@ -284,11 +285,13 @@ Store it in a secrets manager, not in the image, not in a config file committed 
 repo, and not in a shell history file.
 
 **Key identity.** `key_id` is the first 16 hex characters of `sha256(pubkey_bytes)`
-— derived the same way wherever it appears (`/health`, `/anchor/authority-pubkey`,
+— derived the same way wherever it appears (`/health`, `/anchor/log-pubkey`,
 `/.well-known/did.json`, every JSON `Signature` object, and, since
-capsule-anchor#104, the protected `kid` (4) of every COSE Receipt). Receipts issued
+capsule-anchor#104, the protected `kid` (4) of every Ed25519 COSE Receipt; an ML-DSA Receipt
+names its own key by its COSE Key Thumbprint). Receipts issued
 before #104 carry no `kid`; a verifier resolves their key from one of those surfaces.
-See **Key rotation** below.
+Those surfaces give the current Ed25519 key; ML-DSA keys and retired keys are in
+`GET /.well-known/scitt-keys`. See **Key rotation** below.
 
 **`did:web` identity.** The DID document at `/.well-known/did.json` is derived from
 `CAPSULE_ANCHOR_PUBLIC_HOST` at request time — never hard-coded. When you host an
@@ -598,15 +601,16 @@ indefinitely and only (1), the convenience cache, is ever configurable.
 Rotation does not invalidate historical receipts, but a receipt only names its
 key and never carries it, so publishing retired keys is not optional.
 
-A COSE Receipt's protected header carries `alg` (1), `vds` (395), `kid` (4, the
-authority key's `key_id`) and the CWT claims map (15) holding `iss` (the instance's
+A COSE Receipt's protected header carries `alg` (1), `vds` (395), `kid` (4: the
+authority key's `key_id` on an Ed25519 Receipt, the COSE Key Thumbprint on an ML-DSA one) and the CWT claims map (15) holding `iss` (the instance's
 `did:web:<CAPSULE_ANCHOR_PUBLIC_HOST>`), `sub` (the registered statement's own
 subject, else its `entry_hash`) and `iat`, as RFC 9943 Section 6 requires; plus,
 when present, the witness grade (-65537) and `cll-continuity` (-65538, `[status, SHA-256 of the checkpoint's Sig_structure]`; CLL -04 Receipt Requirements). `iat` is always an untagged integer.
 Receipts issued before capsule-anchor#104 carry only `iat` in their claims and no
 `kid`. A verifier resolves the witness key out of band (`GET /.well-known/did.json`
-or `GET /anchor/authority-pubkey`), selecting it by the receipt's `kid` or, for a
-receipt without one, trying the published keys until one verifies. Receipts
+or `GET /anchor/log-pubkey`), selecting it by the receipt's `kid` or, for a
+receipt without one, trying the published keys until one verifies. ML-DSA and retired keys are
+served at `GET /.well-known/scitt-keys` and `/.well-known/scitt-keys/{kid}`. Receipts
 issued before a rotation stay verifiable only for as long as the retired public
 key remains published.
 
@@ -729,7 +733,7 @@ signed by the witness's authority key.
 1. Obtain the witness's authority public key out-of-band. Resolve
    `GET /.well-known/did.json` at setup time and extract the `x` field from the
    `verificationMethod` (base64url-encoded raw Ed25519 public key), OR fetch
-   `GET /anchor/authority-pubkey` for the raw hex and `key_id`. Pin this key
+   `GET /anchor/log-pubkey` for the raw hex and `key_id`. Pin this key
    — the point is to verify without trusting the same party again.
 
 2. Recompute the entry hash from the submission you made:

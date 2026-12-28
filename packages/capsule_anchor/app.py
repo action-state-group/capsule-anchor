@@ -454,7 +454,7 @@ def create_app() -> FastAPI:
             "alg": "Ed25519",
             "key_id": svc.attestor.key_id,
             "key_id_derivation": "the first 16 hex characters of SHA-256 over the raw 32-byte public key",
-            "public_key": "GET /anchor/authority-pubkey (pubkey_hex: the raw 32-byte key, hex; key_id), "
+            "public_key": "GET /anchor/log-pubkey (pubkey_hex: the raw 32-byte key, hex; key_id), "
             "GET /.well-known/did.json (verificationMethod publicKeyJwk.x, base64url), or SCRAPI key "
             "discovery: GET /.well-known/scitt-keys (COSE Key Set, the signing key and any retired key "
             "the operator lists) and GET /.well-known/scitt-keys/{kid}",
