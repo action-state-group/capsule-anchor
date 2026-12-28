@@ -23,8 +23,9 @@ All notable changes to `capsule-anchor` are documented here. The format follows
   `/anchor/anchor` result a signed root (#161), cite RFC 9942 for the Receipt format (#215), use
   `seal()` in ADOPT.md, and drop internal references from the hostname lint's text. The cross-witness build
   notes and the tree-size watcher example are removed.
-- `checkpointed-local-log` is bounded to `>=0.23.0,<0.24` (it had no upper bound), so a later minor release
-  reaches the witness only when this bound is raised.
+- `checkpointed-local-log` is bounded to `>=0.24.0,<0.25` (it had no upper bound), so a later minor release
+  reaches the witness only when this bound is raised. A regression test covers a bignum inside a claim
+  the reader does not name.
 
 ### Added
 

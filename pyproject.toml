@@ -52,10 +52,10 @@ dependencies = [
     # Distinct from the capsule-emit boundary rule above: cll is the shared
     # neutral spec core both capsule-anchor and capsule-emit depend on
     # independently, not a co-deployed product library.
-    # <0.24: tested through 0.23.x. A later minor is admitted by raising this
+    # <0.25: tested through 0.24.x. A later minor is admitted by raising this
     # bound, after packages/tests/test_cll_old_log_root.py passes on it: a log the
     # witness already holds must keep its root.
-    "checkpointed-local-log>=0.23.0,<0.24",
+    "checkpointed-local-log>=0.24.0,<0.25",
 ]
 
 [project.urls]
