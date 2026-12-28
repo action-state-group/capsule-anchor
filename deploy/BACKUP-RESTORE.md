@@ -63,20 +63,24 @@ the host and port replaced, so its password never reaches a command line:
 python3 -m pip install ".[postgres]"
 (
   set -eu
-  cloud-sql-proxy PROJECT_ID:REGION:capsule-anchor-pg-restore-drill --port 6543 &
+  instance=PROJECT_ID:REGION:capsule-anchor-pg-restore-drill
+  # A socket in a new directory: only the proxy started here can answer on it.
+  sockets="$(mktemp -d /tmp/drill.XXXXXX)"
+  cloud-sql-proxy --unix-socket "$sockets" "$instance" &
   proxy=$!
-  trap 'kill "$proxy"' EXIT
+  trap 'kill "$proxy"; rm -rf "$sockets"' EXIT
   sleep 10
   DATABASE_URL="$(gcloud secrets versions access latest \
     --secret=capsule-anchor-database-url --project=PROJECT_ID)"
   export DATABASE_URL
-  python3 deploy/verify_restore.py --host 127.0.0.1 --port 6543 \
+  python3 deploy/verify_restore.py --host "$sockets/$instance" --port 5432 \
     --public-key PUBKEY_HEX --expect-size TREE_SIZE --expect-root ROOT_HASH
 )
 ```
 
-It passes with three `PASS` lines and no `NOT CHECKED` line. If the connection is
-refused, the proxy was not ready: run the block again. The table is
+It passes with three `PASS` lines and no `NOT CHECKED` line. If the connection
+fails, the proxy was not ready or did not start: read its output and run the
+block again. The table is
 `log_entries` (`PostgresLogStore`, `packages/capsule_anchor/anchoring/store.py`).
 
 ## 5. Tear down the scratch instance

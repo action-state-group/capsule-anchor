@@ -76,6 +76,34 @@ def test_digests_and_signatures_are_checked():
     assert "does not verify" in verify_restore.check(forged, public_key=key)
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "fault"),
+    [("created_at", "yesterday", "malformed"), ("alg", "none", "malformed"), ("key_id", "0" * 16, "another key")],
+)
+def test_each_signature_field_is_checked(field, value, fault):
+    rows, _ = _rows(2)
+    sig = {**json.loads(rows[1][5]), field: value}
+    assert fault in verify_restore.check([rows[0], _with(rows[1], 5, json.dumps(sig))], public_key=_public_key())
+
+
+def test_a_given_host_wins_over_hostaddr(monkeypatch):
+    psycopg = pytest.importorskip("psycopg")
+
+    seen = {}
+
+    def connect(*args, **params):
+        seen.update(params, env=os.environ.get("PGHOSTADDR"))
+        raise RuntimeError("stop here")
+
+    # Undone before the database fixture, which connects too, tears down.
+    with monkeypatch.context() as patch:
+        patch.setattr(psycopg, "connect", connect)
+        patch.setenv("PGHOSTADDR", "192.0.2.1")
+        with pytest.raises(RuntimeError):
+            verify_restore.main(["postgresql://u@db/x?hostaddr=192.0.2.2", "--host", "/tmp/sockets"])
+    assert seen["host"] == "/tmp/sockets" and "hostaddr" not in seen and seen["env"] is None
+
+
 def test_later_entries_than_the_reading_are_allowed():
     rows, _ = _rows(5)
     assert verify_restore.check(rows, 3, verify_restore.merkle_root(rows[:3])) is None

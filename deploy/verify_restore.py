@@ -32,6 +32,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime
 
 
 def tree_head_payload(log_index: int, payload_hash: str, prev_log_hash: str | None) -> bytes:
@@ -79,14 +80,19 @@ def signature_fault(raw: str, payload: bytes, public_key=None) -> str | None:
     try:
         sig = json.loads(raw)
         signature = bytes.fromhex(sig["signature"])
-        if len(signature) != 64 or not isinstance(sig["key_id"], str) or not isinstance(sig["created_at"], str):
+        datetime.fromisoformat(sig["created_at"])
+        if len(signature) != 64 or not isinstance(sig["key_id"], str) or sig.get("alg", "ed25519") != "ed25519":
             return "is malformed"
     except (ValueError, TypeError, KeyError):
         return "is malformed"
     if public_key is None:
         return None
     from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+    raw_key = public_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
+    if sig["key_id"] != hashlib.sha256(raw_key).hexdigest()[:16]:
+        return "names another key"
     try:
         public_key.verify(signature, payload)
     except InvalidSignature:
@@ -149,6 +155,10 @@ def main(argv: list[str] | None = None) -> int:
 
     params = conninfo_to_dict(args.database_url)
     params.update({k: v for k, v in (("host", args.host), ("port", args.port)) if v is not None})
+    if args.host is not None:
+        # hostaddr, in the URL or in PGHOSTADDR, would win over host.
+        params.pop("hostaddr", None)
+        os.environ.pop("PGHOSTADDR", None)
 
     with psycopg.connect(**params) as conn, conn.cursor() as cur:
         # A leaf is hashed from the UTC time the service appended.
