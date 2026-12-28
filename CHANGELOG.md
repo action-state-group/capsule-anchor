@@ -17,6 +17,8 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ### Changed
 
+- Requires `checkpointed-local-log` `>=0.24.0,<0.25` (was `>=0.23.0,<0.24`), whose readers refuse more: an empty
+  issuer or subject, another encoding, claims out of order.
 - `GET /anchor/sth` also returns `signed_timestamp`, the timestamp string the signature covers
   (ending in `+00:00`); `timestamp` is unchanged (#144).
 - Docs say what the signed tree head is and link `docs/verify-sth.md` (#156), call the legacy
