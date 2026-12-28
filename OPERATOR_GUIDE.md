@@ -193,7 +193,7 @@ Additional routes available for monitors and legacy callers:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET`  | `/anchor/sth` | Current RFC 6962 Signed Tree Head |
+| `GET`  | `/anchor/sth` | Latest signed tree head of the RFC 6962 tree: JSON with an Ed25519 signature ([how to verify](docs/verify-sth.md)) |
 | `GET`  | `/anchor/inclusion-proof-ct` | RFC 6962 inclusion proof for a log entry |
 | `GET`  | `/anchor/consistency-proof` | RFC 6962 consistency proof between two tree sizes |
 | `GET`  | `/anchor/authority-pubkey` | Authority Ed25519 public key (`pubkey_hex` + `key_id`) |
@@ -270,8 +270,8 @@ is missing — never silently degraded.
 
 ### Identity and key custody
 
-The authority key is the existential asset of the log. Every COSE Receipt, STH, and
-countersigned root is signed with it.
+The authority key is the existential asset of the log. It signs every COSE Receipt,
+STH and signed root.
 
 **Generate a key (one-time):**
 

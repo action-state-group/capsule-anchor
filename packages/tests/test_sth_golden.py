@@ -146,3 +146,19 @@ def test_other_bytes_do_not_verify_under_the_golden_signature(signing_input):
     data = json.dumps(signing_input(sth), sort_keys=True, separators=(",", ":")).encode()
     with pytest.raises(InvalidSignature):
         _golden_key().verify(bytes.fromhex(sth["signature"]["signature"]), data)
+
+
+def test_sth_response_carries_the_signed_timestamp_string(client):
+    """``signed_timestamp`` is the string the signature covers (capsule-anchor#144); ``timestamp``
+    stays as served before, so a verifier that rewrites its "Z" keeps working."""
+    _register(client, _statement(Ed25519PrivateKey.generate(), b"signed-timestamp"))
+    sth = client.get("/anchor/sth").json()
+    assert sth["timestamp"].endswith("Z")
+    assert sth["signed_timestamp"] == sth["timestamp"][:-1] + "+00:00"
+    signed = json.dumps(
+        {"root_hash": sth["root_hash"], "timestamp": sth["signed_timestamp"], "tree_size": sth["tree_size"]},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    key = _key_for(client.get("/.well-known/did.json").json(), sth["signature"]["key_id"])
+    key.verify(bytes.fromhex(sth["signature"]["signature"]), signed)

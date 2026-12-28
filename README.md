@@ -663,9 +663,9 @@ installed [extension](docs/extensions.md). FastAPI's
 | `POST` | `/transparency/register-statement` | Register a SCITT Signed Statement (above) |
 | `GET`  | `/transparency/statements?subject=` | Every statement registered under a CWT `sub`, with what was kept of its payload and `payload_form` (unauthenticated claims; see [Data](#data-what-is-stored-and-what-leaves)) |
 | `GET`  | `/transparency/registration-policy` | This service's registration policy (embedded-payload storage, size limits, issuer binding), privacy posture (what it stores, what leaves it), and how to check its receipts and signed tree heads (entry and leaf rule, receipt key) |
-| `POST` | `/anchor/anchor` | Have the witness sign (countersign) a caller's `{tenant_id, root_hash, seq_from, seq_to}` and append it to the log (the witness's own anchoring, not the extension module); adds an RFC 3161 timestamp when the TSA is on |
-| `GET`  | `/anchor/countersigned-root` | Look up a countersigned root by `tenant_id` and `root_hash` |
-| `GET`  | `/anchor/sth` | Current RFC 6962 Signed Tree Head |
+| `POST` | `/anchor/anchor` | Have the witness sign a caller's `{tenant_id, root_hash, seq_from, seq_to}` and append it to the log (the witness's own anchoring, not the extension module); adds an RFC 3161 timestamp when the TSA is on |
+| `GET`  | `/anchor/countersigned-root` | Look up a signed root by `tenant_id` and `root_hash` |
+| `GET`  | `/anchor/sth` | Latest signed tree head of the RFC 6962 tree: JSON with an Ed25519 signature ([how to verify](docs/verify-sth.md)) |
 | `GET`  | `/anchor/transparency-log?after_index=&limit=` | Append-only log feed, entries with `log_index >= after_index` in order, one page per response: `limit` defaults to and is capped at 1000 (0 or less is 400). While more entries remain, a `Link: <?after_index=K&limit=L>; rel="next"` header names the next page; follow it until it is absent, then poll again from the last `log_index + 1`. `capsule_id=` limits the feed to one capsule's entries, paged the same way |
 | `GET`  | `/anchor/inclusion-proof-ct` | RFC 6962 CT inclusion proof |
 | `GET`  | `/anchor/consistency-proof` | RFC 6962 consistency proof |
@@ -684,7 +684,7 @@ installed [extension](docs/extensions.md). FastAPI's
 ## Data: what is stored and what leaves
 
 **Stored** (SQLite or Postgres; `anchoring/store.py`): the log's leaf hashes;
-countersigned roots with their caller-chosen `tenant_id`; the capsule ids bound
+signed roots (`countersigned_roots`) with their caller-chosen `tenant_id`; the capsule ids bound
 to log entries; the receipt cache; per-`log_id` checkpoint state and recorded
 equivocations; the tree heads; public-log receipts and failures; and a subject
 index for Signed Statements.
@@ -742,14 +742,14 @@ Why receipts verify the same either way, and how that was checked:
 payload as submitted; `payload_form` is `null`). The policy applies to new
 registrations only; nothing is rewritten.
 
-The subject and a countersigned root's `tenant_id` are stored verbatim.
+The subject and a signed root's `tenant_id` are stored verbatim.
 
 **What leaves the service**, each only when the operator turns it on:
 
 - **External public log** (`CAPSULE_ANCHOR_PUBLIC_LOG=rekor`): the service's own
   Signed Tree Heads, as below.
 - **RFC 3161 timestamps** (`CAPSULE_ANCHOR_TSA_ENABLED=1`): the SHA-256 of a
-  countersigned root, sent to the TSA from `/anchor/anchor` only.
+  signed root, sent to the TSA from `/anchor/anchor` only.
 - **Whatever an installed extension adds**, listed under `privacy.leaves` of
   `GET /transparency/registration-policy` as `extension <name>: ...`.
 
@@ -799,7 +799,7 @@ The countersign module that used to ship here now lives outside this repository.
   (`CAPSULE_ANCHOR_ENTRY_RETENTION`, seconds; unset means never). Log entries,
   tree heads and recorded equivocations are never pruned.
 - `attestation/`: the single Ed25519 signing root (tree heads, COSE receipts,
-  countersigned roots, countersignatures). It has no HTTP route: a public
+  signed roots, countersignatures). It has no HTTP route: a public
   sign-these-bytes endpoint would let anyone mint this service's signature.
 - `contracts/`: the shared data models (`types.py`) and protocols
   (`protocols.py`), and a pure-Python crypto shim (`crypto_shim.py`).
@@ -945,7 +945,7 @@ The service implements:
 
 - [RFC 9943](https://www.rfc-editor.org/rfc/rfc9943) — SCITT Architecture (Transparency Service)
 - [RFC 9162 / RFC 6962](https://www.rfc-editor.org/rfc/rfc9162) — Certificate Transparency log
-- [draft-ietf-cose-merkle-tree-proofs](https://datatracker.ietf.org/doc/draft-ietf-cose-merkle-tree-proofs/) — COSE Receipt format
+- [RFC 9942](https://www.rfc-editor.org/rfc/rfc9942) — COSE Receipt format
 - [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) / [RFC 9052](https://www.rfc-editor.org/rfc/rfc9052) — Ed25519 / COSE_Sign1
 
 It is designed with a clean transfer path to a neutral standards body or
