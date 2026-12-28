@@ -6,6 +6,10 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A rate-limit 429 carries `Retry-After` (capsule-anchor#109).
+
 ### Added
 
 - **A burst test**: `deploy/burst_test.py` submits checkpoints of several logs at once and reports status codes and

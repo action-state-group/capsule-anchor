@@ -184,6 +184,10 @@ TRANSPARENCY_LOG_PAGE_MAX = 1000
 # Digest-only endpoint is the primary surface; register-statement shares the budget.
 _POST_LIMITER = _SlidingWindowLimiter(max_calls=300, window_s=60.0)
 
+#: Every limiter's window is 60 seconds, so a caller that waits this long finds room
+#: unless others have filled it (capsule-anchor#109: overload answers 429 + Retry-After).
+_RATE_LIMITED = {"Retry-After": "60"}
+
 # Shared anchorer; replaced by configure_service() in the app factory.
 _SERVICE = AnchorerService()
 
@@ -901,7 +905,9 @@ def get_router() -> APIRouter:
         here; never co-signed, and the refusal names no size or root).
         """
         if not _POST_LIMITER.is_allowed():
-            raise HTTPException(status_code=429, detail="rate limit exceeded — try again later")
+            raise HTTPException(
+                status_code=429, detail="rate limit exceeded — try again later", headers=_RATE_LIMITED
+            )
         try:
             statement_bytes = base64.b64decode(req.signed_statement_b64, validate=True)
         except (ValueError, base64.binascii.Error) as exc:
@@ -981,7 +987,9 @@ def get_router() -> APIRouter:
     # drift apart.
     def _register_digest(req: DigestRequest, request: Request) -> RegisterStatementResponse:
         if not _POST_LIMITER.is_allowed():
-            raise HTTPException(status_code=429, detail="rate limit exceeded — try again later")
+            raise HTTPException(
+                status_code=429, detail="rate limit exceeded — try again later", headers=_RATE_LIMITED
+            )
         cid = req.capsule_id.lower().strip()
         if len(cid) != 64 or not all(c in "0123456789abcdef" for c in cid):
             raise HTTPException(
@@ -1073,7 +1081,9 @@ def get_router() -> APIRouter:
         cose_bytes: bytes, key_headers: list[str]
     ) -> CheckpointStampResponse:
         if not _POST_LIMITER.is_allowed():
-            raise HTTPException(status_code=429, detail="rate limit exceeded — try again later")
+            raise HTTPException(
+                status_code=429, detail="rate limit exceeded — try again later", headers=_RATE_LIMITED
+            )
         # CLL -04: a byte-for-byte resubmission of a registered checkpoint
         # statement is recognized before any check of the checkpoint, so a
         # rotated key or a changed allowlist never turns it into a refusal.
@@ -1103,7 +1113,9 @@ def get_router() -> APIRouter:
 
     def _witness_checkpoint_json(json_bytes: bytes) -> CheckpointStampResponse:
         if not _POST_LIMITER.is_allowed():
-            raise HTTPException(status_code=429, detail="rate limit exceeded — try again later")
+            raise HTTPException(
+                status_code=429, detail="rate limit exceeded — try again later", headers=_RATE_LIMITED
+            )
         try:
             cp = parse_and_verify_checkpoint_json(json_bytes, allowlist=get_submitters())
         except NotACheckpointError as exc:
@@ -1126,6 +1138,7 @@ def get_router() -> APIRouter:
                 raise HTTPException(
                     status_code=429,
                     detail=f"rate limit exceeded for submitter {entry.log_id!r} — try again later",
+                    headers=_RATE_LIMITED,
                 )
         svc = get_service()
         try:

@@ -828,9 +828,10 @@ def test_per_submitter_rate_limit_429_independent_of_global_limiter(client, agen
         prev_size=1, prev_peaks=_peaks_for("rl-1"),
     )
     s1, b1 = _post_checkpoint(client, cose1)
-    s2, b2 = _post_checkpoint(client, cose2)
+    second = client.post("/checkpoints", content=cose2, headers={"Content-Type": _CLL_CONTENT_TYPE})
     assert s1 == 200, b1
-    assert s2 == 429, b2
+    assert second.status_code == 429, second.text
+    assert second.headers["retry-after"] == "60"
 
 
 # --- read-back-by-log_id + equivocation flag (GET /checkpoints/{log_id}) -----
