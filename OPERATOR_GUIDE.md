@@ -650,6 +650,26 @@ entries) carries the same `key_id` as a JSON field.
    - **Out-of-band publication:** publish retired public keys (with `key_id`, raw hex,
      and rotation date) in your `CHANGELOG.md` or a `keys/` directory in this repo.
 
+### Before a change to a Receipt's headers
+
+A verifier outside this repository may accept only the header fields it has reviewed, and
+refuse a Receipt that carries any other. Who has such an agreed set with this witness:
+
+| Who | Where it is written | What they accept today |
+|---|---|---|
+| `agentrust-io/trace-registry` | [`LIMITATIONS.md`](https://github.com/agentrust-io/trace-registry/blob/main/LIMITATIONS.md), "The accepted CWT claim set is exactly `iat`"; [`_witness.py`](https://github.com/agentrust-io/trace-registry/blob/main/src/trace_verify/_witness.py) | protected labels 1, 395, 15 and -65537; CWT claim `iat`; `alg` -8 |
+
+**This witness is already outside that set.** A Receipt for the JSON form `trace-registry`
+submits now also carries `kid` (label 4) and the CWT claims `iss` (1) and `sub` (2), under
+`alg` -19, so their verifier refuses it until the agreed line changes. A COSE checkpoint
+also carries -65538 when it is continuity-checked, or when it is a log's first
+(`prev_size` 0 with nothing held for the log); that label is not in their set either.
+
+**They are told before the change ships, not after.** A change here means any protected
+header label, any CWT claim, `alg`, or the values of the grade. Open an issue or send a note
+that names the fields and the date, and agree the date with them. Then update the table and
+`test_receipt_header_set_*`, which fail when the set changes.
+
 ### Before deploying the log-to-key binding
 
 From capsule-anchor#110 on, an unenrolled `log_id` belongs to the key in its stored

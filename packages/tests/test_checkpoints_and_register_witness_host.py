@@ -54,7 +54,7 @@ import time
 import cbor2
 import pytest
 from cll.checkpoint.core import peaks as mmr_peaks
-from capsule_anchor.anchoring.service import _COSE_GRADE_LABEL, _CWT_IAT
+from capsule_anchor.anchoring.service import _COSE_GRADE_LABEL, _CWT_IAT, build_cose_receipt
 from capsule_anchor.app import create_app
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
@@ -1321,3 +1321,62 @@ def test_readback_of_a_historical_record(client, agentrust_key, monkeypatch, sig
     record = svc._store.get_last_checkpoint_record(_TRACE_REGISTRY_LOG_ID)
     monkeypatch.setattr(svc._store, "get_last_checkpoint_record", lambda *_: {**record, "grade": stored})
     assert svc.get_checkpoint_readback(_TRACE_REGISTRY_LOG_ID)["grade"] == reported
+
+
+# --- the header set an outside verifier agreed to --------------------------------
+
+_HEADER_SET_CHANGED = (
+    "The Receipt header set changed. A verifier outside this repository accepts only "
+    "the fields it reviewed: before this ships, follow OPERATOR_GUIDE.md, "
+    "'Before a change to a Receipt's headers'."
+)
+
+
+def _assert_header_set(protected: dict, labels: set[int]) -> None:
+    assert set(protected) == labels, _HEADER_SET_CHANGED
+    assert set(protected[HDR_CWT_CLAIMS]) == {1, 2, 6}, _HEADER_SET_CHANGED
+    assert protected[1] == -19, _HEADER_SET_CHANGED
+
+
+def test_receipt_header_set_for_the_json_form_trace_registry_submits(client, agentrust_key):
+    """What ``trace-registry`` receives (capsule-anchor#231)."""
+    _enroll(
+        client, log_id=_TRACE_REGISTRY_LOG_ID, pubkey=agentrust_key.public_key().public_bytes_raw(),
+        wire_form=WIRE_FORM_JSON_ED25519,
+    )
+    status, body = _post_json_checkpoint(
+        client, _json_checkpoint(agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=1)
+    )
+    assert status == 200, body
+    _assert_header_set(_receipt_protected_header(body["receipt_b64"]), {1, 4, 15, 395, -65537})
+
+
+def test_receipt_header_set_for_a_first_cose_checkpoint(client, agentrust_key):
+    """The COSE form also carries ``cll-continuity`` (-65538)."""
+    _enroll(client, log_id=_TRACE_REGISTRY_LOG_ID, pubkey=agentrust_key.public_key().public_bytes_raw())
+    cose = _checkpoint_cose(
+        agentrust_key, log_id=_TRACE_REGISTRY_LOG_ID, mmr_size=1, new_peaks=_peaks_for("header-set-1")
+    )
+    status, body = _post_checkpoint(client, cose)
+    assert status == 200, body
+    _assert_header_set(
+        _receipt_protected_header(body["receipt_b64"]), {1, 4, 15, 395, -65537, -65538}
+    )
+
+
+def test_receipt_header_set_with_every_optional_field():
+    """Every label ``build_cose_receipt`` can sign, continuity included."""
+    receipt = build_cose_receipt(
+        tree_size=1,
+        leaf_index=0,
+        audit_path=[],
+        root=bytes(32),
+        sign=lambda _: bytes(64),
+        iat=1,
+        grade=GRADE_OBSERVED_ONLY,
+        continuity=(1, bytes(32)),
+        iss="did:web:witness.example",
+        sub="log#1",
+        kid=bytes(32),
+    )
+    _assert_header_set(cbor2.loads(cbor2.loads(receipt).value[0]), {1, 4, 15, 395, -65537, -65538})
