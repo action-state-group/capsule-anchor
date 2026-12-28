@@ -1567,7 +1567,7 @@ def test_counting_does_not_wait_for_a_writer(monkeypatch):
     _checks_client(monkeypatch, "count")
     service = get_service()
     with service._lock:
-        counting = threading.Thread(target=service.count_register_checks, args=(("signature", "x"), None))
+        counting = threading.Thread(target=service.count_register_refusal, args=("signature", "x"))
         counting.start()
         counting.join(timeout=5)
         assert not counting.is_alive()

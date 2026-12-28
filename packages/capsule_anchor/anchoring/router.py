@@ -951,7 +951,7 @@ def get_router() -> APIRouter:
             # the message names no size or root (capsule-anchor#110).
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if result.would_refuse is not None:
-            svc.count_register_checks(*result.would_refuse)
+            svc.count_register_refusal(*result.would_refuse)
         return RegisterStatementResponse(
             receipt_b64=base64.b64encode(result.receipt).decode("ascii"),
             entry_hash=result.entry_hash,
