@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from capsule_anchor.anchoring.router import get_service
 from capsule_anchor.app import create_app
 
 _SPEC = importlib.util.spec_from_file_location(
@@ -16,13 +17,40 @@ burst_test = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(burst_test)
 
 
+_LOCAL = ["--host", "http://127.0.0.1:9", "--rate", "1000", "--duration", "60", "--max-per-log", "3"]
+
+
 def test_every_submission_is_accepted_by_a_witness():
-    args = burst_test.parse(["--host", "http://127.0.0.1:9", "--other-logs", "2", "--rate", "50", "--duration", "0.3"])
-    results = asyncio.run(burst_test.run(args, httpx.ASGITransport(app=create_app())))
+    app = create_app()
+    args = burst_test.parse([*_LOCAL, "--other-logs", "2"])
+    results, elapsed = asyncio.run(burst_test.run(args, httpx.ASGITransport(app=app)))
     for label in ("measured log", "other log 0", "other log 1"):
-        codes = [code for code, _ in results[label]]
-        assert len(codes) > 2 and set(codes) == {200}, (label, codes)
-    assert {code for code, _ in results["read /health"]} == {200}
+        assert [code for code, _ in results[label]] == [200, 200, 200]
+    for label in ("read /health", "read /anchor/sth"):
+        assert {code for code, _ in results.get(label, [])} <= {200}
+    assert get_service().log_size() == 9
+    burst_test.report(results, elapsed)
+
+
+def test_a_named_log_can_be_run_again():
+    app = create_app()
+    args = burst_test.parse([*_LOCAL, "--other-logs", "0", "--log-id", "again", "--key-hex", "11" * 32])
+    for _ in range(2):
+        results, _ = asyncio.run(burst_test.run(args, httpx.ASGITransport(app=app)))
+        assert [code for code, _ in results["measured log"]] == [200, 200, 200]
+    assert get_service().log_size() == 6
+
+
+def test_the_client_takes_no_proxy_and_follows_no_redirect(monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
+    client = burst_test.client_for()
+    assert not client.trust_env and not client.follow_redirects and not client._mounts
+
+
+def test_refusals_are_timed_apart(capsys):
+    burst_test.report({"measured log": [(200, 1.0)] * 9 + [(429, 0.001)] * 991}, 10.0)
+    out = capsys.readouterr().out
+    assert "accepted: 9 at p50=1000ms" in out and "refused or failed: 991 at p50=1ms" in out
 
 
 @pytest.mark.parametrize("host", ["http://localhost:8000", "http://127.0.0.1", "http://10.0.0.5", "http://[::1]:8000"])
@@ -39,7 +67,8 @@ def test_a_public_host_is_refused_without_the_flag(host):
     assert burst_test.parse(["--host", host, "--allow-public-host"]).host == host
 
 
-@pytest.mark.parametrize("extra", [["--rate", "0"], ["--duration", "-1"], ["--other-logs", "-1"]])
+@pytest.mark.parametrize("extra", [["--rate", "0"], ["--rate", "nan"], ["--duration", "-1"], ["--duration", "inf"], ["--other-logs", "-1"],
+                                   ["--max-per-log", "0"]])
 def test_nonsense_numbers_are_refused(extra):
     with pytest.raises(SystemExit):
         burst_test.parse(["--host", "http://127.0.0.1", *extra])
