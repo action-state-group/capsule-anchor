@@ -601,16 +601,16 @@ indefinitely and only (1), the convenience cache, is ever configurable.
 Rotation does not invalidate historical receipts, but a receipt only names its
 key and never carries it, so publishing retired keys is not optional.
 
-A COSE Receipt's protected header carries `alg` (1), `vds` (395), `kid` (4, the
-authority key's `key_id`) and the CWT claims map (15) holding `iss` (the instance's
+A COSE Receipt's protected header carries `alg` (1), `vds` (395), `kid` (4: the
+authority key's `key_id` on an Ed25519 Receipt, the COSE Key Thumbprint on an ML-DSA one) and the CWT claims map (15) holding `iss` (the instance's
 `did:web:<CAPSULE_ANCHOR_PUBLIC_HOST>`), `sub` (the registered statement's own
 subject, else its `entry_hash`) and `iat`, as RFC 9943 Section 6 requires; plus,
 when present, the witness grade (-65537) and `cll-continuity` (-65538, `[status, SHA-256 of the checkpoint's Sig_structure]`; CLL -04 Receipt Requirements). `iat` is always an untagged integer.
 Receipts issued before capsule-anchor#104 carry only `iat` in their claims and no
 `kid`. A verifier resolves the witness key out of band (`GET /.well-known/did.json`
 or `GET /anchor/log-pubkey`), selecting it by the receipt's `kid` or, for a
-receipt without one, trying the published keys until one verifies. An ML-DSA or retired key
-is only in `GET /.well-known/scitt-keys`. Receipts
+receipt without one, trying the published keys until one verifies. ML-DSA and retired keys are
+served at `GET /.well-known/scitt-keys` and `/.well-known/scitt-keys/{kid}`. Receipts
 issued before a rotation stay verifiable only for as long as the retired public
 key remains published.
 
