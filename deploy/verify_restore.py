@@ -13,8 +13,9 @@ answer of the live ``/anchor/sth``) the first ``tree_size`` entries restored
 must be the ones that root commits to; the chain alone does not cover the newest
 entry.
 
-It does not import the application or need its signing key, so it shows that the
-data survived, not that the app starts.
+Rows are read, chained and hashed with the service's own code, so it needs this
+package installed (``pip install ".[postgres]"``). It needs no signing key and does
+not start the service.
 
 Usage:
     python3 deploy/verify_restore.py [DATABASE_URL] [--host H] [--port P]
@@ -28,74 +29,43 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import os
 import re
 import sys
-from datetime import datetime
+
+from capsule_anchor.anchoring import ct
+from capsule_anchor.anchoring.service import ct_leaf_hash, tree_head_payload
+from capsule_anchor.contracts.types import Signature, TransparencyLogEntry
 
 
-def tree_head_payload(log_index: int, payload_hash: str, prev_log_hash: str | None) -> bytes:
-    """Mirrors the service's ``tree_head_payload``: the bytes the log signs and
-    chains, the sorted, compact JSON of the three fields."""
-    return json.dumps(
-        {"log_index": log_index, "payload_hash": payload_hash, "prev_log_hash": prev_log_hash},
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode()
+def read_entry(row: tuple) -> TransparencyLogEntry:
+    """A row as the service reads it; ``ValueError`` when it could not."""
+    log_index, kind, logged_at, payload_hash, prev_log_hash, log_signature = row
+    if not isinstance(payload_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", payload_hash):
+        raise ValueError("payload_hash is not a SHA-256 digest")
+    return TransparencyLogEntry(
+        log_index=log_index,
+        kind=kind,
+        logged_at=logged_at,
+        payload_hash=payload_hash,
+        prev_log_hash=prev_log_hash,
+        log_signature=Signature.model_validate_json(log_signature),
+    )
 
 
-def leaf_payload(log_index: int, kind: str, logged_at: str, payload_hash: str, prev_log_hash: str | None) -> bytes:
-    """Mirrors the service's ``ct_leaf_payload``: the bytes of an entry's Merkle leaf."""
-    if kind == "scitt_statement":
-        return bytes.fromhex(payload_hash)
-    return json.dumps(
-        {"log_index": log_index, "kind": kind, "payload_hash": payload_hash,
-         "prev_log_hash": prev_log_hash, "logged_at": logged_at},
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode()
-
-
-def merkle_root(rows: list[tuple]) -> str:
-    """The RFC 9162 Merkle tree hash over the entries' leaves."""
-    # One subtree root per power of two, as they complete.
-    stack: list[tuple[int, bytes]] = []
-    for row in rows:
-        size, node = 1, hashlib.sha256(b"\x00" + leaf_payload(*row[:5])).digest()
-        while stack and stack[-1][0] == size:
-            node = hashlib.sha256(b"\x01" + stack.pop()[1] + node).digest()
-            size *= 2
-        stack.append((size, node))
-    if not stack:
-        return hashlib.sha256(b"").hexdigest()
-    root = stack.pop()[1]
-    while stack:
-        root = hashlib.sha256(b"\x01" + stack.pop()[1] + root).digest()
-    return root.hex()
-
-
-def signature_fault(raw: str, payload: bytes, public_key=None) -> str | None:
-    """What is wrong with one stored ``log_signature``, or ``None``."""
-    try:
-        sig = json.loads(raw)
-        signature = bytes.fromhex(sig["signature"])
-        datetime.fromisoformat(sig["created_at"])
-        if len(signature) != 64 or not isinstance(sig["key_id"], str) or sig.get("alg", "ed25519") != "ed25519":
-            return "is malformed"
-    except (ValueError, TypeError, KeyError):
-        return "is malformed"
-    if public_key is None:
-        return None
+def signature_fault(sig: Signature, payload: bytes, public_key) -> str | None:
+    """Why ``sig`` is not this key's signature of ``payload``, or ``None``."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+    if sig.alg != "ed25519":
+        return "is not an Ed25519 signature"
     raw_key = public_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
-    if sig["key_id"] != hashlib.sha256(raw_key).hexdigest()[:16]:
+    if sig.key_id != hashlib.sha256(raw_key).hexdigest()[:16]:
         return "names another key"
     try:
-        public_key.verify(signature, payload)
-    except InvalidSignature:
+        public_key.verify(bytes.fromhex(sig.signature), payload)
+    except (InvalidSignature, ValueError):
         return "does not verify"
     return None
 
@@ -103,27 +73,30 @@ def signature_fault(raw: str, payload: bytes, public_key=None) -> str | None:
 def check(rows: list[tuple], expect_size: int | None = None, expect_root: str | None = None,
           public_key=None) -> str | None:
     """``rows`` are ``(log_index, kind, logged_at, payload_hash, prev_log_hash,
-    log_signature)`` in index order, ``logged_at`` as the ISO 8601 text of the UTC
-    time. The first fault found, or ``None``."""
+    log_signature)`` in index order. The first fault found, or ``None``."""
     if not rows:
         return "log_entries is empty"
-    head = None
-    for expected, (log_index, _, _, payload_hash, prev_log_hash, log_signature) in enumerate(rows):
-        if log_index != expected:
-            return f"log_index {log_index} found where {expected} was expected"
-        if not isinstance(payload_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", payload_hash):
-            return f"payload_hash at log_index {log_index} is not a SHA-256 digest"
-        if prev_log_hash != head:
-            return f"hash chain broken at log_index {log_index}"
-        payload = tree_head_payload(log_index, payload_hash, prev_log_hash)
-        fault = signature_fault(log_signature, payload, public_key)
-        if fault:
-            return f"log_signature at log_index {log_index} {fault}"
+    head, leaves = None, []
+    for expected, row in enumerate(rows):
+        if row[0] != expected:
+            return f"log_index {row[0]} found where {expected} was expected"
+        try:
+            entry = read_entry(row)
+        except ValueError as exc:
+            return f"the entry at log_index {expected} cannot be read: {str(exc).splitlines()[0]}"
+        if entry.prev_log_hash != head:
+            return f"hash chain broken at log_index {expected}"
+        payload = tree_head_payload(entry.log_index, entry.payload_hash, entry.prev_log_hash)
+        if public_key is not None:
+            fault = signature_fault(entry.log_signature, payload, public_key)
+            if fault:
+                return f"log_signature at log_index {expected} {fault}"
         head = hashlib.sha256(payload).hexdigest()
+        leaves.append(ct_leaf_hash(entry))
     if expect_size is not None:
         if len(rows) < expect_size:
             return f"{len(rows)} entries, fewer than the {expect_size} expected"
-        if merkle_root(rows[:expect_size]) != expect_root:
+        if ct.merkle_tree_hash(leaves[:expect_size]) != expect_root:
             return f"the root over the first {expect_size} entries differs from the expected root"
     return None
 
@@ -167,10 +140,7 @@ def main(argv: list[str] | None = None) -> int:
             "SELECT log_index, kind, logged_at, payload_hash, prev_log_hash, log_signature "
             "FROM log_entries ORDER BY log_index"
         )
-        rows = [
-            (index, kind, logged_at if isinstance(logged_at, str) else logged_at.isoformat(), digest, prev, sig)
-            for index, kind, logged_at, digest, prev, sig in cur.fetchall()
-        ]
+        rows = cur.fetchall()
 
     fault = check(rows, args.expect_size, args.expect_root, public_key)
     if fault:

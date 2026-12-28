@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 
 import pytest
+from capsule_anchor.anchoring import ct
 from capsule_anchor.anchoring.router import get_service
+from capsule_anchor.anchoring.service import ct_leaf_hash
 from capsule_anchor.anchoring.store import _sig_to_json
 from capsule_anchor.app import create_app
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -68,7 +70,7 @@ def test_digests_and_signatures_are_checked():
     key = _public_key()
     assert verify_restore.check(rows, 3, root, key) is None
     assert "not a SHA-256" in verify_restore.check([rows[0], _with(rows[1], 3, "bad")], 1, root)
-    assert "malformed" in verify_restore.check([*rows[:2], _with(rows[2], 5, "{}")])
+    assert "cannot be read" in verify_restore.check([*rows[:2], _with(rows[2], 5, "{}")])
     sig = json.loads(rows[2][5])
     sig["signature"] = "00" * 64
     forged = [*rows[:2], _with(rows[2], 5, json.dumps(sig))]
@@ -78,7 +80,12 @@ def test_digests_and_signatures_are_checked():
 
 @pytest.mark.parametrize(
     ("field", "value", "fault"),
-    [("created_at", "yesterday", "malformed"), ("alg", "none", "malformed"), ("key_id", "0" * 16, "another key")],
+    [
+        ("created_at", "2026-01-01X00:00:00Z", "cannot be read"),
+        ("alg", "none", "not an Ed25519"),
+        ("key_id", "0" * 16, "another key"),
+        ("signature", "zz", "does not verify"),
+    ],
 )
 def test_each_signature_field_is_checked(field, value, fault):
     rows, _ = _rows(2)
@@ -106,7 +113,8 @@ def test_a_given_host_wins_over_hostaddr(monkeypatch):
 
 def test_later_entries_than_the_reading_are_allowed():
     rows, _ = _rows(5)
-    assert verify_restore.check(rows, 3, verify_restore.merkle_root(rows[:3])) is None
+    leaves = [ct_leaf_hash(verify_restore.read_entry(row)) for row in rows[:3]]
+    assert verify_restore.check(rows, 3, ct.merkle_tree_hash(leaves)) is None
 
 
 @pytest.mark.parametrize("args", [["--expect-size", "1"], ["--expect-root", "aa"], ["--expect-size", "0", "--expect-root", "aa"]])
@@ -114,11 +122,6 @@ def test_the_expected_size_and_root_go_together(args, monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     with pytest.raises(SystemExit):
         verify_restore.main(["postgresql://unused", *args])
-
-
-def test_a_statement_entry_has_the_statement_digest_as_its_leaf():
-    row = (0, "scitt_statement", "2026-01-01T00:00:00+00:00", "ab" * 32, None)
-    assert verify_restore.leaf_payload(*row) == bytes.fromhex("ab" * 32)
 
 
 def test_against_a_postgres_log_store(monkeypatch, capsys):
