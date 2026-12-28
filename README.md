@@ -664,7 +664,7 @@ installed [extension](docs/extensions.md). FastAPI's
 | `GET`  | `/transparency/statements?subject=` | Every statement registered under a CWT `sub`, with what was kept of its payload and `payload_form` (unauthenticated claims; see [Data](#data-what-is-stored-and-what-leaves)) |
 | `GET`  | `/transparency/registration-policy` | This service's registration policy (embedded-payload storage, size limits, issuer binding), privacy posture (what it stores, what leaves it), and how to check its receipts and signed tree heads (entry and leaf rule, receipt key) |
 | `POST` | `/anchor/anchor` | Have the witness sign a caller's `{tenant_id, root_hash, seq_from, seq_to}` and append it to the log (the witness's own anchoring, not the extension module); adds an RFC 3161 timestamp when the TSA is on |
-| `GET`  | `/anchor/countersigned-root` | Look up a signed root by `tenant_id` and `root_hash` |
+| `GET`  | `/anchor/countersigned-root` | Look up a signed root (a caller's root that this witness signed) by `tenant_id` and `root_hash` |
 | `GET`  | `/anchor/sth` | Latest signed tree head of the RFC 6962 tree: JSON with an Ed25519 signature ([how to verify](docs/verify-sth.md)) |
 | `GET`  | `/anchor/transparency-log?after_index=&limit=` | Append-only log feed, entries with `log_index >= after_index` in order, one page per response: `limit` defaults to and is capped at 1000 (0 or less is 400). While more entries remain, a `Link: <?after_index=K&limit=L>; rel="next"` header names the next page; follow it until it is absent, then poll again from the last `log_index + 1`. `capsule_id=` limits the feed to one capsule's entries, paged the same way |
 | `GET`  | `/anchor/inclusion-proof-ct` | RFC 6962 CT inclusion proof |

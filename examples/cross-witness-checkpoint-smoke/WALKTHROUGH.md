@@ -47,7 +47,7 @@ Ed25519 public key named in its own `kid` header — it does **not** currently
 check the submitter's identity against an allowlist. That is expected to
 change (`[witness-enroll-trace-registry-key]` / `[witness-external-submitter]`
 are in flight) to a config-driven allowlist of `(iss, key)` pairs before
-launch. Foreign checkpoints are, and will remain, countersigned under an
+launch. Foreign checkpoints are, and will remain, registered and timestamped under an
 **"observed" grade** — the witness records that it saw and timestamped your
 checkpoint; it does **not** verify your log's own consistency proofs (that is
 out of scope for v1). Never read a `/checkpoints` acceptance as an MMR-verified
