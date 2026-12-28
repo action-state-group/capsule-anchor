@@ -841,8 +841,8 @@ class StatementRegistration:
     #: credibility, not this witness's OWN chain-tip check). See
     #: ``AnchorerService._check_checkpoint_continuity``.
     continuity_grade: str | None = field(default=None)
-    #: ``register_checks=count`` only: ``(code, detail)`` of what ``refuse`` would have raised.
-    would_refuse: tuple[str, str] | None = field(default=None)
+    #: ``register_checks=count`` only, on a new registration: ``count_register_checks``' arguments.
+    would_refuse: tuple | None = field(default=None)
     #: The grade signed into ``receipt`` (protected label -65537), exactly as
     #: those bytes carry it: the ``grade`` passed in for a new registration,
     #: or the stored grade for a resubmission that returns the cached
@@ -1293,6 +1293,8 @@ class AnchorerService:
             self._attestor = AttestorService(key_provider=key_provider)
         self._crypto: CryptoCore = self._attestor.crypto
         self._lock = threading.RLock()
+        #: The count tallies only: counting never waits for a writer.
+        self._tally_lock = threading.Lock()
 
         # Append-only public log store, in priority order:
         #   1. ``store`` injected directly (PostgresLogStore from the app factory
@@ -2266,17 +2268,12 @@ class AnchorerService:
                 )
             if self._store.get_statement(entry_hash) is not None:
                 raise EntryConflictError("these bytes are already registered by a route that does not resolve publicly")
-            other_key = False
             if cp is not None:
                 self._apply_checkpoint_checks(cp)
                 # A log id this witness holds for one key takes no checkpoint of another
                 # (refused under ``CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse``, else counted).
-                try:
+                if self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
                     self._check_log_key(cp)
-                except LogKeyMismatchError:
-                    if self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
-                        raise
-                    other_key = True
             entry = self._append_log(_LOG_KIND_SCITT, statement_bytes, logged_at)
             leaf_index = entry.log_index
             tree_size = self._tree.size
@@ -2300,7 +2297,7 @@ class AnchorerService:
             self._store.put_statement(entry_hash, receipt, leaf_index, tree_size, origin=ORIGIN_ENTRY)
             self._sign_and_persist_sth()
         if cp is not None:
-            if other_key:
+            if self.checkpoint_checks != CHECKPOINT_CHECKS_REFUSE and self._held_for_another_key(cp):
                 self._tally(cp["log_id"], WOULD_REFUSE, "signed by another key than the log id is held for")
             else:
                 self._count_checkpoint_checks(cp, keeps_something=False)
@@ -2619,27 +2616,27 @@ class AnchorerService:
         elif cp.get("claims_out_of_order") and keeps_something:
             self._tally(cp["log_id"], WOULD_LOSE_CONTINUITY, "claims out of order")
 
-    def _apply_register_checks(
-        self, refusal: tuple[str, str] | None, cp: dict | None
-    ) -> tuple[str, str] | None:
-        """``screen_statement``'s answer under this service's settings and state: raise under
-        ``register_checks=refuse``, else return what it would have raised for. A checkpoint is
-        also held to what ``POST /entries`` holds one to: the claim-level checks under
-        ``checkpoint_checks=refuse``, and the key its log id is held for. Caller holds the
-        writer section."""
-        if refusal is None and cp is not None:
-            claim_checks = self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE
-            if claim_checks and cp.get("kid_refusal"):
+    def _apply_register_checks(self, refusal: tuple[str, str] | None, cp: dict | None) -> tuple | None:
+        """``screen_statement``'s answer under this service's settings. A checkpoint is also
+        held to what ``POST /entries`` holds one to: the claim-level checks under
+        ``checkpoint_checks=refuse``, and the key its log id is held for. Under
+        ``register_checks=refuse``, raise for a refusal. Under ``count``, return what
+        ``count_register_checks`` is to look at once the statement is registered, and read
+        no state here. Caller holds the writer section."""
+        if refusal is None and cp is not None and self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
+            if cp.get("kid_refusal"):
                 refusal = ("signature", cp["kid_refusal"])
-            elif claim_checks and cp.get("check_refusal"):
+            elif cp.get("check_refusal"):
                 refusal = ("checkpoint", cp["check_refusal"])
-            else:
-                try:
-                    self._check_log_key(cp)
-                except LogKeyMismatchError as exc:
-                    refusal = ("log-key", f"log_key_mismatch: {exc}")
-        if refusal is None or self.register_checks != CHECKPOINT_CHECKS_REFUSE:
-            return refusal
+        if self.register_checks != CHECKPOINT_CHECKS_REFUSE:
+            return (refusal, cp) if refusal is not None or cp is not None else None
+        if refusal is None and cp is not None:
+            try:
+                self._check_log_key(cp)
+            except LogKeyMismatchError as exc:
+                refusal = ("log-key", f"log_key_mismatch: {exc}")
+        if refusal is None:
+            return None
         code, detail = refusal
         if code == "signature":
             raise CheckpointSignatureError(detail)
@@ -2647,16 +2644,32 @@ class AnchorerService:
             raise LogKeyMismatchError(detail)
         raise NotACheckpointError(detail)
 
-    def count_register_refusal(self, code: str, detail: str) -> None:
+    def _held_for_another_key(self, cp: dict) -> bool:
+        """``count`` only: ``_check_log_key`` as an observation, made outside the writer
+        section after the statement is registered. A store failure is logged, never raised."""
+        try:
+            self._check_log_key(cp)
+        except LogKeyMismatchError:
+            return True
+        except Exception:  # noqa: BLE001 - counting never fails a registration already made
+            logger.warning("checks (count only): the log key could not be read", exc_info=True)
+        return False
+
+    def count_register_checks(self, refusal: tuple[str, str] | None, cp: dict | None) -> None:
         """``count``: tally a statement ``refuse`` would have turned away. Called once it is
         registered, outside the writer section."""
-        with self._lock:
+        if refusal is None:
+            if cp is None or not self._held_for_another_key(cp):
+                return
+            refusal = ("log-key", f"log_key_mismatch: log_id {cp['log_id']!r}")
+        code, detail = refusal
+        with self._tally_lock:
             count = self.register_checks_tally.get(code, 0) + 1
             self.register_checks_tally[code] = count
         logger.warning("register checks (count only) would-refuse code=%s count=%d: %r", code, count, detail[:200])
 
     def _tally(self, log_id: str, kind: str, reason: str) -> None:
-        with self._lock:
+        with self._tally_lock:
             count = self.checkpoint_checks_tally.get((log_id, kind), 0) + 1
             self.checkpoint_checks_tally[(log_id, kind)] = count
         logger.warning("checkpoint checks (count only) %s log_id=%r count=%d: %s", kind, log_id, count, reason)

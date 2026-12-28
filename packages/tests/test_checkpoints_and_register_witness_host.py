@@ -49,6 +49,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import threading
 import time
 
 import cbor2
@@ -62,7 +63,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from fastapi.testclient import TestClient
 from scitt_cose.statement import HDR_CWT_CLAIMS, build_signed_statement
 
-from capsule_anchor.anchoring.service import _checkpoint_digest
+from capsule_anchor.anchoring.service import CheckpointSignatureError, _checkpoint_digest
 
 from .signed_read import signed_read_headers
 
@@ -1537,3 +1538,37 @@ def test_entries_with_another_key_for_a_held_log_id(monkeypatch, key, setting, s
     else:
         assert b"log_key_mismatch" in response.content
         assert not tally
+
+
+@pytest.mark.parametrize("checkpoint_checks", ["count", "refuse"])
+@pytest.mark.parametrize("register_checks", ["count", "refuse"])
+def test_the_claim_checks_reach_register_statement_only_when_both_refuse(
+    monkeypatch, key, checkpoint_checks, register_checks
+):
+    monkeypatch.setenv("CAPSULE_ANCHOR_CHECKPOINT_CHECKS", checkpoint_checks)
+    client = _checks_client(monkeypatch, register_checks)
+    body = _checkpoint_cose(key, log_id="claims-log", mmr_size=1, subject="claims-log", issued_at="yesterday")
+    before = get_service().log_size()
+    refused = checkpoint_checks == register_checks == "refuse"
+    assert _register_statement(client, body).status_code == (400 if refused else 200)
+    assert get_service().log_size() == before + (not refused)
+    counted = (checkpoint_checks, register_checks) == ("refuse", "count")
+    assert get_service().register_checks_tally == ({"checkpoint": 1} if counted else {})
+
+
+def test_a_kid_refusal_is_a_signature_refusal(monkeypatch):
+    monkeypatch.setenv("CAPSULE_ANCHOR_CHECKPOINT_CHECKS", "refuse")
+    _checks_client(monkeypatch, "refuse")
+    with pytest.raises(CheckpointSignatureError):
+        get_service()._apply_register_checks(None, {"kid_refusal": "kid is not the pinned key"})
+
+
+def test_counting_does_not_wait_for_a_writer(monkeypatch):
+    _checks_client(monkeypatch, "count")
+    service = get_service()
+    with service._lock:
+        counting = threading.Thread(target=service.count_register_checks, args=(("signature", "x"), None))
+        counting.start()
+        counting.join(timeout=5)
+        assert not counting.is_alive()
+    assert service.register_checks_tally == {"signature": 1}
