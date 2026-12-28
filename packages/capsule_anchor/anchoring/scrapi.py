@@ -357,9 +357,9 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
         same bytes again returns the same Receipt. Checkpoint-only, signature verified under the
         issuer's resolved key as ``POST /checkpoints`` does (an enrolled log's pinned key, else
         the key the statement names), refused with 400 for anything else, 401 for a signature
-        that does not verify, 403 (``log_key_mismatch``, under
-        ``CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse``) for another key than the log id is held
-        for, 409 (same setting) for a fork or rewrite of a log the witness holds, 413 over the size cap, 429 over the rate limits, 409 when the
+        that does not verify, 403 (``log_key_mismatch``) for another key than the log id is held
+        for and 409 for a fork or rewrite of a held log (both under
+        ``CAPSULE_ANCHOR_ENTRIES_CHECKS=refuse``), 413 over the size cap, 429 over the rate limits, 409 when the
         bytes are held by a route that does not resolve publicly. Moves no log's checkpoint
         state; the Receipt reads back at ``GET /entries/{id}``."""
         if (request.headers.get("content-type") or "").split(";")[0].strip().lower() != COSE_CONTENT_TYPE:

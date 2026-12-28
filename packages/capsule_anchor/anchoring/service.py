@@ -67,7 +67,7 @@ from . import ct
 from .payload_policy import EmbeddedPayloadPolicy, stored_payload
 from .ct_cache import CachedTree
 from .store import (
-    _lacks_proof,
+    _proves_continuity,
     ORIGIN_CHECKPOINT,
     ORIGIN_ENTRY,
     ORIGIN_PLAIN,
@@ -1227,6 +1227,8 @@ CHECKPOINT_CHECKS_SETTINGS = (CHECKPOINT_CHECKS_COUNT, CHECKPOINT_CHECKS_REFUSE)
 #: The two things tallied per ``log_id``.
 WOULD_REFUSE = "would-refuse"
 WOULD_LOSE_CONTINUITY = "would-lose-continuity"
+#: ``entries_checks``' own tally, apart from the claim-level checks'.
+WOULD_REFUSE_HELD = "would-refuse-held"
 
 
 class AnchorerService:
@@ -2312,7 +2314,7 @@ class AnchorerService:
             self._sign_and_persist_sth()
         if cp is not None:
             if held_refusal is not None:
-                self._tally(cp["log_id"], WOULD_REFUSE, held_refusal[1])
+                self._tally(cp["log_id"], WOULD_REFUSE_HELD, held_refusal[1])
             self._count_checkpoint_checks(cp, keeps_something=False)
         return StatementRegistration(
             receipt=receipt,
@@ -2424,16 +2426,16 @@ class AnchorerService:
                 last_accepted_root=prev["mmr_root"],
             )
 
-    def _check_checkpoint_continuity(self, cp: dict) -> str:
+    def _check_checkpoint_continuity(self, cp: dict, tip: dict | None = None) -> str:
         """:meth:`_continuity_grade`, with every refusal of it; under ``refuse`` an accepted
         checkpoint whose claims are out of key order is only ``registered``: it is not
         continuity-asserted and moves no state."""
-        grade = self._continuity_grade(cp)
+        grade = self._continuity_grade(cp, tip)
         if cp.get("claims_out_of_order") and self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
             return CONTINUITY_GRADE_REGISTERED
         return grade
 
-    def _continuity_grade(self, cp: dict) -> str:
+    def _continuity_grade(self, cp: dict, tip: dict | None = None) -> str:
         """Stage-2 continuity gate for ``POST /checkpoints``. Caller holds ``self._lock``
         (same discipline as ``_check_checkpoint_consistency``).
 
@@ -2491,7 +2493,7 @@ class AnchorerService:
             -05) goes through the module's ``verify_consistency``, the same
             math over SHA-384 (checked against the CLL vectors).
         """
-        prev = self._bound_tip(cp)
+        prev = self._bound_tip(cp) if tip is None else tip
         if prev is None:
             return CONTINUITY_GRADE_FIRST_SEEN
 
@@ -2644,10 +2646,10 @@ class AnchorerService:
         if cp["mmr_size"] < tip["mmr_size"]:
             # Only a record whose continuity was proved says what the log's history is.
             record = self._store.get_checkpoint_record(cp["log_id"], cp["mmr_size"])
-            held = None if record is None or _lacks_proof(record) else {"mmr_root": record["root"]}
+            held = {"mmr_root": record["root"]} if record is not None and _proves_continuity(record) else None
         if held is not None and held["mmr_root"] == cp["root"]:
             return
-        self._check_checkpoint_continuity(cp)
+        self._check_checkpoint_continuity(cp, tip)
 
     def _held_refusal(self, cp: dict) -> tuple[str, str] | None:
         """``_check_against_held`` as ``(code, detail)``. The detail names no size or root:

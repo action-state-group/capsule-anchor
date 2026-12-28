@@ -66,6 +66,7 @@ from scitt_cose.statement import HDR_CWT_CLAIMS, build_signed_statement
 from capsule_anchor.anchoring.service import CheckpointSignatureError, _checkpoint_digest
 
 from .signed_read import signed_read_headers
+from .test_checkpoint_continuity import _Log, _proof_claim
 
 #: Must match capsule_anchor.anchoring.checkpoint_cose.CLL_CHECKPOINT_CONTENT_TYPE
 #: (== capsule_emit.checkpoint.cose_wire.CLL_CHECKPOINT_CONTENT_TYPE) exactly.
@@ -1719,3 +1720,32 @@ def test_a_refusal_for_the_held_state_names_no_size_or_root(monkeypatch, key):
     assert refused.status_code == 409
     for body in (refused.content, _post_entry(client, fork).content):
         assert b"does not extend" in body and root.encode() not in body and b"size" not in body
+
+
+def test_the_two_entries_switches_are_counted_apart(monkeypatch, key):
+    monkeypatch.setenv("CAPSULE_ANCHOR_ENTRIES_CHECKS", "count")
+    client = _checks_client(monkeypatch, "count")
+    first = _checkpoint_cose(key, log_id="both", mmr_size=3, subject="both")
+    assert _post_checkpoint(client, first)[0] == 200
+    both = _checkpoint_cose(
+        key, log_id="both", mmr_size=3, subject="both", new_peaks=_peaks_for("z"), issued_at="yesterday"
+    )
+    assert _post_entry(client, both).status_code == 201
+    assert sorted(kind for _log, kind in get_service().checkpoint_checks_tally) == ["would-refuse", "would-refuse-held"]
+
+
+@pytest.mark.parametrize("route", ["/entries", "/transparency/register-statement"])
+def test_a_proved_extension_fits_and_moves_nothing(monkeypatch, key, route):
+    client = _refusing_client(monkeypatch)
+    log = _Log("grown")
+    size_a = log.grow_leaves(1)
+    first = log.checkpoint_cose(key, size=size_a, prev_size=0, issued_at="2026-08-26T00:00:00Z")
+    assert _post_checkpoint(client, first)[0] == 200
+    tip = get_service()._store.get_checkpoint_witness("grown")
+    size_b = log.grow_leaves(1)
+    proof = _proof_claim(log.proof(size_a, size_b))
+    grown = log.checkpoint_cose(
+        key, size=size_b, prev_size=size_a, issued_at="2026-08-26T00:01:00Z", consistency_proof=proof
+    )
+    assert _fork_via(client, route, grown) in (200, 201)
+    assert get_service()._store.get_checkpoint_witness("grown") == tip

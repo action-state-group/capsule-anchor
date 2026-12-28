@@ -198,6 +198,7 @@ that state. One that does not fit is counted under `count` and refused under `re
 (`CAPSULE_ANCHOR_ENTRIES_CHECKS` for `/entries`, `CAPSULE_ANCHOR_REGISTER_CHECKS` for
 `register-statement`): 403 `log_key_mismatch` for another key, else 409, naming no size or root.
 A log the witness holds nothing for is not refused.
+Under `count`, `/entries` logs it as `would-refuse-held`, apart from the claim checks' `would-refuse`.
 
 **Issuers ending `/logs/<N>` (registration policy).** An unenrolled COSE checkpoint whose
 `iss` ends `/logs/<N>` is counted under `CAPSULE_ANCHOR_CHECKPOINT_CHECKS=count` and refused
