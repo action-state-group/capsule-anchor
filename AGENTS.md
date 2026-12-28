@@ -19,6 +19,8 @@ follow [RELEASING.md](RELEASING.md), and vulnerabilities go to
 
 Run `scripts/check.sh`. It runs what CI runs on pull requests and main; its
 header and CONTRIBUTING.md, "Dev setup", name the two steps it cannot run.
+It also runs only the leak lint's scanner tests: the lint itself needs a term
+list held as a repository secret, so it runs only in CI.
 
 ```bash
 pip install -e ".[dev]"
@@ -32,6 +34,9 @@ dependency and lists it together passes locally and fails in CI.
 
 ## Rules
 
+- The leak lint (`.github/leak_lint.py`) fails a pull request that brings
+  internal workflow text into this public repository: a bracketed task id, or a
+  term from a list held in a repository secret. Never add the list here.
 - Sign off every commit (`git commit -s`).
 - This repository is public. The neutrality check scans every pull request for
   a reserved vocabulary held in a repository secret; never add the list here.
