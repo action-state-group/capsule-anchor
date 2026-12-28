@@ -4,12 +4,13 @@
 #
 # Reads the `git-sha` label of every revision that takes traffic (the deploy
 # workflow and cloudbuild.yaml set it) and compares it with the expected commit:
-# origin/main after a fetch, or the ref given as the argument (a release tag).
-# Exit 0 only when every one of them carries that commit. A revision without the
-# label fails: nothing else about it says which commit it holds. Read-only.
+# origin's main, or the release tag on origin given as the argument. Exit 0 only
+# when the service has finished its last change, its traffic adds up to 100% and
+# every revision in it is labelled with that commit. The label is what the deploy
+# said it built, not a proof of the image's content. Read-only.
 #
 # Usage:
-#   PROJECT_ID=... deploy/check_revision.sh [ref]
+#   PROJECT_ID=... deploy/check_revision.sh [release-tag]
 
 set -euo pipefail
 
@@ -18,34 +19,50 @@ SERVICE="${SERVICE:-capsule-witness}"
 REGION="${REGION:-us-central1}"
 REF="${1:-origin/main}"
 
-git fetch --quiet --tags origin
-EXPECTED=$(git rev-parse --verify --quiet "${REF}^{commit}") || { echo "no such commit: ${REF}" >&2; exit 2; }
+# Fetched by name, so that a local branch or a tag since deleted cannot stand in.
+ref="refs/heads/main"
+[[ $# -eq 0 ]] || ref="refs/tags/$1"
+git fetch --quiet --no-tags origin "${ref}" || { echo "origin has no ${ref}" >&2; exit 2; }
+EXPECTED=$(git rev-parse --verify --quiet 'FETCH_HEAD^{commit}') || { echo "${ref} is not a commit" >&2; exit 2; }
 EXPECTED=${EXPECTED:0:12}
-echo "expected: ${EXPECTED} (${REF})"
+echo "expected: ${EXPECTED} (origin ${ref})"
 
 SERVING=$(gcloud run services describe "${SERVICE}" --project="${PROJECT_ID}" --region="${REGION}" --format=json |
   python3 -c 'import json, sys
-for t in json.load(sys.stdin)["status"]["traffic"]:
-    if t.get("percent"):
-        print(t["revisionName"], t["percent"])')
-[[ -n "${SERVING}" ]] || { echo "FAIL: no revision takes traffic"; exit 1; }
+service = json.load(sys.stdin)
+status = service["status"]
+ready = any(c["type"] == "Ready" and c["status"] == "True" for c in status.get("conditions", []))
+if not ready or status.get("observedGeneration") != service["metadata"]["generation"]:
+    sys.exit("FAIL: the service has not finished its last change")
+traffic = [t for t in status.get("traffic", []) if t.get("percent")]
+if sum(t["percent"] for t in traffic) != 100:
+    sys.exit("FAIL: the traffic listed does not add up to 100%")
+for t in traffic:
+    print(t["revisionName"], t["percent"])')
 
 status=0
-while read -r revision percent; do
-  sha=$(gcloud run revisions describe "${revision}" --project="${PROJECT_ID}" --region="${REGION}" --format=json </dev/null |
+checked=0
+# Words, not a here-document: a loop whose input could not be made must not pass.
+set -- ${SERVING}
+while [[ $# -ge 2 ]]; do
+  revision=$1 percent=$2
+  shift 2
+  sha=$(gcloud run revisions describe "${revision}" --project="${PROJECT_ID}" --region="${REGION}" --format=json |
     python3 -c 'import json, sys
 print(json.load(sys.stdin)["metadata"].get("labels", {}).get("git-sha", ""))')
+  checked=$((checked + percent))
   if [[ "${sha}" == "${EXPECTED}" ]]; then
-    echo "PASS: ${revision} (${percent}% of traffic) is ${sha}"
+    echo "PASS: ${revision} (${percent}% of traffic) is labelled ${sha}"
     continue
   fi
   status=1
   if [[ -z "${sha}" ]]; then
     echo "FAIL: ${revision} (${percent}% of traffic) has no git-sha label: its commit is unknown"
   elif git merge-base --is-ancestor "${sha}" "${EXPECTED}" 2>/dev/null; then
-    echo "FAIL: ${revision} (${percent}% of traffic) is ${sha}, $(git rev-list --count "${sha}..${EXPECTED}") commit(s) behind"
+    echo "FAIL: ${revision} (${percent}% of traffic) is labelled ${sha}, $(git rev-list --count "${sha}..${EXPECTED}") commit(s) behind"
   else
-    echo "FAIL: ${revision} (${percent}% of traffic) is ${sha}, which is not an ancestor of the expected commit"
+    echo "FAIL: ${revision} (${percent}% of traffic) is labelled ${sha}, which is not an ancestor of the expected commit"
   fi
-done <<<"${SERVING}"
+done
+[[ "${checked}" -eq 100 ]] || { echo "FAIL: not every revision with traffic was checked"; exit 1; }
 exit "${status}"

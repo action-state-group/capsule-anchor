@@ -14,8 +14,10 @@ _GCLOUD = """#!/usr/bin/env python3
 import json, os, sys
 state = json.load(open(os.environ["FAKE_CLOUD"]))
 if sys.argv[2] == "services":
-    print(json.dumps({"status": {"traffic": [
-        {"revisionName": name, "percent": percent} for name, percent, _ in state]}}))
+    print(json.dumps({"metadata": {"generation": 2}, "status": {
+        "observedGeneration": int(os.environ.get("FAKE_OBSERVED", "2")),
+        "conditions": [{"type": "Ready", "status": "True"}],
+        "traffic": [{"revisionName": name, "percent": percent} for name, percent, _ in state]}}))
 else:
     sha = next(sha for name, _, sha in state if name == sys.argv[4])
     print(json.dumps({"metadata": {"labels": {"git-sha": sha} if sha else {}}}))
@@ -46,14 +48,15 @@ def repo(tmp_path):
     (bin_dir / "gcloud").write_text(_GCLOUD)
     (bin_dir / "gcloud").chmod(0o755)
 
-    def check(serving, *args):
+    def check(serving, *args, observed="2"):
         (tmp_path / "cloud.json").write_text(json.dumps(serving))
         return subprocess.run(
             ["bash", str(_SCRIPT), *args], cwd=clone, capture_output=True, text=True, timeout=60,
             env={**env, "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}", "PROJECT_ID": "p",
-                 "FAKE_CLOUD": str(tmp_path / "cloud.json")},
+                 "FAKE_CLOUD": str(tmp_path / "cloud.json"), "FAKE_OBSERVED": observed},
         )
 
+    check.origin, check.clone, check.git = origin, clone, git
     return check, old, new
 
 
@@ -61,7 +64,7 @@ def test_the_fetched_main_is_expected(repo):
     check, _, new = repo
     result = check([["r2", 100, new]])
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"PASS: r2 (100% of traffic) is {new}" in result.stdout
+    assert f"PASS: r2 (100% of traffic) is labelled {new}" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -85,3 +88,19 @@ def test_a_release_tag_can_be_expected(repo):
     check, old, _ = repo
     assert check([["r1", 100, old]], "v1").returncode == 0
     assert check([["r1", 100, old]], "v9").returncode == 2
+
+
+def test_an_unfinished_change_or_missing_traffic_fails(repo):
+    check, _, new = repo
+    assert check([["r2", 100, new]], observed="1").returncode != 0
+    assert check([["r2", 90, new]]).returncode != 0
+    assert check([]).returncode != 0
+
+
+def test_only_a_tag_origin_still_has_counts(repo):
+    check, old, _ = repo
+    check.git(check.clone, "branch", "v9", "HEAD")
+    assert check([["r1", 100, old]], "v9").returncode == 2
+    check.git(check.clone, "fetch", "-q", "--tags", "origin")
+    check.git(check.origin, "tag", "-d", "v1")
+    assert check([["r1", 100, old]], "v1").returncode == 2
