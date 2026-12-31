@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import hashlib
 import time
+from datetime import UTC, datetime, timedelta
 
+import cbor2
 import pytest
+from capsule_anchor.anchoring import scrapi as scrapi_module
 from capsule_anchor.anchoring.checkpoint_cose import parse_and_verify_checkpoint_cose
 from capsule_anchor.anchoring.router import get_service
-from capsule_anchor.anchoring.service import AnchorerService
+from capsule_anchor.anchoring.service import AnchorerService, CheckpointSignatureError
 from capsule_anchor.app import create_app
 from cll.cbor import strip_unprotected
 from cll.checkpoint.continuity import ContinuityPolicy, ContinuityService, count_receipts
@@ -29,16 +32,6 @@ CP = {name: bytes.fromhex(value) for name, value in {
         "8e4212e288fce9b4a2887404bf6b716164bc61ca484152e6b3f31313902e3a8f7d3c0925352a3ed4c2b9ca3105d76fbb185f"
         "110e"
     ),
-    "cp1-resigned": (
-        "d2845865a30132045820ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c0fa2017818687474"
-        "70733a2f2f70726f64756365722e6578616d706c6502781f68747470733a2f2f70726f64756365722e6578616d706c652f6c"
-        "6f67732f31a058b2a7646b696e646e636c6c2d636865636b706f696e7467636164656e6365190e10686c6f675f73697a6504"
-        "696973737565645f617474323032362d31302d31335430343a30303a30305a69707265765f73697a65006a636f6d6d69746d"
-        "656e745840643e9cb5b896b008a16c1333fecce044e510a94de8124c3798d3488277263324857277deb54352114b86f34f5e"
-        "de1c50a8ab7de359acc5e362efc3c0a46ded4b6f707265765f636f6d6d69746d656e7440584026b9d32d0f67a50adfab6537"
-        "ed0b6680a9fb1ea8f8bacd8d7c24d8889901328cdd9670bc78e458967d9b021cf0acfe43519fb40c4ce2e6b93cf75e27bbdb"
-        "090d"
-    ),
     "cp2": (
         "d2845865a30132045820ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c0fa2017818687474"
         "70733a2f2f70726f64756365722e6578616d706c6502781f68747470733a2f2f70726f64756365722e6578616d706c652f6c"
@@ -54,6 +47,34 @@ CP = {name: bytes.fromhex(value) for name, value in {
         "944e9a0ae26170aea35820bd0ce39b0f88ee1ff3b35c8ecf7a7eaf6041459d49c22b459c5a69d6d2ca6c615840dff51663a2"
         "1c2444382465445b68590958d38dfba64b6df2571202f60a46051cea55800ca28b0388a65335b65f99ac1bfc7394bdcf6a73"
         "76429025c8c0e7240c"
+    ),
+    "cp2-signed-again": (
+        "d2845865a30132045820ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c0fa2017818687474"
+        "70733a2f2f70726f64756365722e6578616d706c6502781f68747470733a2f2f70726f64756365722e6578616d706c652f6c"
+        "6f67732f31a05901e4a9646b696e646e636c6c2d636865636b706f696e7467636164656e6365190e10686c6f675f73697a65"
+        "0b696973737565645f617474323032362d31302d31335430313a30303a30305a69707265765f73697a65046a636f6d6d6974"
+        "6d656e745860046b6c15dfa5998f23e49ba135f22ba0fe3ebc25078f5d087b78ed18106ba1bda0b64392f61d15267e0355dc"
+        "c1907d30d55ebb895c425d944e9a0ae26170aea3bd0ce39b0f88ee1ff3b35c8ecf7a7eaf6041459d49c22b459c5a69d6d2ca"
+        "6c616a6c6561665f636f756e74076f707265765f636f6d6d69746d656e745840643e9cb5b896b008a16c1333fecce044e510"
+        "a94de8124c3798d3488277263324857277deb54352114b86f34f5ede1c50a8ab7de359acc5e362efc3c0a46ded4b71636f6e"
+        "73697374656e63795f70726f6f6658b184040b82815820fa93abf7e2abc3635a3420f20d11a2de3e3842131027381ca5caa3"
+        "af2afea186825820933078ff1902509516626cbf09758d71f4aba44c1af416d57182a25d0b17decd5820643e9cb5b896b008"
+        "a16c1333fecce044e510a94de8124c3798d3488277263324825820a0b64392f61d15267e0355dcc1907d30d55ebb895c425d"
+        "944e9a0ae26170aea35820bd0ce39b0f88ee1ff3b35c8ecf7a7eaf6041459d49c22b459c5a69d6d2ca6c6158403770a7d332"
+        "771443ce270cd9458f0855db7c44a2e1cbd292451837c14d900ddd7cb6f2af571fdecdeb3c9f1958851ef63048e027b536cf"
+        "8684101a823d223807"
+    ),
+    "cp3-signed-again": (
+        "d2845865a30132045820ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c0fa2017818687474"
+        "70733a2f2f70726f64756365722e6578616d706c6502781f68747470733a2f2f70726f64756365722e6578616d706c652f6c"
+        "6f67732f31a0590133a7646b696e646e636c6c2d636865636b706f696e7467636164656e6365190e10686c6f675f73697a65"
+        "0b696973737565645f617474323032362d31302d31335430323a30303a30305a69707265765f73697a650b6a636f6d6d6974"
+        "6d656e745860046b6c15dfa5998f23e49ba135f22ba0fe3ebc25078f5d087b78ed18106ba1bda0b64392f61d15267e0355dc"
+        "c1907d30d55ebb895c425d944e9a0ae26170aea3bd0ce39b0f88ee1ff3b35c8ecf7a7eaf6041459d49c22b459c5a69d6d2ca"
+        "6c616f707265765f636f6d6d69746d656e745860046b6c15dfa5998f23e49ba135f22ba0fe3ebc25078f5d087b78ed18106b"
+        "a1bda0b64392f61d15267e0355dcc1907d30d55ebb895c425d944e9a0ae26170aea3bd0ce39b0f88ee1ff3b35c8ecf7a7eaf"
+        "6041459d49c22b459c5a69d6d2ca6c615840b456fd3f8a58eb084b69936a2cc4b31a2a6d7516d1879cf8e5cdc9dcda553afb"
+        "be92be37b0569856c0a5841a9426a36d6042920f247494809118c22ca5c56908"
     ),
     "cp3": (
         "d2845865a30132045820ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c0fa2017818687474"
@@ -214,8 +235,54 @@ def test_a_fork_after_cp3_is_refused_with_no_receipt(on):
 
 
 def test_an_earlier_checkpoint_signed_again_is_refused(on):
+    _chain(on, "cp1", "cp2", "cp3")
+    assert _post(on, "cp2-signed-again").status_code == 409
+
+
+def test_a_checkpoint_signed_again_at_the_state_gets_no_assertion(on):
+    counted = _chain(on, "cp1", "cp2", "cp3")["cp3"].content
+    again = _chain(on, "cp3-signed-again")["cp3-signed-again"]
+    assert again.content != counted
+    assert not _counted(on, "cp3-signed-again", again.content)
+    assert again.headers["CLL-Continuity-Reason"] != _NO_ASSERTION
+
+
+def test_a_refusal_names_no_held_size_or_root(on):
+    _chain(on, "cp1", "cp2", "cp3")
+    detail = cbor2.loads(_post(on, "cp4-fork").content)
+    text = str(detail)
+    assert "does not extend" in text
+    assert "accepted" not in text and "root" not in text
+
+
+def test_a_resubmission_is_answered_before_any_check(on, monkeypatch):
+    first = _chain(on, "cp1")["cp1"]
+
+    def refuse(*args, **kwargs):
+        raise CheckpointSignatureError("the key was rotated")
+
+    monkeypatch.setattr(scrapi_module, "parse_and_verify_checkpoint_cose", refuse)
+    again = _chain(on, "cp1")["cp1"]
+    assert again.content == first.content
+
+
+def test_the_header_follows_the_receipt_when_the_setting_is_turned_off(on):
+    receipt = _chain(on, "cp1")["cp1"].content
+    get_service().entries_continuity = False
+    again = _chain(on, "cp1")["cp1"]
+    assert again.content == receipt
+    assert "CLL-Continuity-Reason" not in again.headers
+
+
+def test_a_pruned_receipt_is_not_replaced_by_one_that_asserts_nothing(on):
     _chain(on, "cp1", "cp2")
-    assert _post(on, "cp1-resigned").status_code == 409
+    service = get_service()
+    service._store.prune_statements_older_than(datetime.now(UTC) + timedelta(days=1))
+    assert _post(on, "cp2").status_code == 409
+    service.entries_continuity = False
+    _chain(on, "cp2")
+    service.entries_continuity = True
+    assert _post(on, "cp2").status_code == 409
 
 
 @pytest.mark.parametrize("order", [("cp4", "cp4-other-unprotected"), ("cp4-other-unprotected", "cp4")])

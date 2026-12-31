@@ -200,7 +200,9 @@ with 403 or 409 and no Receipt whatever `CAPSULE_ANCHOR_ENTRIES_CHECKS` says (th
 SHA-256 of the statement with its unprotected header emptied, and the Receipt carries `cll-continuity`, so
 CLL's `count_receipts` counts it. A checkpoint `POST /checkpoints` has already taken gets the plain answer (no
 assertion): a log that wants countable Receipts sends each checkpoint here first. A registration made here
-with the setting off keeps its Receipt. Turning the setting off again removes no held state.
+with the setting off keeps its Receipt at its id, and posting it again returns it unless the same checkpoint has
+since been registered with the setting on, whose Receipt is then the answer. Turning the setting off again
+removes no held state. A 409 here names no held size or root.
 
 **Checkpoints that do not fit what the witness holds.** On `POST /entries`, and on
 `/transparency/register-statement`, a checkpoint is held to what the witness already holds for its

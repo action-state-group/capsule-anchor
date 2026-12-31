@@ -56,6 +56,8 @@ from .router import (
 )
 from .service import (
     DuplicateCheckpointError,
+    _receipt_asserts_continuity,
+    checkpoint_statement_ids,
     MAX_STATEMENT_BYTES,
     CheckpointSignatureError,
     EntryConflictError,
@@ -340,6 +342,26 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             return b"", _problem(503, "Service Unavailable", "the Receipt cannot be re-issued; retry", retry=True)
         return receipt, None
 
+    async def _registered(request: Request, service, body: bytes, result) -> Response:
+        """The 201 for ``result``: its Receipt, where to read it, and why it asserts no continuity."""
+        receipt, failure = await run_in_threadpool(
+            _served_receipt, result.entry_hash, (result.receipt, result.leaf_index, result.tree_size)
+        )
+        if failure is not None:
+            return failure
+        headers = {"Location": _entry_location(request, result.entry_hash)}
+        # A grade is set only by the registration that checks continuity (#211).
+        if result.continuity_grade is not None:
+            reason = service.continuity_reason(result, body)
+        else:
+            # A Receipt made under the setting keeps its assertion with the setting off.
+            sig_digest = (checkpoint_statement_ids(body) or ("", ""))[1]
+            asserted = _receipt_asserts_continuity(result.receipt, sig_digest)
+            reason = None if asserted else "this endpoint asserts no continuity"
+        if reason is not None:
+            headers["CLL-Continuity-Reason"] = reason
+        return Response(content=receipt, status_code=201, media_type=COSE_CONTENT_TYPE, headers=headers)
+
     @router.post(
         "/entries",
         response_class=Response,
@@ -382,6 +404,15 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
                 return _problem(413, "Content Too Large", f"statement too large (max {MAX_STATEMENT_BYTES} bytes)")
         if not body:
             return _problem(400, "Bad Request", "empty statement")
+        service = get_service()
+        try:
+            repeated = await run_in_threadpool(service.entries_resubmission, body)
+        except DuplicateCheckpointError as exc:
+            return _problem(409, "Conflict", str(exc))
+        except (StoreUnavailable, WriterBusy) as exc:
+            return _store_problem(exc)
+        if repeated is not None:
+            return await _registered(request, service, body, repeated)
         try:
             try:
                 submitted_key = decode_key_header(request.headers.getlist(KEY_HEADER))
@@ -403,7 +434,6 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
                     429, "Too Many Requests", "rate limit exceeded for this submitter; try again later", retry=True
                 )
         try:
-            service = get_service()
             result = await run_in_threadpool(service.register_entry, body, cp)
         except NotACheckpointError as exc:
             return _problem(400, "Bad Request", str(exc))
@@ -419,21 +449,7 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             return _problem(501, "Not Implemented", str(exc))
         except (StoreUnavailable, WriterBusy) as exc:
             return _store_problem(exc)
-        receipt, failure = await run_in_threadpool(
-            _served_receipt, result.entry_hash, (result.receipt, result.leaf_index, result.tree_size)
-        )
-        if failure is not None:
-            return failure
-        headers = {"Location": _entry_location(request, result.entry_hash)}
-        # A grade is set only by the registration that checks continuity (#211).
-        reason = (
-            "this endpoint asserts no continuity"
-            if result.continuity_grade is None
-            else service.continuity_reason(result, body)
-        )
-        if reason is not None:
-            headers["CLL-Continuity-Reason"] = reason
-        return Response(content=receipt, status_code=201, media_type=COSE_CONTENT_TYPE, headers=headers)
+        return await _registered(request, service, body, result)
 
     @router.get(
         "/.well-known/scitt-keys",

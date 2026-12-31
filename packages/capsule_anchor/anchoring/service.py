@@ -390,6 +390,12 @@ def _has_surrogate(value: str) -> bool:
     return any("\ud800" <= c <= "\udfff" for c in value)
 
 
+def _registered_here(prior: dict) -> bool:
+    """Whether a statement record is ``POST /entries``'s: it keys a registration's Receipt by the
+    entry hash, ``POST /checkpoints`` by the statement."""
+    return prior["cache_key"] == prior["entry_hash"]
+
+
 def _legacy_entry_hash(statement_bytes: bytes) -> str:
     return hashlib.sha256(statement_bytes).hexdigest()
 
@@ -2346,11 +2352,9 @@ class AnchorerService:
         with self._writer_section():
             prior = self._store.get_checkpoint_statement(statement_id)
             if prior is not None:
-                # This route keys a registration's Receipt by its entry hash; ``/checkpoints``
-                # by the statement.
-                if prior["cache_key"] != prior["entry_hash"]:
+                if not _registered_here(prior):
                     return None
-                return self._resubmission_result(prior)
+                return self._entries_resubmission_result(prior, cp["sig_digest"])
             # A row made before this setting, whose Receipt asserts nothing.
             for held_hash in (_legacy_entry_hash(statement_bytes), entry_hash):
                 held = self._store.get_public_statement(held_hash)
@@ -2370,9 +2374,16 @@ class AnchorerService:
             self._check_log_key(cp)
             self._apply_checkpoint_checks(cp)
             signed_again = bool(self._store.get_checkpoint_statements_by_digest(cp["log_id"], cp["sig_digest"]))
-            if signed_again:
-                self._require_prev_equals_state(cp)
-            grade = self._check_checkpoint_continuity(cp)
+            try:
+                if signed_again:
+                    self._require_prev_equals_state(cp)
+                grade = self._check_checkpoint_continuity(cp)
+            except RollbackError:
+                # As this route refuses one under ``entries_checks``: anyone holding a signed
+                # checkpoint can post it, so no held size or root is named.
+                raise RollbackError(
+                    f"checkpoint does not extend what this witness holds for log_id {cp['log_id']!r}"
+                ) from None
             if signed_again and grade == CONTINUITY_GRADE_WITNESSED:
                 grade = CONTINUITY_GRADE_REGISTERED
             assertion = None if signed_again else self._continuity_assertion(cp, grade)
@@ -2425,6 +2436,31 @@ class AnchorerService:
             )
             self._record_checkpoint_read_surface(cp, result)
         self._count_checkpoint_checks(cp, keeps_something=grade != CONTINUITY_GRADE_REGISTERED)
+        return result
+
+    def entries_resubmission(self, statement_bytes: bytes) -> StatementRegistration | None:
+        """The registration ``POST /entries`` made under ``entries_continuity`` of this statement,
+        whatever its unprotected header, or ``None``. Answered before any check of it, so a key
+        rotated since never turns it into a refusal. Changes no state."""
+        ids = checkpoint_statement_ids(statement_bytes) if self.entries_continuity else None
+        if ids is None:
+            return None
+        with self._writer_section():
+            prior = self._store.get_checkpoint_statement(ids[0])
+            if prior is None or not _registered_here(prior):
+                return None
+            return self._entries_resubmission_result(prior, ids[1])
+
+    def _entries_resubmission_result(self, prior: dict, sig_digest: str) -> StatementRegistration:
+        """The earlier Receipt, or ``DuplicateCheckpointError`` when it is no longer held: a row
+        written under the same key after it was pruned (the setting off) is not that Receipt."""
+        result = self._resubmission_result(prior)
+        if prior["continuity_grade"] == CONTINUITY_GRADE_WITNESSED and not _receipt_asserts_continuity(
+            result.receipt, sig_digest
+        ):
+            raise DuplicateCheckpointError(
+                "this checkpoint statement was already registered; its receipt is no longer held"
+            )
         return result
 
     @staticmethod
