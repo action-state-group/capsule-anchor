@@ -122,6 +122,7 @@ from .checkpoint_cose import (
     issuer_of,
     log_key,
     parse_and_verify_checkpoint_cose,
+    screen_statement,
 )
 from .checkpoint_read import READ_SIGNATURE_HEADER, READ_TIME_HEADER, ReadRefused, verify_read
 from .checkpoint_json import CLL_CHECKPOINT_JSON_CONTENT_TYPE, parse_and_verify_checkpoint_json
@@ -894,6 +895,11 @@ def get_router() -> APIRouter:
         Idempotent: submitting the same signing act twice (including a
         signature-malleated twin) returns the original receipt.
 
+        Under ``CAPSULE_ANCHOR_REGISTER_CHECKS=refuse`` a new CLL checkpoint that
+        ``POST /entries`` would refuse, or a bare Producer Envelope, is refused (400,
+        401 for a signature, 403 for another key than the log id is held for, 409 for a
+        fork or rewrite of a held log, naming no size or root).
+
         400 for a statement not yet registered whose CWT ``sub``, or whose
         ``mmr-checkpoint`` payload ``log_id``, is over 1024 bytes of UTF-8 or contains
         U+0000 (NUL), and for an ``mmr-checkpoint`` ``key_id`` or ``timestamp`` that does.
@@ -924,9 +930,20 @@ def get_router() -> APIRouter:
 
         svc = get_service()
         receipt_alg = requested_receipt_alg(request)
+        screen = screen_statement(
+            statement_bytes,
+            allowlist=get_submitters(),
+            key_headers=request.headers.getlist(KEY_HEADER),
+        )
         try:
-            result = svc.register_signed_statement_full(statement_bytes, receipt_alg=receipt_alg)
-        except (CheckpointPayloadError, SubjectRefusedError) as exc:
+            result = svc.register_signed_statement_full(
+                statement_bytes, receipt_alg=receipt_alg, screen=screen
+            )
+        except CheckpointSignatureError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except LogKeyMismatchError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except (CheckpointPayloadError, NotACheckpointError, SubjectRefusedError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (ReceiptAlgError, ReceiptKeyUnavailableError, ReceiptReissueError) as exc:
             raise receipt_alg_http_error(exc) from exc
@@ -934,6 +951,8 @@ def get_router() -> APIRouter:
             # A later mmr-checkpoint for a log_id this witness already holds:
             # the message names no size or root (capsule-anchor#110).
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if result.would_refuse is not None:
+            svc.count_register_refusal(*result.would_refuse)
         return RegisterStatementResponse(
             receipt_b64=base64.b64encode(result.receipt).decode("ascii"),
             entry_hash=result.entry_hash,

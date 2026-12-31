@@ -153,7 +153,8 @@ another key took it first, start a new `log_id` or enroll.
 `iss#<log_size>` and `iss/logs/<N>`).
 
 **Signed Statements on `/transparency/register-statement`: embedded payloads.** A statement
-up to 64 KB is registered; its signature is not verified. When it names a CWT `sub`, it is
+up to 64 KB is registered; its signature is not verified (the two kinds checked under
+`CAPSULE_ANCHOR_REGISTER_CHECKS` are described above). When it names a CWT `sub`, it is
 indexed under that subject, and of its payload the service keeps
 (`anchoring/payload_policy.py`):
 
@@ -169,6 +170,41 @@ same either way; re-checking a detached statement's signature needs the payload 
 issuer. `GET /transparency/registration-policy` publishes this policy and what the
 service stores and sends, so an issuer can check before submitting (§8.2). Statements
 registered before this policy keep what was stored then.
+
+**Checks on `/transparency/register-statement` (`CAPSULE_ANCHOR_REGISTER_CHECKS`).** Two
+kinds of statement are checked there: a CLL checkpoint (content type
+`application/cll-checkpoint+cbor`, or a claims map whose `kind` is `cll-checkpoint`), held to
+what `POST /entries` checks of one, its signature and what the witness holds for its log
+included; and a bare Producer Envelope (an
+Agent Action Capsule capsule-id content type with no CWT `iss` and `sub`), which is not a
+Signed Statement. Any other statement is registered without its signature being verified.
+
+- `count` (the default): registration is unchanged. Each new statement `refuse` would turn
+  away is logged as `register checks (count only) would-refuse code=...`, where the code is
+  `signature`, `checkpoint`, `log-key`, `continuity` or `producer-envelope`. The count in that line is per instance
+  and restarts with it, so add up the log lines.
+- `refuse`: such a statement is refused with nothing written: 401 for a checkpoint whose
+  signature does not verify, 403 for one signed by another key than its log id is held for,
+  409 for a fork or rewrite of a held log, else 400. A statement registered before keeps its Receipt.
+
+Run `count` first. A log line does not name the submitter, so set `refuse` once the lines have
+stopped, or once their codes and details match nothing you mean to keep accepting.
+
+**Checkpoints that do not fit what the witness holds.** On `POST /entries`, and on
+`/transparency/register-statement`, a checkpoint is held to what the witness already holds for its
+log: signed by the key an unenrolled log id is held for, and either a checkpoint already held at
+its size or one that passes the continuity check of `POST /checkpoints`. Neither route changes
+that state. One that does not fit is counted under `count` and refused under `refuse`
+(`CAPSULE_ANCHOR_ENTRIES_CHECKS` for `/entries`, `CAPSULE_ANCHOR_REGISTER_CHECKS` for
+`register-statement`): 403 `log_key_mismatch` for another key, else 409, naming no size or root.
+A log the witness holds nothing for is not refused.
+Under `count`, `/entries` logs it as `would-refuse-held`, apart from the claim checks' `would-refuse`.
+
+**Issuers ending `/logs/<N>` (registration policy).** An unenrolled COSE checkpoint whose
+`iss` ends `/logs/<N>` is counted under `CAPSULE_ANCHOR_CHECKPOINT_CHECKS=count` and refused
+(400) under `refuse` on `POST /checkpoints` and `POST /entries`, and on
+`/transparency/register-statement` when `CAPSULE_ANCHOR_REGISTER_CHECKS` is `refuse` too: that
+form cannot be told apart from the `sub` that names one of an issuer's logs. `/logs/` elsewhere in an `iss` is not affected.
 
 **Claim-level checks (`CAPSULE_ANCHOR_CHECKPOINT_CHECKS`).** On both checkpoint routes a
 COSE checkpoint's claims are also held to these rules: the claims map is deterministically
@@ -279,6 +315,8 @@ is missing — never silently degraded.
 | `CAPSULE_ANCHOR_ENTRY_RETENTION` | No | Entry-retention window: `unlimited` (default) or a positive integer number of seconds. See "Retention" in §4 "Operate". Defaults to today's behavior — unset changes nothing on upgrade. |
 | `CAPSULE_ANCHOR_ENTRY_RETENTION_SWEEP_INTERVAL` | No | Seconds between background retention sweeps (default `3600`). Only read — and only starts a thread — when `CAPSULE_ANCHOR_ENTRY_RETENTION` is set. |
 | `CAPSULE_ANCHOR_REQUIRE_CONSISTENCY_PROOF` | No | `off`, `warn` or `enforce` (default). What `POST /checkpoints` does with a native CLL log's checkpoint that carries no `consistency_proof` when this witness already accepted a checkpoint for its `log_id`. `off` registers it; `warn` registers it and logs a `consistency_proof_required would-refuse` warning with a per-`log_id` count; `enforce` refuses it (409, `code: consistency_proof_required`). A checkpoint whose log did not grow (`prev_size` equal to `log_size`), or one in the -03 encoding that grows from the empty log, carries no proof and is never refused for its absence. An `mmr-checkpoint` statement on `/transparency/register-statement` for a `log_id` already held is refused under every policy. Foreign accumulators and the JSON wire form are never affected. Any other value fails startup. |
+| `CAPSULE_ANCHOR_REGISTER_CHECKS` | No | `count` (default) or `refuse`. What `POST /transparency/register-statement` does with a checkpoint or a bare Producer Envelope that fails its checks |
+| `CAPSULE_ANCHOR_ENTRIES_CHECKS` | No | `count` (default) or `refuse`. What `POST /entries` does with a checkpoint that does not fit what the witness holds for its log |
 | `CAPSULE_ANCHOR_CHECKPOINT_SUBMITTERS_FILE` | No | Path to a JSON array of enrolled submitter entries. If absent, the in-package default is used; if empty, all `log_id`s use the open self-asserted-key behavior. |
 | `CAPSULE_ANCHOR_PUBLIC_LOG` | No | `rekor` or `none` (default `none`). Publishes this witness's own STHs to an external public log — see §6 "Plurality" and `docs/architecture/18-public-log-anchor.md`. Refuses to start with `rekor` if the signing key is ephemeral. |
 | `CAPSULE_ANCHOR_REKOR_URL` | No | Rekor instance base URL (default `https://rekor.sigstore.dev`). Only read when `CAPSULE_ANCHOR_PUBLIC_LOG=rekor`. |

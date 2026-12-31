@@ -24,6 +24,7 @@ independently-verified COSE_Sign1 envelope.
 """
 from __future__ import annotations
 
+import collections.abc
 import io
 import re
 import unicodedata
@@ -39,11 +40,13 @@ from .checkpoint_keys import (
     HASH_BY_KID_LEN,
     KEY_HEADER,
     ML_DSA_SIZES,
+    decode_key_header,
     log_hash_for_key,
     ml_dsa_public_key,
     ml_dsa_thumbprint,
 )
 from .service import (
+    _decode_cose_sign1,
     LOG_KEY_SEP,
     MAX_LOG_KEY_BYTES,
     CheckpointSignatureError,
@@ -68,6 +71,8 @@ _HDR_ALG = 1
 _HDR_KID = 4
 #: COSE protected-header label for `content_type` (RFC 9052 §3.1).
 _HDR_CONTENT_TYPE = 3
+#: CWT_Claims header parameter (RFC 9597).
+_HDR_CWT_CLAIMS = 15
 
 
 #: CLL names a log by the pair (iss, sub) and leaves ``sub`` free but constant per
@@ -80,6 +85,14 @@ _LOG_SUBJECT_SUFFIX = re.compile(r"/logs/[0-9]+")
 #: A key that ends in ``/logs/<N>``: the issuer it may belong to, and the suffix. Greedy, so
 #: it is the LAST such suffix of a nested key that is stripped.
 _SUB_LOG_KEY = re.compile(r"(.+)/logs/[0-9]+")
+
+
+_ENDS_LIKE_SUB_LOG = re.compile(r"/logs/[0-9]+\Z")
+
+#: Why an unenrolled issuer ending ``/logs/<N>`` is refused under ``refuse``.
+ISSUER_FORM_REFUSAL = (
+    "CWT issuer ends /logs/<N>, which cannot be told apart from the sub that names one of an issuer's logs"
+)
 
 
 def is_sub_log_id(log_id: str) -> bool:
@@ -797,6 +810,9 @@ def parse_and_verify_checkpoint_cose(
 
     ids = checkpoint_statement_ids(cose_bytes)
     claim_refusal, claims_out_of_order = _claim_checks(parsed["payload"], issued_at)
+    # Registration policy: ``<issuer>/logs/<N>`` is the key of an issuer's sub-log.
+    if claim_refusal is None and entry is None and _ENDS_LIKE_SUB_LOG.search(issuer):
+        claim_refusal = ISSUER_FORM_REFUSAL
     # -8 has never compared an enrolled log's kid with its pinned key.
     kid_refusal = (
         "kid is not the pinned key of this enrolled log"
@@ -845,3 +861,57 @@ def parse_and_verify_checkpoint_cose(
         "kid_refusal": kid_refusal,
         "claims_out_of_order": claims_out_of_order,
     }
+
+
+#: Content types a Producer Envelope carries (Agent Action Capsule).
+_CAPSULE_ID_CONTENT_TYPES = (
+    "application/agent-action-capsule-id",
+    "application/agent-action-capsule-id-sha384",
+)
+
+
+def screen_statement(
+    cose_bytes: bytes,
+    *,
+    allowlist: SubmitterAllowlist | None,
+    key_headers: list[str],
+) -> tuple[tuple[str, str] | None, dict | None]:
+    """What ``/transparency/register-statement`` checks of a statement that is a CLL
+    checkpoint or a bare Producer Envelope. ``(refusal, checkpoint)``: ``refusal`` is
+    ``(code, detail)`` when the statement is refused as read here, ``checkpoint`` the parsed
+    checkpoint when it was read, for the checks that need the service's settings and state.
+    Both ``None`` for any other statement, whose signature is not verified.
+
+    ``code`` is ``signature`` (a checkpoint whose signature does not verify), ``checkpoint``
+    (one ``POST /entries`` refuses as malformed, for its key or its ``Checkpoint-Key``
+    field) or ``producer-envelope``.
+    """
+    decoded = _decode_cose_sign1(cose_bytes)
+    if decoded is None:
+        return None, None
+    protected_bstr, _unprotected, payload, _signature = decoded
+    try:
+        protected = cbor2.loads(protected_bstr) if protected_bstr else {}
+        content_type = protected.get(_HDR_CONTENT_TYPE)
+    except Exception:  # noqa: BLE001 - untrusted input
+        return None, None
+    try:
+        claims = _loads_exact(payload)
+        kind = claims.get("kind") if isinstance(claims, collections.abc.Mapping) else None
+    except Exception:  # noqa: BLE001 - untrusted input
+        kind = None
+    # A checkpoint first: one typed as a capsule id is still held to the checkpoint rules.
+    if content_type == CLL_CHECKPOINT_CONTENT_TYPE or kind == "cll-checkpoint":
+        try:
+            return None, parse_and_verify_checkpoint_cose(
+                cose_bytes, allowlist=allowlist, submitted_key=decode_key_header(key_headers)
+            )
+        except CheckpointSignatureError as exc:
+            return ("signature", str(exc)), None
+        except Exception as exc:  # noqa: BLE001 - every other refusal of the checkpoint reader
+            return ("checkpoint", str(exc)), None
+    if content_type in _CAPSULE_ID_CONTENT_TYPES:
+        cwt = protected.get(_HDR_CWT_CLAIMS)
+        if not (isinstance(cwt, collections.abc.Mapping) and cwt.get(1) and cwt.get(2)):
+            return ("producer-envelope", "a bare Producer Envelope is not a Signed Statement"), None
+    return None, None

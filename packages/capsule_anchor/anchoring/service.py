@@ -67,6 +67,7 @@ from . import ct
 from .payload_policy import EmbeddedPayloadPolicy, stored_payload
 from .ct_cache import CachedTree
 from .store import (
+    _proves_continuity,
     ORIGIN_CHECKPOINT,
     ORIGIN_ENTRY,
     ORIGIN_PLAIN,
@@ -841,6 +842,8 @@ class StatementRegistration:
     #: credibility, not this witness's OWN chain-tip check). See
     #: ``AnchorerService._check_checkpoint_continuity``.
     continuity_grade: str | None = field(default=None)
+    #: ``register_checks=count`` only: ``(code, detail)`` of what ``refuse`` would have raised.
+    would_refuse: tuple[str, str] | None = field(default=None)
     #: The grade signed into ``receipt`` (protected label -65537), exactly as
     #: those bytes carry it: the ``grade`` passed in for a new registration,
     #: or the stored grade for a resubmission that returns the cached
@@ -1214,9 +1217,18 @@ CHECKPOINT_CHECKS_COUNT = "count"
 CHECKPOINT_CHECKS_REFUSE = "refuse"
 CHECKPOINT_CHECKS_SETTINGS = (CHECKPOINT_CHECKS_COUNT, CHECKPOINT_CHECKS_REFUSE)
 
+#: ``CAPSULE_ANCHOR_REGISTER_CHECKS`` takes the same two settings, for what
+#: ``/transparency/register-statement`` does with a statement ``screen_statement`` refuses:
+#: ``count`` (the default) registers it as before and counts it, ``refuse`` refuses it.
+
+#: ``CAPSULE_ANCHOR_ENTRIES_CHECKS``, the same two settings: what ``POST /entries`` does with a
+#: checkpoint that does not fit what the witness holds for its log.
+
 #: The two things tallied per ``log_id``.
 WOULD_REFUSE = "would-refuse"
 WOULD_LOSE_CONTINUITY = "would-lose-continuity"
+#: ``entries_checks``' own tally, apart from the claim-level checks'.
+WOULD_REFUSE_HELD = "would-refuse-held"
 
 
 class AnchorerService:
@@ -1238,12 +1250,27 @@ class AnchorerService:
         receipt_issuer: str | None = None,
         mldsa_receipt_keys: dict | None = None,
         checkpoint_checks: str = CHECKPOINT_CHECKS_COUNT,
+        register_checks: str = CHECKPOINT_CHECKS_COUNT,
+        entries_checks: str = CHECKPOINT_CHECKS_COUNT,
     ) -> None:
         if checkpoint_checks not in CHECKPOINT_CHECKS_SETTINGS:
             raise ValueError(
                 f"checkpoint_checks must be one of {CHECKPOINT_CHECKS_SETTINGS}, got {checkpoint_checks!r}"
             )
         self.checkpoint_checks = checkpoint_checks
+        if register_checks not in CHECKPOINT_CHECKS_SETTINGS:
+            raise ValueError(
+                f"register_checks must be one of {CHECKPOINT_CHECKS_SETTINGS}, got {register_checks!r}"
+            )
+        self.register_checks = register_checks
+        if entries_checks not in CHECKPOINT_CHECKS_SETTINGS:
+            raise ValueError(
+                f"entries_checks must be one of {CHECKPOINT_CHECKS_SETTINGS}, got {entries_checks!r}"
+            )
+        self.entries_checks = entries_checks
+        #: ``count`` only: ``screen_statement`` code -> count. In-process; keyed on the code
+        #: alone, since the statement's own names are not verified.
+        self.register_checks_tally: dict[str, int] = {}
         #: ``count`` only: ``(log_id, WOULD_REFUSE | WOULD_LOSE_CONTINUITY) -> count``. In-process;
         #: the matching WARNING log line is what to count across instances and restarts.
         self.checkpoint_checks_tally: dict[tuple[str, str], int] = {}
@@ -1278,6 +1305,8 @@ class AnchorerService:
             self._attestor = AttestorService(key_provider=key_provider)
         self._crypto: CryptoCore = self._attestor.crypto
         self._lock = threading.RLock()
+        #: The count tallies only: counting never waits for a writer.
+        self._tally_lock = threading.Lock()
 
         # Append-only public log store, in priority order:
         #   1. ``store`` injected directly (PostgresLogStore from the app factory
@@ -1777,6 +1806,7 @@ class AnchorerService:
         cache_key: str | None = None,
         signed_again: bool = False,
         receipt_alg: int | None = None,
+        screen: tuple[tuple[str, str] | None, dict | None] = (None, None),
     ) -> StatementRegistration:
         """SCITT registration with full metadata (entry-hash scheme, checkpoint witness).
 
@@ -1992,6 +2022,9 @@ class AnchorerService:
                     receipt_grade=_receipt_grade(receipt_bytes),
                 )
 
+            # After the lookup: a statement already registered keeps its Receipt.
+            would_refuse = self._apply_register_checks(*screen)
+
             # Not cached: a genuinely new signing act. If it's a checkpoint,
             # validate it against the log's last witnessed state BEFORE any
             # append/countersignature -- never co-sign a rollback or fork.
@@ -2194,6 +2227,7 @@ class AnchorerService:
             {**checkpoint_fields, "status": witness_status} if checkpoint_fields is not None else None
         )
         return StatementRegistration(
+            would_refuse=would_refuse,
             receipt=receipt,
             entry_hash=entry_hash,
             leaf_index=leaf_index,
@@ -2210,8 +2244,8 @@ class AnchorerService:
         under the legacy rule, entry = SHA-256 of the bytes and CT leaf = those 32 octets, so a
         checkpoint statement's Receipt covers its History anchor (interop profile v1 6.2.2).
 
-        The caller has already verified the statement. This never touches a log's checkpoint
-        witness state or the subject index. Idempotent: the same bytes return the stored Receipt.
+        The caller has already verified the statement. It is held to ``_check_against_held``,
+        and this never changes a log's checkpoint witness state or the subject index. Idempotent: the same bytes return the stored Receipt.
         A row the public GET /entries/{id} could not serve (a checkpoint or pre-origin row under
         the same hash) raises ``EntryConflictError``; nothing is appended.
 
@@ -2246,8 +2280,16 @@ class AnchorerService:
                 )
             if self._store.get_statement(entry_hash) is not None:
                 raise EntryConflictError("these bytes are already registered by a route that does not resolve publicly")
+            held_refusal = None
             if cp is not None:
                 self._apply_checkpoint_checks(cp)
+                # A fork of a held log, or another key's checkpoint under its id: refused under
+                # ``CAPSULE_ANCHOR_ENTRIES_CHECKS=refuse``, else counted.
+                held_refusal = self._held_refusal(cp)
+                if held_refusal is not None and self.entries_checks == CHECKPOINT_CHECKS_REFUSE:
+                    if held_refusal[0] == "log-key":
+                        raise LogKeyMismatchError(held_refusal[1])
+                    raise RollbackError(held_refusal[1])
             entry = self._append_log(_LOG_KIND_SCITT, statement_bytes, logged_at)
             leaf_index = entry.log_index
             tree_size = self._tree.size
@@ -2271,6 +2313,8 @@ class AnchorerService:
             self._store.put_statement(entry_hash, receipt, leaf_index, tree_size, origin=ORIGIN_ENTRY)
             self._sign_and_persist_sth()
         if cp is not None:
+            if held_refusal is not None:
+                self._tally(cp["log_id"], WOULD_REFUSE_HELD, held_refusal[1])
             self._count_checkpoint_checks(cp, keeps_something=False)
         return StatementRegistration(
             receipt=receipt,
@@ -2382,16 +2426,16 @@ class AnchorerService:
                 last_accepted_root=prev["mmr_root"],
             )
 
-    def _check_checkpoint_continuity(self, cp: dict) -> str:
+    def _check_checkpoint_continuity(self, cp: dict, tip: dict | None = None) -> str:
         """:meth:`_continuity_grade`, with every refusal of it; under ``refuse`` an accepted
         checkpoint whose claims are out of key order is only ``registered``: it is not
         continuity-asserted and moves no state."""
-        grade = self._continuity_grade(cp)
+        grade = self._continuity_grade(cp, tip)
         if cp.get("claims_out_of_order") and self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE:
             return CONTINUITY_GRADE_REGISTERED
         return grade
 
-    def _continuity_grade(self, cp: dict) -> str:
+    def _continuity_grade(self, cp: dict, tip: dict | None = None) -> str:
         """Stage-2 continuity gate for ``POST /checkpoints``. Caller holds ``self._lock``
         (same discipline as ``_check_checkpoint_consistency``).
 
@@ -2449,7 +2493,7 @@ class AnchorerService:
             -05) goes through the module's ``verify_consistency``, the same
             math over SHA-384 (checked against the CLL vectors).
         """
-        prev = self._bound_tip(cp)
+        prev = self._bound_tip(cp) if tip is None else tip
         if prev is None:
             return CONTINUITY_GRADE_FIRST_SEEN
 
@@ -2587,8 +2631,74 @@ class AnchorerService:
         elif cp.get("claims_out_of_order") and keeps_something:
             self._tally(cp["log_id"], WOULD_LOSE_CONTINUITY, "claims out of order")
 
+    def _check_against_held(self, cp: dict) -> None:
+        """Raise when ``cp`` does not fit what this witness holds for its log: signed by
+        another key (``LogKeyMismatchError``), or a fork or rewrite of it (``RollbackError``).
+        A checkpoint this witness already holds at its size fits; any other is put to the
+        continuity check ``POST /checkpoints`` runs. Moves no state. Every route that
+        registers a checkpoint without advancing the log's state calls this. Caller holds the
+        writer section."""
+        self._check_log_key(cp)
+        tip = self._bound_tip(cp)
+        if tip is None:
+            return
+        held = tip if cp["mmr_size"] == tip["mmr_size"] else None
+        if cp["mmr_size"] < tip["mmr_size"]:
+            # Only a record whose continuity was proved says what the log's history is.
+            record = self._store.get_checkpoint_record(cp["log_id"], cp["mmr_size"])
+            held = {"mmr_root": record["root"]} if record is not None and _proves_continuity(record) else None
+        if held is not None and held["mmr_root"] == cp["root"]:
+            return
+        self._check_checkpoint_continuity(cp, tip)
+
+    def _held_refusal(self, cp: dict) -> tuple[str, str] | None:
+        """``_check_against_held`` as ``(code, detail)``. The detail names no size or root:
+        anyone holding a signed checkpoint can post it to these routes."""
+        try:
+            self._check_against_held(cp)
+        except LogKeyMismatchError as exc:
+            return "log-key", f"log_key_mismatch: {exc}"
+        except RollbackError:
+            return "continuity", f"checkpoint does not extend what this witness holds for log_id {cp['log_id']!r}"
+        return None
+
+    def _apply_register_checks(
+        self, refusal: tuple[str, str] | None, cp: dict | None
+    ) -> tuple[str, str] | None:
+        """``screen_statement``'s answer under this service's settings and state: raise under
+        ``register_checks=refuse``, else return what it would have raised for. A checkpoint is
+        also held to what ``POST /entries`` holds one to: the claim-level checks under
+        ``checkpoint_checks=refuse``, and what this witness holds for its log, read as of this
+        registration. Caller holds the writer section."""
+        if refusal is None and cp is not None:
+            claim_checks = self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE
+            if claim_checks and cp.get("kid_refusal"):
+                refusal = ("signature", cp["kid_refusal"])
+            elif claim_checks and cp.get("check_refusal"):
+                refusal = ("checkpoint", cp["check_refusal"])
+            else:
+                refusal = self._held_refusal(cp)
+        if refusal is None or self.register_checks != CHECKPOINT_CHECKS_REFUSE:
+            return refusal
+        code, detail = refusal
+        if code == "signature":
+            raise CheckpointSignatureError(detail)
+        if code == "log-key":
+            raise LogKeyMismatchError(detail)
+        if code == "continuity":
+            raise RollbackError(detail)
+        raise NotACheckpointError(detail)
+
+    def count_register_refusal(self, code: str, detail: str) -> None:
+        """``count``: tally a statement ``refuse`` would have turned away. Called once it is
+        registered, outside the writer section."""
+        with self._tally_lock:
+            count = self.register_checks_tally.get(code, 0) + 1
+            self.register_checks_tally[code] = count
+        logger.warning("register checks (count only) would-refuse code=%s count=%d: %r", code, count, detail[:200])
+
     def _tally(self, log_id: str, kind: str, reason: str) -> None:
-        with self._lock:
+        with self._tally_lock:
             count = self.checkpoint_checks_tally.get((log_id, kind), 0) + 1
             self.checkpoint_checks_tally[(log_id, kind)] = count
         logger.warning("checkpoint checks (count only) %s log_id=%r count=%d: %s", kind, log_id, count, reason)

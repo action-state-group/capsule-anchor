@@ -238,6 +238,20 @@ def create_app() -> FastAPI:
             f"got {checkpoint_checks!r}"
         )
 
+    register_checks = os.environ.get("CAPSULE_ANCHOR_REGISTER_CHECKS", CHECKPOINT_CHECKS_COUNT).strip().lower()
+    if register_checks not in CHECKPOINT_CHECKS_SETTINGS:
+        raise RuntimeError(
+            f"CAPSULE_ANCHOR_REGISTER_CHECKS must be one of {', '.join(CHECKPOINT_CHECKS_SETTINGS)}; "
+            f"got {register_checks!r}"
+        )
+
+    entries_checks = os.environ.get("CAPSULE_ANCHOR_ENTRIES_CHECKS", CHECKPOINT_CHECKS_COUNT).strip().lower()
+    if entries_checks not in CHECKPOINT_CHECKS_SETTINGS:
+        raise RuntimeError(
+            f"CAPSULE_ANCHOR_ENTRIES_CHECKS must be one of {', '.join(CHECKPOINT_CHECKS_SETTINGS)}; "
+            f"got {entries_checks!r}"
+        )
+
     # u480: the registration policy for embedded payloads (RFC 9943 5.1.1):
     # by default a statement's embedded payload is stored detached (its
     # SHA-256), unless it is itself a digest. Malformed values fail startup.
@@ -262,6 +276,8 @@ def create_app() -> FastAPI:
             store=_store,
             consistency_proof_policy=consistency_proof_policy,
             checkpoint_checks=checkpoint_checks,
+            register_checks=register_checks,
+            entries_checks=entries_checks,
             payload_policy=payload_policy,
             receipt_issuer=f"did:web:{public_host}",
             mldsa_receipt_keys=mldsa_receipt_keys,
@@ -271,6 +287,8 @@ def create_app() -> FastAPI:
             attestor=attestor,
             consistency_proof_policy=consistency_proof_policy,
             checkpoint_checks=checkpoint_checks,
+            register_checks=register_checks,
+            entries_checks=entries_checks,
             payload_policy=payload_policy,
             receipt_issuer=f"did:web:{public_host}",
             mldsa_receipt_keys=mldsa_receipt_keys,
@@ -494,11 +512,37 @@ def create_app() -> FastAPI:
                 "checkpoint_log_id_max_utf8_bytes": MAX_LOG_KEY_BYTES,
                 "checkpoint_constant_sub_max_utf8_bytes": MAX_SUB_BYTES,
                 "checkpoint_constant_sub": "a sub other than iss, iss#<log_size> and iss/logs/<N>",
+                **(
+                    {
+                        "checkpoint_on_entries": "refused when it does not fit what the witness holds for its "
+                        "log: another key, or neither already held at its size nor passing the continuity check"
+                    }
+                    if svc.entries_checks == "refuse"
+                    else {}
+                ),
+                **(
+                    {
+                        "checkpoint_issuer": "an unenrolled iss ending /logs/<N> is refused on /checkpoints and "
+                        + (
+                            "/entries and /transparency/register-statement"
+                            if svc.register_checks == "refuse"
+                            else "/entries"
+                        )
+                        + ": it cannot be told apart from the sub that names one of an issuer's logs"
+                    }
+                    if svc.checkpoint_checks == "refuse"
+                    else {}
+                ),
             },
             "signed_statements": {
                 "signature_verified_at_registration": False,
                 "issuer_binding": "open: any issuer may register; a receipt attests inclusion, not issuer identity",
                 **payload_policy.describe(),
+                **(
+                    {"checked": "a CLL checkpoint or a bare Producer Envelope is verified, and refused if it fails"}
+                    if svc.register_checks == "refuse"
+                    else {}
+                ),
             },
             "recommended_submission": "a statement made over a hash (RFC 9943 6.2 hash envelope: "
             "payload = the digest, protected header 258 payload_hash_alg); keep the preimage yourself",
