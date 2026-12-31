@@ -31,6 +31,10 @@ witness.agentactioncapsule.org answers differently since 2026-12-31 23:29Z (17:2
 
 ### Added
 
+- `CAPSULE_ANCHOR_ENTRIES_CONTINUITY` (`off` by default): with `on`, `POST /entries` checks a checkpoint's
+  continuity as `POST /checkpoints` does, refuses a fork with no Receipt, logs the statement with its
+  unprotected header emptied and returns a Receipt carrying `cll-continuity`, which CLL's `count_receipts`
+  counts (#211).
 - An unenrolled checkpoint whose `iss` ends `/logs/<N>` is counted, or refused under
   `CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse`, as a registration policy of this service.
 - `POST /entries` holds a checkpoint to what the witness holds for its log (the key, and the continuity check

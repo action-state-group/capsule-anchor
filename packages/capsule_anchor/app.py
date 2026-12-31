@@ -252,6 +252,10 @@ def create_app() -> FastAPI:
             f"got {entries_checks!r}"
         )
 
+    entries_continuity = os.environ.get("CAPSULE_ANCHOR_ENTRIES_CONTINUITY", "off").strip().lower()
+    if entries_continuity not in ("off", "on"):
+        raise RuntimeError(f"CAPSULE_ANCHOR_ENTRIES_CONTINUITY must be one of off, on; got {entries_continuity!r}")
+
     # u480: the registration policy for embedded payloads (RFC 9943 5.1.1):
     # by default a statement's embedded payload is stored detached (its
     # SHA-256), unless it is itself a digest. Malformed values fail startup.
@@ -278,6 +282,7 @@ def create_app() -> FastAPI:
             checkpoint_checks=checkpoint_checks,
             register_checks=register_checks,
             entries_checks=entries_checks,
+            entries_continuity=entries_continuity == "on",
             payload_policy=payload_policy,
             receipt_issuer=f"did:web:{public_host}",
             mldsa_receipt_keys=mldsa_receipt_keys,
@@ -289,6 +294,7 @@ def create_app() -> FastAPI:
             checkpoint_checks=checkpoint_checks,
             register_checks=register_checks,
             entries_checks=entries_checks,
+            entries_continuity=entries_continuity == "on",
             payload_policy=payload_policy,
             receipt_issuer=f"did:web:{public_host}",
             mldsa_receipt_keys=mldsa_receipt_keys,
@@ -479,6 +485,16 @@ def create_app() -> FastAPI:
         )
         svc = get_service()
         receipts = receipt_rules()
+        if svc.entries_continuity:
+            receipts["entry"]["registered_bytes"]["POST /entries"] = (
+                "a checkpoint POST /checkpoints has not taken: the COSE_Sign1 with its unprotected header "
+                "emptied, entry = SHA-256 of those bytes; it is held to the continuity check of POST /checkpoints "
+                "and its Receipt carries cll-continuity as that route's does. One /checkpoints has taken, and one "
+                "registered here before this rule: the posted bytes exactly, with no continuity assertion"
+            )
+            receipts["entry"]["scheme"] += (
+                ". This instance checks continuity on POST /entries: see registered_bytes for what it hashes there"
+            )
         receipts["key"] = {
             "alg": "Ed25519",
             "key_id": svc.attestor.key_id,

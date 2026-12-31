@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import cbor2
+from cll.cbor import strip_unprotected
 from cll.checkpoint.core import height_at
 from cll.checkpoint.core import peaks as _mmr_peaks
 from cll.checkpoint.core import verify_consistency as _verify_consistency_sha256
@@ -1252,6 +1253,7 @@ class AnchorerService:
         checkpoint_checks: str = CHECKPOINT_CHECKS_COUNT,
         register_checks: str = CHECKPOINT_CHECKS_COUNT,
         entries_checks: str = CHECKPOINT_CHECKS_COUNT,
+        entries_continuity: bool = False,
     ) -> None:
         if checkpoint_checks not in CHECKPOINT_CHECKS_SETTINGS:
             raise ValueError(
@@ -1268,6 +1270,9 @@ class AnchorerService:
                 f"entries_checks must be one of {CHECKPOINT_CHECKS_SETTINGS}, got {entries_checks!r}"
             )
         self.entries_checks = entries_checks
+        #: ``CAPSULE_ANCHOR_ENTRIES_CONTINUITY``: ``POST /entries`` checks a checkpoint's
+        #: continuity as ``POST /checkpoints`` does and its Receipt says so (#211).
+        self.entries_continuity = entries_continuity
         #: ``count`` only: ``screen_statement`` code -> count. In-process; keyed on the code
         #: alone, since the statement's own names are not verified.
         self.register_checks_tally: dict[str, int] = {}
@@ -2100,12 +2105,8 @@ class AnchorerService:
             # `registered` one, the JSON wire form (no Sig_structure) or a copy
             # of an earlier checkpoint signed again.
             continuity_assertion: tuple[int, bytes] | None = None
-            sig_digest = checkpoint_continuity.get("sig_digest") if checkpoint_continuity is not None else None
-            if sig_digest is not None and not signed_again:
-                if continuity_grade == CONTINUITY_GRADE_WITNESSED:
-                    continuity_assertion = (CONTINUITY_STATUS_CHECKED, bytes.fromhex(sig_digest))
-                elif continuity_grade == CONTINUITY_GRADE_FIRST_SEEN and checkpoint_continuity["prev_size"] == 0:
-                    continuity_assertion = (CONTINUITY_STATUS_FIRST_CHECKPOINT, bytes.fromhex(sig_digest))
+            if checkpoint_continuity is not None and not signed_again:
+                continuity_assertion = self._continuity_assertion(checkpoint_continuity, continuity_grade)
 
             # 2. Assemble + sign the COSE Receipt (detached root payload).
             #    iat is this witness's OWN clock (logged_at, already read
@@ -2264,6 +2265,10 @@ class AnchorerService:
                 subject = _peek_unauthenticated_subject(protected)
         if len(statement_bytes) > MAX_STATEMENT_BYTES:
             raise ValueError(f"statement too large: {len(statement_bytes)} bytes (max {MAX_STATEMENT_BYTES})")
+        if self.entries_continuity and cp is not None:
+            counted = self._register_entry_with_continuity(statement_bytes, cp, want_alg, subject)
+            if counted is not None:
+                return counted
         entry_hash = _legacy_entry_hash(statement_bytes)
         with self._writer_section():
             logged_at = _now()
@@ -2324,6 +2329,116 @@ class AnchorerService:
             entry_hash_scheme=ENTRY_HASH_SCHEME_LEGACY,
             receipt_grade=None,
         )
+
+    def _register_entry_with_continuity(
+        self, statement_bytes: bytes, cp: dict, want_alg: int, subject: str | None
+    ) -> StatementRegistration | None:
+        """``POST /entries`` under ``entries_continuity``: the registration ``POST /checkpoints``
+        makes (log key, continuity, the log's state), over the entry CLL's ``count_receipts``
+        hashes: SHA-256 of the statement with its unprotected header emptied. ``None`` for a
+        statement ``POST /checkpoints`` already took, which keeps the plain ``/entries`` answer."""
+        try:
+            entry_bytes = strip_unprotected(statement_bytes)
+        except ValueError as exc:
+            raise NotACheckpointError(f"not a tagged COSE_Sign1: {exc}") from None
+        entry_hash = hashlib.sha256(entry_bytes).hexdigest()
+        statement_id = cp["statement_id"]
+        with self._writer_section():
+            prior = self._store.get_checkpoint_statement(statement_id)
+            if prior is not None:
+                # This route keys a registration's Receipt by its entry hash; ``/checkpoints``
+                # by the statement.
+                if prior["cache_key"] != prior["entry_hash"]:
+                    return None
+                return self._resubmission_result(prior)
+            # A row made before this setting, whose Receipt asserts nothing.
+            for held_hash in (_legacy_entry_hash(statement_bytes), entry_hash):
+                held = self._store.get_public_statement(held_hash)
+                if held is not None:
+                    receipt, leaf_index, tree_size = held
+                    return StatementRegistration(
+                        receipt=receipt,
+                        entry_hash=held_hash,
+                        leaf_index=leaf_index,
+                        tree_size=tree_size,
+                        entry_hash_scheme=ENTRY_HASH_SCHEME_LEGACY,
+                        receipt_grade=_receipt_grade(receipt),
+                    )
+            if self._store.get_statement(entry_hash) is not None:
+                raise EntryConflictError("these bytes are already registered by a route that does not resolve publicly")
+            logged_at = _now()
+            self._check_log_key(cp)
+            self._apply_checkpoint_checks(cp)
+            signed_again = bool(self._store.get_checkpoint_statements_by_digest(cp["log_id"], cp["sig_digest"]))
+            if signed_again:
+                self._require_prev_equals_state(cp)
+            grade = self._check_checkpoint_continuity(cp)
+            if signed_again and grade == CONTINUITY_GRADE_WITNESSED:
+                grade = CONTINUITY_GRADE_REGISTERED
+            assertion = None if signed_again else self._continuity_assertion(cp, grade)
+            entry = self._append_log(_LOG_KIND_SCITT, entry_bytes, logged_at)
+            leaf_index = entry.log_index
+            tree_size = self._tree.size
+            audit_path = [bytes.fromhex(h) for h in self._tree.audit_path(leaf_index, tree_size)]
+            root = bytes.fromhex(self._tree.root(tree_size))
+            sign, kid = self._signer_for(want_alg)
+            receipt = build_cose_receipt(
+                tree_size=tree_size,
+                leaf_index=leaf_index,
+                audit_path=audit_path,
+                root=root,
+                sign=sign,
+                iat=int(logged_at.timestamp()),
+                grade=None,
+                continuity=assertion,
+                iss=self.receipt_issuer,
+                sub=subject or entry_hash,
+                kid=kid,
+                alg=want_alg,
+            )
+            # Publicly resolvable, so it is written first: the statement's identity row below
+            # would otherwise file the Receipt as a checkpoint's.
+            self._store.put_statement(entry_hash, receipt, leaf_index, tree_size, origin=ORIGIN_ENTRY)
+            self._store.put_checkpoint_registration(
+                entry_hash,
+                receipt,
+                leaf_index,
+                tree_size,
+                statement_id,
+                cp["log_id"],
+                cp["sig_digest"],
+                entry_hash,
+                grade,
+            )
+            if cp.get("producer_key"):
+                self._store.put_checkpoint_key(cp["key_id"], cp["key_alg"], cp["producer_key"])
+            self._sign_and_persist_sth()
+            self._advance_tip(cp, grade)
+            result = StatementRegistration(
+                receipt=receipt,
+                entry_hash=entry_hash,
+                leaf_index=leaf_index,
+                tree_size=tree_size,
+                entry_hash_scheme=ENTRY_HASH_SCHEME_LEGACY,
+                continuity_grade=grade,
+                receipt_grade=None,
+            )
+            self._record_checkpoint_read_surface(cp, result)
+        self._count_checkpoint_checks(cp, keeps_something=grade != CONTINUITY_GRADE_REGISTERED)
+        return result
+
+    @staticmethod
+    def _continuity_assertion(cp: dict, grade: str | None) -> tuple[int, bytes] | None:
+        """CLL Receipt Requirements: ``cll-continuity`` is carried only for a COSE checkpoint
+        that was checked against the held state, or is a log's first (``prev_size`` 0)."""
+        sig_digest = cp.get("sig_digest")
+        if sig_digest is None:
+            return None
+        if grade == CONTINUITY_GRADE_WITNESSED:
+            return CONTINUITY_STATUS_CHECKED, bytes.fromhex(sig_digest)
+        if grade == CONTINUITY_GRADE_FIRST_SEEN and cp["prev_size"] == 0:
+            return CONTINUITY_STATUS_FIRST_CHECKPOINT, bytes.fromhex(sig_digest)
+        return None
 
     def _check_checkpoint_consistency(self, cp: dict) -> str:
         """Validate ``cp`` against the log's last witnessed checkpoint for

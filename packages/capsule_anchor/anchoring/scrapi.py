@@ -55,6 +55,7 @@ from .router import (
     get_submitters,
 )
 from .service import (
+    DuplicateCheckpointError,
     MAX_STATEMENT_BYTES,
     CheckpointSignatureError,
     EntryConflictError,
@@ -361,7 +362,12 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
         for and 409 for a fork or rewrite of a held log (both under
         ``CAPSULE_ANCHOR_ENTRIES_CHECKS=refuse``), 413 over the size cap, 429 over the rate limits, 409 when the
         bytes are held by a route that does not resolve publicly. Moves no log's checkpoint
-        state; the Receipt reads back at ``GET /entries/{id}``."""
+        state; the Receipt reads back at ``GET /entries/{id}``.
+
+        Under ``CAPSULE_ANCHOR_ENTRIES_CONTINUITY=on`` a checkpoint ``POST /checkpoints`` has not
+        taken is checked and held as that route does (403 and 409 whatever the other settings say),
+        its entry is SHA-256 of the statement with the unprotected header emptied, and its Receipt
+        carries ``cll-continuity`` (#211)."""
         if (request.headers.get("content-type") or "").split(";")[0].strip().lower() != COSE_CONTENT_TYPE:
             return _problem(400, "Bad Request", f"the Content-Type must be {COSE_CONTENT_TYPE}")
         if not _POST_LIMITER.is_allowed():
@@ -397,7 +403,8 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
                     429, "Too Many Requests", "rate limit exceeded for this submitter; try again later", retry=True
                 )
         try:
-            result = await run_in_threadpool(get_service().register_entry, body, cp)
+            service = get_service()
+            result = await run_in_threadpool(service.register_entry, body, cp)
         except NotACheckpointError as exc:
             return _problem(400, "Bad Request", str(exc))
         except CheckpointSignatureError as exc:
@@ -406,7 +413,7 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             return _problem(403, "Forbidden", f"log_key_mismatch: {exc}")
         except RollbackError as exc:
             return _problem(409, "Conflict", str(exc))
-        except EntryConflictError as exc:
+        except (EntryConflictError, DuplicateCheckpointError) as exc:
             return _problem(409, "Conflict", str(exc))
         except ReceiptKeyUnavailableError as exc:
             return _problem(501, "Not Implemented", str(exc))
@@ -417,15 +424,16 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
         )
         if failure is not None:
             return failure
-        return Response(
-            content=receipt,
-            status_code=201,
-            media_type=COSE_CONTENT_TYPE,
-            headers={
-                "Location": _entry_location(request, result.entry_hash),
-                "CLL-Continuity-Reason": "this endpoint asserts no continuity",
-            },
+        headers = {"Location": _entry_location(request, result.entry_hash)}
+        # A grade is set only by the registration that checks continuity (#211).
+        reason = (
+            "this endpoint asserts no continuity"
+            if result.continuity_grade is None
+            else service.continuity_reason(result, body)
         )
+        if reason is not None:
+            headers["CLL-Continuity-Reason"] = reason
+        return Response(content=receipt, status_code=201, media_type=COSE_CONTENT_TYPE, headers=headers)
 
     @router.get(
         "/.well-known/scitt-keys",
