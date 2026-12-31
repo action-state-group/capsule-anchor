@@ -2291,6 +2291,14 @@ class AnchorerService:
                 )
             if self._store.get_statement(entry_hash) is not None:
                 raise EntryConflictError("these bytes are already registered by a route that does not resolve publicly")
+            ids = checkpoint_statement_ids(statement_bytes)
+            prior = None if ids is None else self._store.get_checkpoint_statement(ids[0])
+            if prior is not None and _registered_here(prior) and prior["entry_hash"] == entry_hash:
+                # Registered under ``entries_continuity`` and pruned since: a second entry here
+                # would later be answered as that registration.
+                raise DuplicateCheckpointError(
+                    "this checkpoint statement was already registered; its receipt is no longer held"
+                )
             held_refusal = None
             if cp is not None:
                 self._apply_checkpoint_checks(cp)
@@ -2354,7 +2362,7 @@ class AnchorerService:
             if prior is not None:
                 if not _registered_here(prior):
                     return None
-                return self._entries_resubmission_result(prior, cp["sig_digest"])
+                return self._resubmission_result(prior)
             # A row made before this setting, whose Receipt asserts nothing.
             for held_hash in (_legacy_entry_hash(statement_bytes), entry_hash):
                 held = self._store.get_public_statement(held_hash)
@@ -2449,19 +2457,7 @@ class AnchorerService:
             prior = self._store.get_checkpoint_statement(ids[0])
             if prior is None or not _registered_here(prior):
                 return None
-            return self._entries_resubmission_result(prior, ids[1])
-
-    def _entries_resubmission_result(self, prior: dict, sig_digest: str) -> StatementRegistration:
-        """The earlier Receipt, or ``DuplicateCheckpointError`` when it is no longer held: a row
-        written under the same key after it was pruned (the setting off) is not that Receipt."""
-        result = self._resubmission_result(prior)
-        if prior["continuity_grade"] == CONTINUITY_GRADE_WITNESSED and not _receipt_asserts_continuity(
-            result.receipt, sig_digest
-        ):
-            raise DuplicateCheckpointError(
-                "this checkpoint statement was already registered; its receipt is no longer held"
-            )
-        return result
+            return self._resubmission_result(prior)
 
     @staticmethod
     def _continuity_assertion(cp: dict, grade: str | None) -> tuple[int, bytes] | None:

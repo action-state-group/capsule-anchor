@@ -274,15 +274,19 @@ def test_the_header_follows_the_receipt_when_the_setting_is_turned_off(on):
     assert "CLL-Continuity-Reason" not in again.headers
 
 
-def test_a_pruned_receipt_is_not_replaced_by_one_that_asserts_nothing(on):
-    _chain(on, "cp1", "cp2")
+@pytest.mark.parametrize("names", [("cp1",), ("cp1", "cp2"), ("cp2",)])
+def test_a_pruned_receipt_is_not_replaced_by_a_new_entry(on, names):
+    """A first checkpoint, a checked one and a start of history: none is registered again."""
+    _chain(on, *names)
+    name = names[-1]
     service = get_service()
     service._store.prune_statements_older_than(datetime.now(UTC) + timedelta(days=1))
-    assert _post(on, "cp2").status_code == 409
-    service.entries_continuity = False
-    _chain(on, "cp2")
-    service.entries_continuity = True
-    assert _post(on, "cp2").status_code == 409
+    size = service.log_size()
+    for continuity in (True, False, True):
+        service.entries_continuity = continuity
+        assert _post(on, name).status_code == 409, continuity
+    assert on.post("/checkpoints", content=CP[name]).status_code == 409
+    assert service.log_size() == size
 
 
 @pytest.mark.parametrize("order", [("cp4", "cp4-other-unprotected"), ("cp4-other-unprotected", "cp4")])
