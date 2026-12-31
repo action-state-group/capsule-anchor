@@ -6,6 +6,23 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 ## [Unreleased]
 
+### Defaults change in the release after the one that brings these checks
+
+`CAPSULE_ANCHOR_REGISTER_CHECKS`, `CAPSULE_ANCHOR_ENTRIES_CHECKS` and `CAPSULE_ANCHOR_CHECKPOINT_CHECKS` default
+to `count` in the release that brings them and to `refuse` in the release after it. If you run your own witness,
+read the `would-refuse` lines under `count` before you upgrade past that.
+
+### Changed answers on the hosted witness
+
+witness.agentactioncapsule.org answers differently since 2026-12-31 23:29Z (17:29 US Central). It runs `CAPSULE_ANCHOR_ENTRIES_CHECKS`, `CAPSULE_ANCHOR_REGISTER_CHECKS` and `CAPSULE_ANCHOR_CHECKPOINT_CHECKS` all on `refuse`, with the consistency-proof policy `enforce`. Receipt headers and keys are unchanged, and registrations made earlier keep their Receipts.
+
+- `POST /entries`, `POST /transparency/register-statement`: a CLL checkpoint signed by another key than its log id is held for is refused (403); a bad signature answers 401 on register-statement.
+- The same two routes answer 409 to a checkpoint that does not fit what the witness holds for its log: a fork or rewrite, and also an honest later checkpoint the witness does not hold yet that carries no consistency proof from the witness's last accepted state. Carry that proof (`POST /checkpoints` names the state in its 409), or register the checkpoint with it on `POST /checkpoints` first; `POST /checkpoints` refuses a later checkpoint without a proof too.
+- `POST /transparency/register-statement`: a bare Producer Envelope is refused (400). Send a Signed Statement with CWT `iss` and `sub`.
+- `POST /checkpoints`, and the same checkpoints on `/entries` and register-statement: claims that are not deterministically encoded, an `issued_at` that is not RFC 3339, or an unenrolled `iss` ending `/logs/<N>` are refused (400); an enrolled log's `-8` checkpoint with another `kid` than the pinned key is refused (401). Claims that are only out of order are accepted without a continuity assertion.
+
+`GET /transparency/registration-policy` states the policy in force.
+
 ### Fixed
 
 - A rate-limit 429 carries `Retry-After` (capsule-anchor#109).
@@ -14,8 +31,6 @@ All notable changes to `capsule-anchor` are documented here. The format follows
 
 - An unenrolled checkpoint whose `iss` ends `/logs/<N>` is counted, or refused under
   `CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse`, as a registration policy of this service.
-- `CAPSULE_ANCHOR_REGISTER_CHECKS`, `CAPSULE_ANCHOR_ENTRIES_CHECKS` and `CAPSULE_ANCHOR_CHECKPOINT_CHECKS` default
-  to `count` in the release that brings them and to `refuse` in the release after it.
 - `POST /entries` holds a checkpoint to what the witness holds for its log (the key, and the continuity check
   of `POST /checkpoints`), under `CAPSULE_ANCHOR_ENTRIES_CHECKS`: `count` logs one that does not fit, `refuse`
   answers 403 or 409 (#211).
