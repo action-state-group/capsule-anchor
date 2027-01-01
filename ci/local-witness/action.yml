@@ -18,7 +18,7 @@ outputs:
     value: ${{ steps.start.outputs.url }}
   public-key:
     description: >-
-      The witness authority's Ed25519 public key, 64 hex characters (the form
+      The witness log's Ed25519 public key, 64 hex characters (the form
       capsulectl's --checkpoint-public-key and a profile's checkpoint.public_key take).
     value: ${{ steps.start.outputs.public-key }}
   ca-bundle:

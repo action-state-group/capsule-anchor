@@ -319,7 +319,7 @@ def check_witness_tie_back(claims: dict, *, get: Callable[[str], Any]) -> Confor
         report.add(
             "receipt_offline_verify",
             "FAIL",
-            f"could not fetch the witness authority pubkey ({pub.status_code})",
+            f"could not fetch the witness log public key ({pub.status_code})",
         )
         return report
     pubkey_hex = pub.json()["pubkey_hex"]
@@ -332,7 +332,7 @@ def check_witness_tie_back(claims: dict, *, get: Callable[[str], Any]) -> Confor
         report.add(
             "receipt_offline_verify",
             "PASS",
-            f"COSE Receipt verifies offline against the witness authority key "
+            f"COSE Receipt verifies offline against the witness log public key "
             f"(root={result.root}, tree_size={result.tree_size})",
         )
     else:

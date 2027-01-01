@@ -80,7 +80,8 @@ just produce a 404.
 
 - `submit_checkpoint.py` — the leg-1/leg-2 script.
 - `leg1-transcript.txt` — captured stdout of an actual leg-1 run against the
-  live witness (2026-09-01).
+  live witness (2026-09-01). The script has since renamed the line it prints
+  as `authority key_id=` to `log key_id=`.
 - `leg1-artifacts/` — the raw bytes from that run: `checkpoint.cose` (the
   submitted COSE_Sign1 statement) and `receipt.cose` (the COSE Receipt the
   witness returned). The synthetic test private key (`test_key.pem`) is

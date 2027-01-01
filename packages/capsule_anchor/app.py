@@ -91,7 +91,7 @@ def create_app() -> FastAPI:
             "registration, receive a full SCITT Receipt. POST "
             "/transparency/register-statement: submit a SCITT Signed Statement "
             "(COSE_Sign1 bytes, base64), receive an RFC9162 COSE Receipt with an "
-            "RFC6962 CT-log inclusion proof. Ed25519 authority key; append-only log."
+            "RFC6962 CT-log inclusion proof. Ed25519 log signing key; append-only log."
         ),
         # pyproject.toml is the only place the version is written.
         version=version("capsule-anchor"),
@@ -595,9 +595,9 @@ def create_app() -> FastAPI:
 
     @app.get("/.well-known/did.json", tags=["meta"])
     def did_document() -> dict:
-        """DID document for the authority's Ed25519 signing key (did:web).
+        """DID document for the witness's Ed25519 log signing key (did:web).
 
-        Allows verifiers and witnesses to resolve the authority's key identity
+        Allows verifiers and witnesses to resolve the witness log's key identity
         out-of-band. The ``x`` field is the raw 32-byte Ed25519 public key
         encoded as base64url (no padding), per RFC 8037 / JWK OKP.
 

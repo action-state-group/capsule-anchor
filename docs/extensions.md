@@ -24,7 +24,7 @@ rate limits.
 
 | Member | What it is |
 |---|---|
-| `signer` | `attest(payload)`, `key_id` and `authority_pubkey()` of the witness's log signing key |
+| `signer` | `attest(payload)`, `key_id` and `authority_pubkey()` (returns the log public key) of the witness's log signing key |
 | `registrar` | `register_signed_statement_full(statement_bytes)`, which appends to the witness's log |
 | `logger` | a logger named `capsule_anchor.extension.<name>` |
 | `add_disclosure(text)` | adds a line to `privacy.leaves` of `GET /transparency/registration-policy` |

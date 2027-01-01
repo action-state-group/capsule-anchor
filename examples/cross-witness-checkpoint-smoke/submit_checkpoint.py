@@ -267,10 +267,10 @@ def main() -> int:
         log("    OK: fetched-back record matches the POST response")
         log("")
 
-        # --- 5. verify the receipt OFFLINE against the published authority key ---
+        # --- 5. verify the receipt OFFLINE against the published log public key ---
         log(f"[5] GET {args.host}/anchor/log-pubkey, then verify the receipt OFFLINE")
         pubkey_pem, key_id = log_pubkey_pem(args.host, client)
-        log(f"    authority key_id={key_id}")
+        log(f"    log key_id={key_id}")
         receipt_bytes = base64.b64decode(fetch_body["receipt_b64"])
         if args.out:
             (args.out / "receipt.cose").write_bytes(receipt_bytes)
