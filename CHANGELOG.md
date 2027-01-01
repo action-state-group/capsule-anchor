@@ -39,7 +39,8 @@ witness.agentactioncapsule.org answers differently since 2026-12-31 23:29Z (17:2
   `CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse`, as a registration policy of this service.
 - `POST /entries` holds a checkpoint to what the witness holds for its log (the key, and the continuity check
   of `POST /checkpoints`), under `CAPSULE_ANCHOR_ENTRIES_CHECKS`: `count` logs one that does not fit, `refuse`
-  answers 403 or 409 (#211).
+  answers 403 or 409. A checkpoint that does not parse or whose signature does not verify is answered 400 or 401
+  (#211).
 - `CAPSULE_ANCHOR_REGISTER_CHECKS`: `/transparency/register-statement` checks a statement that is a CLL
   checkpoint or a bare Producer Envelope. `count` (the default) registers it as before and logs what
   `refuse` would turn away.
