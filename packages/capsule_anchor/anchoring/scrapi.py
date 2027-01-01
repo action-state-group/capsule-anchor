@@ -61,6 +61,7 @@ from .service import (
     MAX_STATEMENT_BYTES,
     CheckpointSignatureError,
     EntryConflictError,
+    HeldCheckpointError,
     LogKeyMismatchError,
     NotACheckpointError,
     ReceiptKeyUnavailableError,
@@ -192,6 +193,17 @@ def _problem(status: int, title: str, detail: str, retry: bool = False) -> Respo
         media_type=PROBLEM_CONTENT_TYPE,
         headers=headers,
     )
+
+
+#: The two values of ``CLL-Continuity-Reason`` on a 409, for a client to compare byte for byte.
+REFUSAL_DOES_NOT_EXTEND = "the checkpoint does not extend what this witness holds"
+REFUSAL_HELD_CHECKPOINT = "this witness holds this checkpoint from another statement of it"
+
+
+def _refused(detail: str, reason: str) -> Response:
+    response = _problem(409, "Conflict", detail)
+    response.headers["CLL-Continuity-Reason"] = reason
+    return response
 
 
 def _store_problem(exc: Exception) -> Response:
@@ -446,7 +458,9 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
         except LogKeyMismatchError as exc:
             return _problem(403, "Forbidden", f"log_key_mismatch: {exc}")
         except RollbackError as exc:
-            return _problem(409, "Conflict", str(exc))
+            return _refused(str(exc), REFUSAL_DOES_NOT_EXTEND)
+        except HeldCheckpointError as exc:
+            return _refused(str(exc), REFUSAL_HELD_CHECKPOINT)
         except (EntryConflictError, DuplicateCheckpointError) as exc:
             return _problem(409, "Conflict", str(exc))
         except ReceiptKeyUnavailableError as exc:

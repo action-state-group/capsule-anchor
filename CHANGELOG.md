@@ -87,6 +87,10 @@ witness.agentactioncapsule.org answers differently since 2026-12-31 23:29Z (17:2
   not its pinned key; a map whose only fault is key order is registered without `cll-continuity` and moves no state.
 - The answer to `POST /checkpoints` carries `continuity_reason` when the Receipt has no `cll-continuity`;
   `POST /entries` says so in a `CLL-Continuity-Reason` header.
+- A `POST /entries` 409 that refuses a checkpoint for continuity carries `CLL-Continuity-Reason` too
+  (other 409s do not), with one of two fixed
+  values: `the checkpoint does not extend what this witness holds`, or
+  `this witness holds this checkpoint from another statement of it`.
 
 ## [0.4.0] — 2026-12-23
 

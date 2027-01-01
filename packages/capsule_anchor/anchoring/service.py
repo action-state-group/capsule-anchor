@@ -1220,6 +1220,10 @@ class EntryConflictError(RuntimeError):
     """``POST /entries`` for bytes whose entry hash a route that is not publicly resolvable already holds."""
 
 
+class HeldCheckpointError(EntryConflictError):
+    """``POST /entries`` for a checkpoint this witness holds from another statement of it."""
+
+
 class ReceiptReissueError(Exception):
     """A stored Receipt does not match its tree, so it is not re-signed (capsule-anchor#191)."""
 
@@ -2401,7 +2405,7 @@ class AnchorerService:
                 held_record = self._store.get_checkpoint_record(cp["log_id"], cp["mmr_size"])
                 if held_record is not None and _same_checkpoint(held_record, cp):
                     # Not a fork: the checkpoint this witness holds, in other bytes.
-                    raise EntryConflictError(
+                    raise HeldCheckpointError(
                         f"this witness already holds this checkpoint of log_id {cp['log_id']!r} "
                         "from another statement of it, and issues no second Receipt"
                     ) from None

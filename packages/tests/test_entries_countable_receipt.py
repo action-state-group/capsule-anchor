@@ -499,10 +499,12 @@ def test_the_same_checkpoint_in_another_form_is_not_called_a_fork(on, first_type
     assert resp.status_code == 409, resp.content
     text = str(cbor2.loads(resp.content))
     assert "already holds this checkpoint" in text and "does not extend" not in text
+    assert resp.headers["CLL-Continuity-Reason"] == "this witness holds this checkpoint from another statement of it"
     assert get_service().log_size() == size
     # Another commitment at the same size is still refused as not extending.
     fork = _stmt(key, _first(commitment=_concat("fork", 4)), content_type=other_type)
     resp = on.post("/entries", content=fork, headers=_COSE)
     assert resp.status_code == 409, resp.content
     assert "does not extend" in str(cbor2.loads(resp.content))
+    assert resp.headers["CLL-Continuity-Reason"] == "the checkpoint does not extend what this witness holds"
 
