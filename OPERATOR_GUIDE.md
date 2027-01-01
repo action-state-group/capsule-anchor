@@ -198,7 +198,10 @@ is checked and held as that route does it: the log's key, continuity and the con
 with 403 or 409 and no Receipt whatever `CAPSULE_ANCHOR_ENTRIES_CHECKS` says (the claim checks follow
 `CAPSULE_ANCHOR_CHECKPOINT_CHECKS`), and the log's state moves. The entry is
 SHA-256 of the statement with its unprotected header emptied, and the Receipt carries `cll-continuity`, so
-CLL's `count_receipts` counts it. A checkpoint `POST /checkpoints` has already taken gets the plain answer (no
+CLL's `count_receipts` counts it. A checkpoint graded only `registered` (no consistency proof under `warn` or
+`off`, claims out of order, or a checkpoint signed again) gets a Receipt without `cll-continuity` and moves no
+state. With the setting on, `register-statement` refuses a fork or another key's checkpoint whatever
+`CAPSULE_ANCHOR_REGISTER_CHECKS` says. A checkpoint `POST /checkpoints` has already taken gets the plain answer (no
 assertion): a log that wants countable Receipts sends each checkpoint here first. A registration made here
 with the setting off keeps its Receipt at its id, and posting it again returns it unless the same checkpoint has
 since been registered with the setting on, whose Receipt is then the answer. Turning the setting off again

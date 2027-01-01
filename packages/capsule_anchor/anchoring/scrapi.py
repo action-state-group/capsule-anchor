@@ -409,6 +409,10 @@ def get_scrapi_router(retired_keys: list[_Key] | None = None) -> APIRouter:
             repeated = await run_in_threadpool(service.entries_resubmission, body)
         except DuplicateCheckpointError as exc:
             return _problem(409, "Conflict", str(exc))
+        except ReceiptKeyUnavailableError as exc:
+            return _problem(501, "Not Implemented", str(exc))
+        except ReceiptReissueError:
+            return _problem(503, "Service Unavailable", "the Receipt cannot be re-issued; retry", retry=True)
         except (StoreUnavailable, WriterBusy) as exc:
             return _store_problem(exc)
         if repeated is not None:

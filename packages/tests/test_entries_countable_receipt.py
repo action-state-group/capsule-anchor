@@ -5,6 +5,7 @@ The checkpoints are copied from that repository's ``receipt-continuity-vectors``
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import time
 from datetime import UTC, datetime, timedelta
@@ -14,7 +15,11 @@ import pytest
 from capsule_anchor.anchoring import scrapi as scrapi_module
 from capsule_anchor.anchoring.checkpoint_cose import parse_and_verify_checkpoint_cose
 from capsule_anchor.anchoring.router import get_service
-from capsule_anchor.anchoring.service import AnchorerService, CheckpointSignatureError
+from capsule_anchor.anchoring.service import (
+    AnchorerService,
+    CheckpointSignatureError,
+    ReceiptKeyUnavailableError,
+)
 from capsule_anchor.app import create_app
 from cll.cbor import strip_unprotected
 from cll.checkpoint.continuity import ContinuityPolicy, ContinuityService, count_receipts
@@ -380,6 +385,40 @@ def test_a_sql_store_keeps_the_receipt_readable_across_a_restart(tmp_path):
     assert after.register_entry(CP["cp1"], parsed("cp1")).receipt == first.receipt
     assert after.witness_checkpoint(parsed("cp1")).receipt == first.receipt
     assert after.register_entry(CP["cp2"], parsed("cp2")).continuity_grade == "continuity-witnessed"
+
+
+@pytest.mark.parametrize("register_checks", ["count", "refuse"])
+def test_register_statement_takes_no_fork_while_continuity_is_checked(monkeypatch, register_checks):
+    monkeypatch.setenv("CAPSULE_ANCHOR_REGISTER_CHECKS", register_checks)
+    client = _client(monkeypatch, "on")
+    _chain(client, "cp1", "cp2", "cp3")
+    size = get_service().log_size()
+    body = {"signed_statement_b64": base64.b64encode(CP["cp4-fork"]).decode()}
+    assert client.post("/transparency/register-statement", json=body).status_code == 409
+    assert get_service().log_size() == size
+
+
+def test_an_enrolled_grade_is_kept_in_the_receipt():
+    service = AnchorerService(entries_continuity=True)
+    cp = parse_and_verify_checkpoint_cose(CP["cp1"], allowlist={}, submitted_key=None)
+    cp["grade"] = "observed-only"
+    assert service.register_entry(CP["cp1"], cp).receipt_grade == "observed-only"
+
+
+def test_a_resubmission_with_no_receipt_key_is_answered_501(on, monkeypatch):
+    def missing(*args, **kwargs):
+        raise ReceiptKeyUnavailableError("this witness has no ML-DSA-87 Receipt key configured")
+
+    monkeypatch.setattr(get_service(), "entries_resubmission", missing)
+    assert _post(on, "cp1").status_code == 501
+
+
+@pytest.mark.parametrize("setting", ["off", "on"])
+def test_the_policy_names_both_preimages_whatever_the_setting(monkeypatch, setting):
+    entry = _client(monkeypatch, setting).get("/transparency/registration-policy").json()["receipts"]["entry"]
+    assert "unprotected header emptied" in entry["countable_entries"]
+    assert ("continuity_refusals" in entry) == (setting == "on")
+    assert ("SHA-256 of the posted bytes" in entry["scheme"]) == (setting == "off")
 
 
 def test_an_unknown_setting_refuses_to_start(monkeypatch):

@@ -485,6 +485,13 @@ def create_app() -> FastAPI:
         )
         svc = get_service()
         receipts = receipt_rules()
+        receipts["entry"]["countable_entries"] = (
+            "a Receipt POST /entries issued while this instance checked continuity there is over SHA-256 of the "
+            "statement with its unprotected header emptied, and stays valid if the setting is turned off. Every "
+            "other POST /entries Receipt is over SHA-256 of the posted bytes. A verifier computes both and takes "
+            "the one the inclusion proof verifies. Either of POST /entries and POST /checkpoints answers a "
+            "resubmission with the first registration's Receipt, whose entry follows the route that made it"
+        )
         if svc.entries_continuity:
             receipts["entry"]["registered_bytes"]["POST /entries"] = (
                 "a checkpoint POST /checkpoints has not taken: the COSE_Sign1 with its unprotected header "
@@ -492,8 +499,12 @@ def create_app() -> FastAPI:
                 "and its Receipt carries cll-continuity as that route's does. One /checkpoints has taken, and one "
                 "registered here before this rule: the posted bytes exactly, with no continuity assertion"
             )
-            receipts["entry"]["scheme"] += (
-                ". This instance checks continuity on POST /entries: see registered_bytes for what it hashes there"
+            receipts["entry"]["scheme"] = receipts["entry"]["scheme"].replace(
+                "SHA-256 of the posted bytes", "SHA-256 of the bytes registered_bytes names"
+            )
+            receipts["entry"]["continuity_refusals"] = (
+                "a fork or rewrite of a held log, or another key under its id, gets no Receipt on POST /entries, "
+                "POST /checkpoints or POST /transparency/register-statement"
             )
         receipts["key"] = {
             "alg": "Ed25519",

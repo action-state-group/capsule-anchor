@@ -2408,7 +2408,7 @@ class AnchorerService:
                 root=root,
                 sign=sign,
                 iat=int(logged_at.timestamp()),
-                grade=None,
+                grade=cp.get("grade"),
                 continuity=assertion,
                 iss=self.receipt_issuer,
                 sub=subject or entry_hash,
@@ -2440,7 +2440,7 @@ class AnchorerService:
                 tree_size=tree_size,
                 entry_hash_scheme=ENTRY_HASH_SCHEME_LEGACY,
                 continuity_grade=grade,
-                receipt_grade=None,
+                receipt_grade=cp.get("grade"),
             )
             self._record_checkpoint_read_surface(cp, result)
         self._count_checkpoint_checks(cp, keeps_something=grade != CONTINUITY_GRADE_REGISTERED)
@@ -2825,7 +2825,9 @@ class AnchorerService:
                 refusal = ("checkpoint", cp["check_refusal"])
             else:
                 refusal = self._held_refusal(cp)
-        if refusal is None or self.register_checks != CHECKPOINT_CHECKS_REFUSE:
+        # Under ``entries_continuity`` no route gives a fork or another key's checkpoint a Receipt.
+        held = self.entries_continuity and refusal is not None and refusal[0] in ("log-key", "continuity")
+        if refusal is None or (self.register_checks != CHECKPOINT_CHECKS_REFUSE and not held):
             return refusal
         code, detail = refusal
         if code == "signature":
