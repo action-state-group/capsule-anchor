@@ -112,8 +112,8 @@ def load_signing_key(env: dict[str, str] | None = None) -> LoadedSigningKey:
 
     # Dev fallback: generate + WARN LOUDLY. NEVER acceptable in production.
     logger.warning(
-        "AS AUTHORITY SIGNING KEY: no %s or %s configured -- GENERATING AN "
-        "EPHEMERAL Ed25519 ROOT KEY. The authority identity will change on every "
+        "LOG SIGNING KEY: no %s or %s configured -- GENERATING AN "
+        "EPHEMERAL Ed25519 ROOT KEY. The log's signing identity will change on every "
         "restart and relying parties CANNOT pin it. Set a configured key (a "
         "mounted Secret Manager secret in production) before going live.",
         ENV_KEY_HEX,
