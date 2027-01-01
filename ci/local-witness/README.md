@@ -21,7 +21,7 @@ instead of posting to the hosted witness at `witness.agentactioncapsule.org`
   Clients trust it through `SSL_CERT_FILE` (the system roots plus that
   certificate), which Go's default transport and httpx read on Linux.
   capsulectl takes only an HTTPS endpoint.
-- `public-key` is the authority's raw Ed25519 public key in hex: the value of
+- `public-key` is the log's raw Ed25519 public key in hex: the value of
   capsulectl's `--checkpoint-public-key` and of a profile's
   `checkpoint.public_key`.
 - The store is in memory and the key is thrown away: receipts from this witness

@@ -1,8 +1,8 @@
 # Key Management and Rotation
 
-## The authority key
+## The log signing key
 
-capsule-anchor's Ed25519 authority key is the existential asset of the transparency
+capsule-anchor's Ed25519 log signing key is the existential asset of the transparency
 log. Every COSE Receipt, Signed Tree Head (STH), and signed root is signed with
 it. The key must be:
 
@@ -17,7 +17,7 @@ via the `CAPSULE_ANCHOR_SIGNING_KEY` environment variable at container start.
 ## ML-DSA Receipt keys (capsule-anchor#201)
 
 Two optional extra signing keys let the witness issue post-quantum Receipts so a record can be
-re-anchored (AAC -07, Cross-algorithm re-anchoring). They are independent of the Ed25519 authority key
+re-anchored (AAC -07, Cross-algorithm re-anchoring). They are independent of the Ed25519 log signing key
 above, which still signs every default Receipt, Signed Tree Head and signed root.
 
 | Key | COSE alg | Signs | `kid` | Seed env (or `_FILE` for a mounted secret) |

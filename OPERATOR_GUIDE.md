@@ -17,7 +17,7 @@ a signed statement, the witness:
    could not verify).
 2. Appends a content-addressed entry to its own append-only CT log.
 3. Returns a COSE Receipt — a `COSE_Sign1` carrying an RFC 9162 inclusion proof,
-   signed by the witness's stable Ed25519 authority key.
+   signed by the witness's stable Ed25519 log signing key.
 
 A receipt proves that a given entry was in the witness's log at a specific tree size.
 The proof is mathematical: a verifier recomputes the Merkle root from the audit path
@@ -272,7 +272,7 @@ Additional routes available for monitors and legacy callers:
 | `GET`  | `/anchor/consistency-proof` | RFC 6962 consistency proof between two tree sizes |
 | `GET`  | `/anchor/log-pubkey` | The log's Ed25519 public key (`pubkey_hex` + `key_id`) |
 | `GET`  | `/anchor/authority-pubkey` | Permanent alias of `/anchor/log-pubkey`, same body, kept for existing callers |
-| `GET`  | `/.well-known/did.json` | Authority key as a DID document (JWK OKP, `did:web:<host>`) |
+| `GET`  | `/.well-known/did.json` | Log public key as a DID document (JWK OKP, `did:web:<host>`) |
 | `GET`  | `/health` (or `/healthz`, `/livez`) | Health check — `ok`, `tree_size`, `storage`, `signing_key_source`, `key_id`, `entry_retention` |
 | `POST` | `/v1/digest` | Legacy alias of `/register`, kept for existing callers |
 | `POST` | `/transparency/register-statement` | Register a COSE_Sign1 Signed Statement (base64 in JSON envelope) |
@@ -347,7 +347,7 @@ is missing — never silently degraded.
 
 ### Identity and key custody
 
-The authority key is the existential asset of the log. It signs every COSE Receipt,
+The log signing key is the existential asset of the log. It signs every COSE Receipt,
 STH and signed root.
 
 **Generate a key (one-time):**
@@ -356,7 +356,7 @@ STH and signed root.
 python3 -c "import os; print(os.urandom(32).hex())"
 ```
 
-Treat the 64-hex output as a secret — it fully reconstructs the authority identity.
+Treat the 64-hex output as a secret — it fully reconstructs the log's signing identity.
 Store it in a secrets manager, not in the image, not in a config file committed to a
 repo, and not in a shell history file.
 
@@ -372,7 +372,7 @@ Those surfaces give the current Ed25519 key; ML-DSA keys and retired keys are in
 **`did:web` identity.** The DID document at `/.well-known/did.json` is derived from
 `CAPSULE_ANCHOR_PUBLIC_HOST` at request time — never hard-coded. When you host an
 instance under your own domain, the DID is `did:web:<your-domain>` and the
-`verificationMethod` carries your authority public key. This is how a verifier
+`verificationMethod` carries your log public key. This is how a verifier
 resolves your key out-of-band without depending on any other operator.
 
 **Software key vs. KMS.** The current implementation (`StaticKeyProvider`) loads the
@@ -603,7 +603,7 @@ before cutting over:
 
 1. Recompute the RFC 6962 Merkle root from the restored `log_entries` rows (indices
    `0..N-1`) and confirm it matches the `sth_json` stored in `signed_tree_heads`.
-2. Verify the STH Ed25519 signature against your authority public key.
+2. Verify the STH Ed25519 signature against your log public key.
 3. Fetch `GET /anchor/consistency-proof?old_size=N&new_size=M` from the production
    instance (where `N` is the restored size and `M` is production's current size) and
    verify the proof offline — this proves the restored snapshot is a valid prefix of
@@ -678,7 +678,7 @@ Rotation does not invalidate historical receipts, but a receipt only names its
 key and never carries it, so publishing retired keys is not optional.
 
 A COSE Receipt's protected header carries `alg` (1), `vds` (395), `kid` (4: the
-authority key's `key_id` on an Ed25519 Receipt, the COSE Key Thumbprint on an ML-DSA one) and the CWT claims map (15) holding `iss` (the instance's
+log signing key's `key_id` on an Ed25519 Receipt, the COSE Key Thumbprint on an ML-DSA one) and the CWT claims map (15) holding `iss` (the instance's
 `did:web:<CAPSULE_ANCHOR_PUBLIC_HOST>`), `sub` (the registered statement's own
 subject, else its `entry_hash`) and `iat`, as RFC 9943 Section 6 requires; plus,
 when present, the witness grade (-65537) and `cll-continuity` (-65538, `[status, SHA-256 of the checkpoint's Sig_structure]`; CLL -04 Receipt Requirements). `iat` is always an untagged integer.
@@ -802,11 +802,11 @@ A receipt is self-contained. Verification does not contact the issuing witness a
 
 **What the receipt proves:** the entry was in the CT log at the tree size recorded in
 the receipt. The inclusion proof is an RFC 9162 Merkle audit path. The receipt is
-signed by the witness's authority key.
+signed by the witness's log signing key.
 
 **Steps:**
 
-1. Obtain the witness's authority public key out-of-band. Resolve
+1. Obtain the witness's log public key out-of-band. Resolve
    `GET /.well-known/did.json` at setup time and extract the `x` field from the
    `verificationMethod` (base64url-encoded raw Ed25519 public key), OR fetch
    `GET /anchor/log-pubkey` for the raw hex and `key_id`. Pin this key
@@ -873,7 +873,7 @@ independently operated parties, not any single operator's assurance.
 
 **How to register with multiple witnesses.** Point your log client at each witness
 URL in turn (or in parallel) after emitting a checkpoint. For `POST /checkpoints`,
-each witness issues its own independent receipt signed by its own authority key.
+each witness issues its own independent receipt signed by its own log signing key.
 Collect all receipts and store them alongside the checkpoint record.
 
 ```bash

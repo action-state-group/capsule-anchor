@@ -68,7 +68,7 @@ Merkle tree:
 1. **Register** a SHA-256 digest (or a full COSE_Sign1 Signed Statement) into
    the append-only CT log.
 2. **Receive** a COSE Receipt — a COSE_Sign1 (CBOR tag 18) carrying an RFC 9162
-   inclusion proof, signed by a stable Ed25519 authority key.
+   inclusion proof, signed by a stable Ed25519 log signing key.
 3. **Verify offline** with
    [`agent-action-capsule`](https://github.com/action-state-group/agent-action-capsule)
    or any SCITT-compatible verifier — the receipt proves the digest was in the
@@ -147,7 +147,7 @@ below for the full picture, and `deploy/DEPLOY.md` for the DNS mapping.
 
 - Public, unauthenticated — for every `log_id` NOT in the enrolled-submitter allowlist
   below, which is every `log_id` today except two.
-- Stable Ed25519 authority key; resolve the current `key_id` at [`/.well-known/did.json`](https://witness.agentactioncapsule.org/.well-known/did.json)
+- Stable Ed25519 log signing key; resolve the current `key_id` at [`/.well-known/did.json`](https://witness.agentactioncapsule.org/.well-known/did.json)
 - Interactive API docs: [`/docs`](https://witness.agentactioncapsule.org/docs)
 - Health: [`/health`](https://witness.agentactioncapsule.org/health)
 - **Rate limit**: 300 POST registrations/minute globally — abuse control, not a metering
@@ -654,7 +654,7 @@ installed [extension](docs/extensions.md). FastAPI's
 |--------|------|-------------|
 | `GET`  | `/` | Static landing page |
 | `GET`  | `/health`, `/healthz`, `/livez` | Health: signing-key source, `key_id`, tree size, storage, entry retention, latest tree head, and the public-log state when that is on |
-| `GET`  | `/.well-known/did.json` | Authority key as a DID document (JWK OKP), from `CAPSULE_ANCHOR_PUBLIC_HOST` |
+| `GET`  | `/.well-known/did.json` | Log public key as a DID document (JWK OKP), from `CAPSULE_ANCHOR_PUBLIC_HOST` |
 | `POST` | `/checkpoints` | Register a CLL checkpoint (above) |
 | `GET`  | `/checkpoints/{log_id}` | Any equivocations recorded for `log_id`, to anyone; the last checkpoint witnessed for it only to a read signed with the log's own key (see [Reading a log's checkpoint back](#reading-a-logs-checkpoint-back)). 404 if never seen, to any reader, so whether a log id was ever witnessed is public |
 | `POST` | `/register` | Register a 64-hex digest (above) |
@@ -768,7 +768,7 @@ it on an ephemeral signing key is refused.
 
 - **What is published:** only the current tree head, as canonical JSON of
   `{tree_size, root_hash, timestamp}`, in a DSSE envelope signed by the
-  service's authority key, to `CAPSULE_ANCHOR_REKOR_URL` (default
+  service's log signing key, to `CAPSULE_ANCHOR_REKOR_URL` (default
   `https://rekor.sigstore.dev`). No record, digest or checkpoint is published.
 - **When:** a background thread wakes every `CAPSULE_ANCHOR_PUBLIC_LOG_INTERVAL`
   seconds (default 300) and calls `publish_if_new`: nothing when the log is
