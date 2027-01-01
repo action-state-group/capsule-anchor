@@ -38,7 +38,7 @@ whenever it is given a `sign` callable (`app.py` passes the attestor's `attest`)
 decode `body`, and compare `spec.payloadHash.value` with the SHA-256 of
 `sth_payload(tree_size, root_hash, timestamp)` for the STH this witness served at that
 size. The verifier key in `spec.signatures[0].verifier` must be this witness's
-log signing key.
+log public key.
 
 ## 2. The no-plaintext invariant
 
@@ -176,4 +176,4 @@ rekor-cli get --uuid <uuid> --rekor_server https://rekor.sigstore.dev
 
 Confirm the entry's `data.hash` equals `SHA256(sth_payload(tree_size, root_hash,
 timestamp))` for the STH you expect, and `signature.publicKey` decodes to this
-witness's log signing key (`GET /anchor/log-pubkey`).
+witness's log public key (`GET /anchor/log-pubkey`).
