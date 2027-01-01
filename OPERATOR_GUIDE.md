@@ -185,7 +185,9 @@ Signed Statement. Any other statement is registered without its signature being 
   and restarts with it, so add up the log lines.
 - `refuse`: such a statement is refused with nothing written: 401 for a checkpoint whose
   signature does not verify, 403 for one signed by another key than its log id is held for,
-  409 for a fork or rewrite of a held log, else 400. A statement registered before keeps its Receipt.
+  409 for one that does not pass the continuity check of a held log (a fork, a rewrite, or, under the
+  `enforce` consistency-proof policy, a later one without a consistency proof in an encoding older than
+  CLL -04), else 400 (a -04 checkpoint whose log grew from a non-empty state without a proof included). A statement registered before keeps its Receipt.
 
 Run `count` first. A log line does not name the submitter, so set `refuse` once the lines have
 stopped, or once their codes and details match nothing you mean to keep accepting.
