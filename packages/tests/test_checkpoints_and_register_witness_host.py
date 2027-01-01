@@ -1609,10 +1609,14 @@ def test_the_policy_names_the_routes_that_refuse_that_issuer(monkeypatch, key, r
 
 @pytest.mark.parametrize("register_checks", ["count", "refuse"])
 def test_the_policy_says_a_bare_envelope_is_refused_not_verified(monkeypatch, register_checks):
+    # what register-statement refuses does not depend on the /entries setting
+    monkeypatch.setenv("CAPSULE_ANCHOR_ENTRIES_CHECKS", "count")
     client = _checks_client(monkeypatch, register_checks)
     statements = client.get("/transparency/registration-policy").json()["signed_statements"]
     assert ("checked" in statements) == (register_checks == "refuse")
     if register_checks == "refuse":
+        assert "the continuity check of POST /checkpoints" in statements["checked"]
+        assert "/entries" not in statements["checked"]
         assert statements["checked"].endswith("(a capsule-id content type without CWT iss and sub) is refused")
 
 
