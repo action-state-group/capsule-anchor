@@ -489,8 +489,9 @@ def create_app() -> FastAPI:
             "a Receipt POST /entries issued while this instance checked continuity there is over SHA-256 of the "
             "statement with its unprotected header emptied, and stays valid if the setting is turned off. Every "
             "other POST /entries Receipt is over SHA-256 of the posted bytes. A verifier computes both and takes "
-            "the one the inclusion proof verifies. Either of POST /entries and POST /checkpoints answers a "
-            "resubmission with the first registration's Receipt, whose entry follows the route that made it"
+            "the one the inclusion proof verifies. POST /checkpoints answers a statement registered that way with "
+            "that Receipt. A statement POST /checkpoints took first gets, on POST /entries, a Receipt of its own "
+            "over the posted bytes, with no continuity assertion"
         )
         if svc.entries_continuity:
             receipts["entry"]["registered_bytes"]["POST /entries"] = (
@@ -498,9 +499,6 @@ def create_app() -> FastAPI:
                 "emptied, entry = SHA-256 of those bytes; it is held to the continuity check of POST /checkpoints "
                 "and its Receipt carries cll-continuity as that route's does. One /checkpoints has taken, and one "
                 "registered here before this rule: the posted bytes exactly, with no continuity assertion"
-            )
-            receipts["entry"]["scheme"] = receipts["entry"]["scheme"].replace(
-                "SHA-256 of the posted bytes", "SHA-256 of the bytes registered_bytes names"
             )
             receipts["entry"]["continuity_refusals"] = (
                 "a fork or rewrite of a held log, or another key under its id, gets no Receipt on POST /entries, "

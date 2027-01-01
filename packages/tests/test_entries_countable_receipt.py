@@ -19,11 +19,15 @@ from capsule_anchor.anchoring.service import (
     AnchorerService,
     CheckpointSignatureError,
     ReceiptKeyUnavailableError,
+    RollbackError,
 )
 from capsule_anchor.app import create_app
 from cll.cbor import strip_unprotected
 from cll.checkpoint.continuity import ContinuityPolicy, ContinuityService, count_receipts
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi.testclient import TestClient
+from scitt_cose.receipt import verify_receipt
 
 PRODUCER_KEY = bytes.fromhex("ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c")
 CP = {name: bytes.fromhex(value) for name, value in {
@@ -402,7 +406,8 @@ def test_an_enrolled_grade_is_kept_in_the_receipt():
     service = AnchorerService(entries_continuity=True)
     cp = parse_and_verify_checkpoint_cose(CP["cp1"], allowlist={}, submitted_key=None)
     cp["grade"] = "observed-only"
-    assert service.register_entry(CP["cp1"], cp).receipt_grade == "observed-only"
+    receipt = service.register_entry(CP["cp1"], cp).receipt
+    assert cbor2.loads(cbor2.loads(receipt).value[0])[-65537] == "observed-only"
 
 
 def test_a_resubmission_with_no_receipt_key_is_answered_501(on, monkeypatch):
@@ -418,7 +423,45 @@ def test_the_policy_names_both_preimages_whatever_the_setting(monkeypatch, setti
     entry = _client(monkeypatch, setting).get("/transparency/registration-policy").json()["receipts"]["entry"]
     assert "unprotected header emptied" in entry["countable_entries"]
     assert ("continuity_refusals" in entry) == (setting == "on")
-    assert ("SHA-256 of the posted bytes" in entry["scheme"]) == (setting == "off")
+    assert "unprotected header emptied" in entry["scheme"]
+
+
+def _included(client, receipt: bytes, entry: str) -> bool:
+    key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(client.get("/anchor/log-pubkey").json()["pubkey_hex"]))
+    pem = key.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return verify_receipt(receipt, leaf_entry_hex=entry, log_public_key_pem=pem).ok
+
+
+def test_both_kinds_of_receipt_still_verify_across_the_setting(monkeypatch):
+    client = _client(monkeypatch, None)
+    posted = _chain(client, "cp4-other-unprotected")["cp4-other-unprotected"].content
+    posted_entry = hashlib.sha256(CP["cp4-other-unprotected"]).hexdigest()
+    get_service().entries_continuity = True
+    counted = _chain(client, "cp1")["cp1"].content
+    counted_entry = hashlib.sha256(strip_unprotected(CP["cp1"])).hexdigest()
+    for on_again in (False, True):
+        get_service().entries_continuity = on_again
+        for receipt, entry in ((posted, posted_entry), (counted, counted_entry)):
+            assert client.get(f"/entries/{entry}").content == receipt
+            assert _included(client, receipt, entry)
+        assert not _included(client, posted, counted_entry)
+
+
+def test_a_fork_with_failing_claims_is_still_refused_as_a_fork(monkeypatch):
+    """The claim checks refuse, register-statement only counts: the held state still decides."""
+    service = AnchorerService(
+        entries_continuity=True, checkpoint_checks="refuse", register_checks="count"
+    )
+
+    def parsed(name: str) -> dict:
+        return parse_and_verify_checkpoint_cose(CP[name], allowlist={}, submitted_key=None)
+
+    for name in ("cp1", "cp2", "cp3"):
+        service.register_entry(CP[name], parsed(name))
+    fork = parsed("cp4-fork")
+    fork["check_refusal"] = "issued_at is not an RFC 3339 date-time"
+    with pytest.raises(RollbackError):
+        service.register_signed_statement_full(CP["cp4-fork"], screen=(None, fork))
 
 
 def test_an_unknown_setting_refuses_to_start(monkeypatch):

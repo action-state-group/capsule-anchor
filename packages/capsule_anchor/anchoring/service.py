@@ -974,7 +974,8 @@ def receipt_rules() -> dict:
         "entry": {
             "scheme": "apply the rule the registration response's entry_hash_scheme names; entry_hash is "
             "the hex of the 32-byte entry. POST /entries returns the bare Receipt (no response body to carry "
-            "a scheme): its entry is always the legacy rule, SHA-256 of the posted bytes",
+            "a scheme): its entry is always the legacy rule, SHA-256 of the posted bytes or, for a Receipt "
+            "countable_entries describes, of those bytes with the unprotected header emptied",
             ENTRY_HASH_SCHEME_SIG_STRUCTURE: (
                 "entry = SHA-256 of the RFC 9052 Section 4.4 Sig_structure [\"Signature1\", protected, h'', "
                 "payload], built from the registered COSE_Sign1's own protected header bytes and embedded "
@@ -2825,9 +2826,14 @@ class AnchorerService:
                 refusal = ("checkpoint", cp["check_refusal"])
             else:
                 refusal = self._held_refusal(cp)
-        # Under ``entries_continuity`` no route gives a fork or another key's checkpoint a Receipt.
-        held = self.entries_continuity and refusal is not None and refusal[0] in ("log-key", "continuity")
-        if refusal is None or (self.register_checks != CHECKPOINT_CHECKS_REFUSE and not held):
+        # Under ``entries_continuity`` no route gives a fork or another key's checkpoint a Receipt,
+        # whatever else is counted about it.
+        enforced = self.register_checks == CHECKPOINT_CHECKS_REFUSE
+        if not enforced and self.entries_continuity and cp is not None:
+            held = self._held_refusal(cp)
+            if held is not None:
+                refusal, enforced = held, True
+        if refusal is None or not enforced:
             return refusal
         code, detail = refusal
         if code == "signature":
