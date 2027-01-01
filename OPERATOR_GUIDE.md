@@ -192,11 +192,26 @@ Signed Statement. Any other statement is registered without its signature being 
 Run `count` first. A log line does not name the submitter, so set `refuse` once the lines have
 stopped, or once their codes and details match nothing you mean to keep accepting.
 
+**A countable Receipt from `POST /entries`.** `CAPSULE_ANCHOR_ENTRIES_CONTINUITY` is `off` by default;
+any value but `off` and `on` stops the start. With `on`, a checkpoint that `POST /checkpoints` has not taken
+is checked and held as that route does it: the log's key, continuity and the consistency-proof policy refuse
+with 403 or 409 and no Receipt whatever `CAPSULE_ANCHOR_ENTRIES_CHECKS` says (the claim checks follow
+`CAPSULE_ANCHOR_CHECKPOINT_CHECKS`), and the log's state moves. The entry is
+SHA-256 of the statement with its unprotected header emptied, and the Receipt carries `cll-continuity`, so
+CLL's `count_receipts` counts it. A checkpoint graded only `registered` (no consistency proof under `warn` or
+`off`, claims out of order, or a checkpoint signed again) gets a Receipt without `cll-continuity` and moves no
+state. With the setting on, `register-statement` refuses a fork or another key's checkpoint whatever
+`CAPSULE_ANCHOR_REGISTER_CHECKS` says. A checkpoint `POST /checkpoints` has already taken gets the plain answer (no
+assertion): a log that wants countable Receipts sends each checkpoint here first. A registration made here
+with the setting off keeps its Receipt at its id, and posting it again returns it unless the same checkpoint has
+since been registered with the setting on, whose Receipt is then the answer. Turning the setting off again
+removes no held state. A 409 here names no held size or root.
+
 **Checkpoints that do not fit what the witness holds.** On `POST /entries`, and on
 `/transparency/register-statement`, a checkpoint is held to what the witness already holds for its
 log: signed by the key an unenrolled log id is held for, and either a checkpoint already held at
 its size or one that passes the continuity check of `POST /checkpoints`. Neither route changes
-that state. One that does not fit is counted under `count` and refused under `refuse`
+that state (`/entries` does with `CAPSULE_ANCHOR_ENTRIES_CONTINUITY=on`, above). One that does not fit is counted under `count` and refused under `refuse`
 (`CAPSULE_ANCHOR_ENTRIES_CHECKS` for `/entries`, `CAPSULE_ANCHOR_REGISTER_CHECKS` for
 `register-statement`): 403 `log_key_mismatch` for another key, else 409, naming no size or root.
 A log the witness holds nothing for is not refused.

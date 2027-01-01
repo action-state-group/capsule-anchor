@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import cbor2
+from cll.cbor import strip_unprotected
 from cll.checkpoint.core import height_at
 from cll.checkpoint.core import peaks as _mmr_peaks
 from cll.checkpoint.core import verify_consistency as _verify_consistency_sha256
@@ -387,6 +388,12 @@ def _has_nul(value: str) -> bool:
 
 def _has_surrogate(value: str) -> bool:
     return any("\ud800" <= c <= "\udfff" for c in value)
+
+
+def _registered_here(prior: dict) -> bool:
+    """Whether a statement record is ``POST /entries``'s: it keys a registration's Receipt by the
+    entry hash, ``POST /checkpoints`` by the statement."""
+    return prior["cache_key"] == prior["entry_hash"]
 
 
 def _legacy_entry_hash(statement_bytes: bytes) -> str:
@@ -967,7 +974,8 @@ def receipt_rules() -> dict:
         "entry": {
             "scheme": "apply the rule the registration response's entry_hash_scheme names; entry_hash is "
             "the hex of the 32-byte entry. POST /entries returns the bare Receipt (no response body to carry "
-            "a scheme): its entry is always the legacy rule, SHA-256 of the posted bytes",
+            "a scheme): its entry is always the legacy rule, SHA-256 of the posted bytes or, for a Receipt "
+            "countable_entries describes, of those bytes with the unprotected header emptied",
             ENTRY_HASH_SCHEME_SIG_STRUCTURE: (
                 "entry = SHA-256 of the RFC 9052 Section 4.4 Sig_structure [\"Signature1\", protected, h'', "
                 "payload], built from the registered COSE_Sign1's own protected header bytes and embedded "
@@ -1252,6 +1260,7 @@ class AnchorerService:
         checkpoint_checks: str = CHECKPOINT_CHECKS_COUNT,
         register_checks: str = CHECKPOINT_CHECKS_COUNT,
         entries_checks: str = CHECKPOINT_CHECKS_COUNT,
+        entries_continuity: bool = False,
     ) -> None:
         if checkpoint_checks not in CHECKPOINT_CHECKS_SETTINGS:
             raise ValueError(
@@ -1268,6 +1277,9 @@ class AnchorerService:
                 f"entries_checks must be one of {CHECKPOINT_CHECKS_SETTINGS}, got {entries_checks!r}"
             )
         self.entries_checks = entries_checks
+        #: ``CAPSULE_ANCHOR_ENTRIES_CONTINUITY``: ``POST /entries`` checks a checkpoint's
+        #: continuity as ``POST /checkpoints`` does and its Receipt says so (#211).
+        self.entries_continuity = entries_continuity
         #: ``count`` only: ``screen_statement`` code -> count. In-process; keyed on the code
         #: alone, since the statement's own names are not verified.
         self.register_checks_tally: dict[str, int] = {}
@@ -2100,12 +2112,8 @@ class AnchorerService:
             # `registered` one, the JSON wire form (no Sig_structure) or a copy
             # of an earlier checkpoint signed again.
             continuity_assertion: tuple[int, bytes] | None = None
-            sig_digest = checkpoint_continuity.get("sig_digest") if checkpoint_continuity is not None else None
-            if sig_digest is not None and not signed_again:
-                if continuity_grade == CONTINUITY_GRADE_WITNESSED:
-                    continuity_assertion = (CONTINUITY_STATUS_CHECKED, bytes.fromhex(sig_digest))
-                elif continuity_grade == CONTINUITY_GRADE_FIRST_SEEN and checkpoint_continuity["prev_size"] == 0:
-                    continuity_assertion = (CONTINUITY_STATUS_FIRST_CHECKPOINT, bytes.fromhex(sig_digest))
+            if checkpoint_continuity is not None and not signed_again:
+                continuity_assertion = self._continuity_assertion(checkpoint_continuity, continuity_grade)
 
             # 2. Assemble + sign the COSE Receipt (detached root payload).
             #    iat is this witness's OWN clock (logged_at, already read
@@ -2264,6 +2272,10 @@ class AnchorerService:
                 subject = _peek_unauthenticated_subject(protected)
         if len(statement_bytes) > MAX_STATEMENT_BYTES:
             raise ValueError(f"statement too large: {len(statement_bytes)} bytes (max {MAX_STATEMENT_BYTES})")
+        if self.entries_continuity and cp is not None:
+            counted = self._register_entry_with_continuity(statement_bytes, cp, want_alg, subject)
+            if counted is not None:
+                return counted
         entry_hash = _legacy_entry_hash(statement_bytes)
         with self._writer_section():
             logged_at = _now()
@@ -2280,6 +2292,14 @@ class AnchorerService:
                 )
             if self._store.get_statement(entry_hash) is not None:
                 raise EntryConflictError("these bytes are already registered by a route that does not resolve publicly")
+            ids = checkpoint_statement_ids(statement_bytes)
+            prior = None if ids is None else self._store.get_checkpoint_statement(ids[0])
+            if prior is not None and _registered_here(prior) and prior["entry_hash"] == entry_hash:
+                # Registered under ``entries_continuity`` and pruned since: a second entry here
+                # would later be answered as that registration.
+                raise DuplicateCheckpointError(
+                    "this checkpoint statement was already registered; its receipt is no longer held"
+                )
             held_refusal = None
             if cp is not None:
                 self._apply_checkpoint_checks(cp)
@@ -2324,6 +2344,134 @@ class AnchorerService:
             entry_hash_scheme=ENTRY_HASH_SCHEME_LEGACY,
             receipt_grade=None,
         )
+
+    def _register_entry_with_continuity(
+        self, statement_bytes: bytes, cp: dict, want_alg: int, subject: str | None
+    ) -> StatementRegistration | None:
+        """``POST /entries`` under ``entries_continuity``: the registration ``POST /checkpoints``
+        makes (log key, continuity, the log's state), over the entry CLL's ``count_receipts``
+        hashes: SHA-256 of the statement with its unprotected header emptied. ``None`` for a
+        statement ``POST /checkpoints`` already took, which keeps the plain ``/entries`` answer."""
+        try:
+            entry_bytes = strip_unprotected(statement_bytes)
+        except ValueError as exc:
+            raise NotACheckpointError(f"not a tagged COSE_Sign1: {exc}") from None
+        entry_hash = hashlib.sha256(entry_bytes).hexdigest()
+        statement_id = cp["statement_id"]
+        with self._writer_section():
+            prior = self._store.get_checkpoint_statement(statement_id)
+            if prior is not None:
+                if not _registered_here(prior):
+                    return None
+                return self._resubmission_result(prior)
+            # A row made before this setting, whose Receipt asserts nothing.
+            for held_hash in (_legacy_entry_hash(statement_bytes), entry_hash):
+                held = self._store.get_public_statement(held_hash)
+                if held is not None:
+                    receipt, leaf_index, tree_size = held
+                    return StatementRegistration(
+                        receipt=receipt,
+                        entry_hash=held_hash,
+                        leaf_index=leaf_index,
+                        tree_size=tree_size,
+                        entry_hash_scheme=ENTRY_HASH_SCHEME_LEGACY,
+                        receipt_grade=_receipt_grade(receipt),
+                    )
+            if self._store.get_statement(entry_hash) is not None:
+                raise EntryConflictError("these bytes are already registered by a route that does not resolve publicly")
+            logged_at = _now()
+            self._check_log_key(cp)
+            self._apply_checkpoint_checks(cp)
+            signed_again = bool(self._store.get_checkpoint_statements_by_digest(cp["log_id"], cp["sig_digest"]))
+            try:
+                if signed_again:
+                    self._require_prev_equals_state(cp)
+                grade = self._check_checkpoint_continuity(cp)
+            except RollbackError:
+                # As this route refuses one under ``entries_checks``: anyone holding a signed
+                # checkpoint can post it, so no held size or root is named.
+                raise RollbackError(
+                    f"checkpoint does not extend what this witness holds for log_id {cp['log_id']!r}"
+                ) from None
+            if signed_again and grade == CONTINUITY_GRADE_WITNESSED:
+                grade = CONTINUITY_GRADE_REGISTERED
+            assertion = None if signed_again else self._continuity_assertion(cp, grade)
+            entry = self._append_log(_LOG_KIND_SCITT, entry_bytes, logged_at)
+            leaf_index = entry.log_index
+            tree_size = self._tree.size
+            audit_path = [bytes.fromhex(h) for h in self._tree.audit_path(leaf_index, tree_size)]
+            root = bytes.fromhex(self._tree.root(tree_size))
+            sign, kid = self._signer_for(want_alg)
+            receipt = build_cose_receipt(
+                tree_size=tree_size,
+                leaf_index=leaf_index,
+                audit_path=audit_path,
+                root=root,
+                sign=sign,
+                iat=int(logged_at.timestamp()),
+                grade=cp.get("grade"),
+                continuity=assertion,
+                iss=self.receipt_issuer,
+                sub=subject or entry_hash,
+                kid=kid,
+                alg=want_alg,
+            )
+            # Publicly resolvable, so it is written first: the statement's identity row below
+            # would otherwise file the Receipt as a checkpoint's.
+            self._store.put_statement(entry_hash, receipt, leaf_index, tree_size, origin=ORIGIN_ENTRY)
+            self._store.put_checkpoint_registration(
+                entry_hash,
+                receipt,
+                leaf_index,
+                tree_size,
+                statement_id,
+                cp["log_id"],
+                cp["sig_digest"],
+                entry_hash,
+                grade,
+            )
+            if cp.get("producer_key"):
+                self._store.put_checkpoint_key(cp["key_id"], cp["key_alg"], cp["producer_key"])
+            self._sign_and_persist_sth()
+            self._advance_tip(cp, grade)
+            result = StatementRegistration(
+                receipt=receipt,
+                entry_hash=entry_hash,
+                leaf_index=leaf_index,
+                tree_size=tree_size,
+                entry_hash_scheme=ENTRY_HASH_SCHEME_LEGACY,
+                continuity_grade=grade,
+                receipt_grade=cp.get("grade"),
+            )
+            self._record_checkpoint_read_surface(cp, result)
+        self._count_checkpoint_checks(cp, keeps_something=grade != CONTINUITY_GRADE_REGISTERED)
+        return result
+
+    def entries_resubmission(self, statement_bytes: bytes) -> StatementRegistration | None:
+        """The registration ``POST /entries`` made under ``entries_continuity`` of this statement,
+        whatever its unprotected header, or ``None``. Answered before any check of it, so a key
+        rotated since never turns it into a refusal. Changes no state."""
+        ids = checkpoint_statement_ids(statement_bytes) if self.entries_continuity else None
+        if ids is None:
+            return None
+        with self._writer_section():
+            prior = self._store.get_checkpoint_statement(ids[0])
+            if prior is None or not _registered_here(prior):
+                return None
+            return self._resubmission_result(prior)
+
+    @staticmethod
+    def _continuity_assertion(cp: dict, grade: str | None) -> tuple[int, bytes] | None:
+        """CLL Receipt Requirements: ``cll-continuity`` is carried only for a COSE checkpoint
+        that was checked against the held state, or is a log's first (``prev_size`` 0)."""
+        sig_digest = cp.get("sig_digest")
+        if sig_digest is None:
+            return None
+        if grade == CONTINUITY_GRADE_WITNESSED:
+            return CONTINUITY_STATUS_CHECKED, bytes.fromhex(sig_digest)
+        if grade == CONTINUITY_GRADE_FIRST_SEEN and cp["prev_size"] == 0:
+            return CONTINUITY_STATUS_FIRST_CHECKPOINT, bytes.fromhex(sig_digest)
+        return None
 
     def _check_checkpoint_consistency(self, cp: dict) -> str:
         """Validate ``cp`` against the log's last witnessed checkpoint for
@@ -2670,6 +2818,11 @@ class AnchorerService:
         also held to what ``POST /entries`` holds one to: the claim-level checks under
         ``checkpoint_checks=refuse``, and what this witness holds for its log, read as of this
         registration. Caller holds the writer section."""
+        # Under ``entries_continuity`` no route gives a fork or another key's checkpoint a Receipt,
+        # whatever else is counted about it. The held state is read once.
+        enforced = self.register_checks == CHECKPOINT_CHECKS_REFUSE
+        must_hold = self.entries_continuity and not enforced
+        held = None
         if refusal is None and cp is not None:
             claim_checks = self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE
             if claim_checks and cp.get("kid_refusal"):
@@ -2677,8 +2830,12 @@ class AnchorerService:
             elif claim_checks and cp.get("check_refusal"):
                 refusal = ("checkpoint", cp["check_refusal"])
             else:
-                refusal = self._held_refusal(cp)
-        if refusal is None or self.register_checks != CHECKPOINT_CHECKS_REFUSE:
+                refusal = held = self._held_refusal(cp)
+            if refusal is not None and held is None and must_hold:
+                held = self._held_refusal(cp)
+        if must_hold and held is not None:
+            refusal, enforced = held, True
+        if refusal is None or not enforced:
             return refusal
         code, detail = refusal
         if code == "signature":
