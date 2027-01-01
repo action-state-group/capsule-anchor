@@ -25,9 +25,11 @@ from capsule_anchor.app import create_app
 from cll.cbor import strip_unprotected
 from cll.checkpoint.continuity import ContinuityPolicy, ContinuityService, count_receipts
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from fastapi.testclient import TestClient
 from scitt_cose.receipt import verify_receipt
+
+from .test_checkpoint_draft04_wire import _CLL_CONTENT_TYPE, _concat, _first, _stmt
 
 PRODUCER_KEY = bytes.fromhex("ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c")
 CP = {name: bytes.fromhex(value) for name, value in {
@@ -484,3 +486,23 @@ def test_an_unknown_setting_refuses_to_start(monkeypatch):
     monkeypatch.setenv(_SETTING, "yes")
     with pytest.raises(RuntimeError, match=_SETTING):
         create_app()
+
+
+@pytest.mark.parametrize("first_type", [None, _CLL_CONTENT_TYPE])
+def test_the_same_checkpoint_in_another_form_is_not_called_a_fork(on, first_type):
+    key = Ed25519PrivateKey.generate()
+    other_type = _CLL_CONTENT_TYPE if first_type is None else None
+    held = _stmt(key, _first(), content_type=first_type)
+    assert on.post("/entries", content=held, headers=_COSE).status_code == 201
+    size = get_service().log_size()
+    resp = on.post("/entries", content=_stmt(key, _first(), content_type=other_type), headers=_COSE)
+    assert resp.status_code == 409, resp.content
+    text = str(cbor2.loads(resp.content))
+    assert "already holds this checkpoint" in text and "does not extend" not in text
+    assert get_service().log_size() == size
+    # Another commitment at the same size is still refused as not extending.
+    fork = _stmt(key, _first(commitment=_concat("fork", 4)), content_type=other_type)
+    resp = on.post("/entries", content=fork, headers=_COSE)
+    assert resp.status_code == 409, resp.content
+    assert "does not extend" in str(cbor2.loads(resp.content))
+
