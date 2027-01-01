@@ -305,6 +305,16 @@ def _decode_cose_sign1(data: bytes) -> tuple[bytes, dict, bytes | None, bytes] |
     return protected_bstr, dict(unprotected), payload, signature
 
 
+def _same_checkpoint(record: dict, cp: dict) -> bool:
+    """Whether the read-surface ``record`` of ``cp``'s position states what ``cp`` states: the
+    same root, previous state, time and key."""
+    return (
+        (record["root"], record["prev_size"], record["timestamp"], record["key_id"], record["key_alg"])
+        == (cp["root"], cp["prev_size"], cp["timestamp"], cp["key_id"], cp.get("key_alg"))
+        and (cp["prev_size"] == 0 or record["prev_root"] == cp["prev_root"])
+    )
+
+
 def _receipt_asserts_continuity(receipt: bytes, sig_digest: str) -> bool:
     """True when ``receipt`` (this witness's own COSE Receipt) carries a
     ``cll-continuity`` assertion naming the checkpoint whose Sig_structure
@@ -2388,6 +2398,13 @@ class AnchorerService:
                     self._require_prev_equals_state(cp)
                 grade = self._check_checkpoint_continuity(cp)
             except RollbackError:
+                held_record = self._store.get_checkpoint_record(cp["log_id"], cp["mmr_size"])
+                if held_record is not None and _same_checkpoint(held_record, cp):
+                    # Not a fork: the checkpoint this witness holds, in other bytes.
+                    raise EntryConflictError(
+                        f"this witness already holds this checkpoint of log_id {cp['log_id']!r} "
+                        "from another statement of it, and issues no second Receipt"
+                    ) from None
                 # As this route refuses one under ``entries_checks``: anyone holding a signed
                 # checkpoint can post it, so no held size or root is named.
                 raise RollbackError(

@@ -36,6 +36,8 @@ witness.agentactioncapsule.org answers differently since 2026-12-31 23:29Z (17:2
   while it is on), logs the statement with its
   unprotected header emptied and returns a Receipt carrying `cll-continuity`, which CLL's `count_receipts`
   counts (#211).
+  With it on, a checkpoint the witness already holds from other statement bytes is answered 409 saying so,
+  not that it does not extend what the witness holds.
 - An unenrolled checkpoint whose `iss` ends `/logs/<N>` is counted, or refused under
   `CAPSULE_ANCHOR_CHECKPOINT_CHECKS=refuse`, as a registration policy of this service.
 - `POST /entries` holds a checkpoint to what the witness holds for its log (the key, and the continuity check
