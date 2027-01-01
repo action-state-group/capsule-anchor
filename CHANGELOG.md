@@ -26,6 +26,8 @@ witness.agentactioncapsule.org answers differently since 2026-12-31 23:29Z (17:2
 ### Fixed
 
 - A rate-limit 429 carries `Retry-After` (capsule-anchor#109).
+- The registration policy no longer says a bare Producer Envelope is verified under
+  `CAPSULE_ANCHOR_REGISTER_CHECKS=refuse`: it is refused without that check.
 
 ### Added
 

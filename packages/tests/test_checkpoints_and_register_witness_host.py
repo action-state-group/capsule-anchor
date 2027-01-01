@@ -1607,6 +1607,15 @@ def test_the_policy_names_the_routes_that_refuse_that_issuer(monkeypatch, key, r
     assert _post_checkpoint(client, body)[0] == 400
 
 
+@pytest.mark.parametrize("register_checks", ["count", "refuse"])
+def test_the_policy_says_a_bare_envelope_is_refused_not_verified(monkeypatch, register_checks):
+    client = _checks_client(monkeypatch, register_checks)
+    statements = client.get("/transparency/registration-policy").json()["signed_statements"]
+    assert ("checked" in statements) == (register_checks == "refuse")
+    if register_checks == "refuse":
+        assert statements["checked"].endswith("(a capsule-id content type without CWT iss and sub) is refused")
+
+
 # --- every route that registers a checkpoint holds it to what is held ---
 
 #: POST routes that register no checkpoint, so none can fork a log through them.

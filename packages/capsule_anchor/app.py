@@ -539,7 +539,11 @@ def create_app() -> FastAPI:
                 "issuer_binding": "open: any issuer may register; a receipt attests inclusion, not issuer identity",
                 **payload_policy.describe(),
                 **(
-                    {"checked": "a CLL checkpoint or a bare Producer Envelope is verified, and refused if it fails"}
+                    {
+                        "checked": "a CLL checkpoint is held to what POST /entries checks of one, its signature "
+                        "included, and refused if it fails; a bare Producer Envelope (a capsule-id content type "
+                        "without CWT iss and sub) is refused"
+                    }
                     if svc.register_checks == "refuse"
                     else {}
                 ),
