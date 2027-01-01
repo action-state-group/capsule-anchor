@@ -90,7 +90,7 @@ if [ "$BLOCK" = "true" ]; then
   echo "production witness hostnames blocked for the rest of the job"
 fi
 
-echo "local witness: $url, authority key $public_key"
+echo "local witness: $url, witness log public key $public_key"
 {
   echo "url=$url"
   echo "public-key=$public_key"
