@@ -434,17 +434,33 @@ def _included(client, receipt: bytes, entry: str) -> bool:
 
 def test_both_kinds_of_receipt_still_verify_across_the_setting(monkeypatch):
     client = _client(monkeypatch, None)
-    posted = _chain(client, "cp4-other-unprotected")["cp4-other-unprotected"].content
-    posted_entry = hashlib.sha256(CP["cp4-other-unprotected"]).hexdigest()
+    posted = _chain(client, "cp4-fork")["cp4-fork"].content
+    posted_entry = hashlib.sha256(CP["cp4-fork"]).hexdigest()
     get_service().entries_continuity = True
-    counted = _chain(client, "cp1")["cp1"].content
-    counted_entry = hashlib.sha256(strip_unprotected(CP["cp1"])).hexdigest()
+    # This one carries an unprotected header, so its two hashes differ.
+    name = "cp4-other-unprotected"
+    counted = _chain(client, "cp1", "cp2", "cp3", name)[name].content
+    as_posted = hashlib.sha256(CP[name]).hexdigest()
+    normalized = hashlib.sha256(strip_unprotected(CP[name])).hexdigest()
+    assert as_posted != normalized
     for on_again in (False, True):
         get_service().entries_continuity = on_again
-        for receipt, entry in ((posted, posted_entry), (counted, counted_entry)):
+        for receipt, entry in ((posted, posted_entry), (counted, normalized)):
             assert client.get(f"/entries/{entry}").content == receipt
             assert _included(client, receipt, entry)
-        assert not _included(client, posted, counted_entry)
+        assert not _included(client, counted, as_posted)
+        assert client.get(f"/entries/{as_posted}").status_code == 404
+
+
+def test_a_held_refusal_is_counted_once_while_continuity_is_checked(monkeypatch):
+    monkeypatch.setenv("CAPSULE_ANCHOR_REGISTER_CHECKS", "count")
+    service = AnchorerService(entries_continuity=True, register_checks="count")
+    calls = []
+    held = service._held_refusal
+    monkeypatch.setattr(service, "_held_refusal", lambda cp: calls.append(cp) or held(cp))
+    cp = parse_and_verify_checkpoint_cose(CP["cp1"], allowlist={}, submitted_key=None)
+    service.register_signed_statement_full(CP["cp1"], screen=(None, cp))
+    assert len(calls) == 1
 
 
 def test_a_fork_with_failing_claims_is_still_refused_as_a_fork(monkeypatch):

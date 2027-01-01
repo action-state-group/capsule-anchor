@@ -2818,6 +2818,11 @@ class AnchorerService:
         also held to what ``POST /entries`` holds one to: the claim-level checks under
         ``checkpoint_checks=refuse``, and what this witness holds for its log, read as of this
         registration. Caller holds the writer section."""
+        # Under ``entries_continuity`` no route gives a fork or another key's checkpoint a Receipt,
+        # whatever else is counted about it. The held state is read once.
+        enforced = self.register_checks == CHECKPOINT_CHECKS_REFUSE
+        must_hold = self.entries_continuity and not enforced
+        held = None
         if refusal is None and cp is not None:
             claim_checks = self.checkpoint_checks == CHECKPOINT_CHECKS_REFUSE
             if claim_checks and cp.get("kid_refusal"):
@@ -2825,14 +2830,11 @@ class AnchorerService:
             elif claim_checks and cp.get("check_refusal"):
                 refusal = ("checkpoint", cp["check_refusal"])
             else:
-                refusal = self._held_refusal(cp)
-        # Under ``entries_continuity`` no route gives a fork or another key's checkpoint a Receipt,
-        # whatever else is counted about it.
-        enforced = self.register_checks == CHECKPOINT_CHECKS_REFUSE
-        if not enforced and self.entries_continuity and cp is not None:
-            held = self._held_refusal(cp)
-            if held is not None:
-                refusal, enforced = held, True
+                refusal = held = self._held_refusal(cp)
+            if refusal is not None and held is None and must_hold:
+                held = self._held_refusal(cp)
+        if must_hold and held is not None:
+            refusal, enforced = held, True
         if refusal is None or not enforced:
             return refusal
         code, detail = refusal
